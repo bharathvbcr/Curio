@@ -53,9 +53,12 @@ actor TokenStore {
         static let xaiKey = "xai_key_surface"
     }
 
-    /// Keychain service namespace for all Curio secrets (groups the items; mirrors the
+    /// Default Keychain service namespace for all Curio secrets (groups the items; mirrors the
     /// `curio_tokens` DataStore name).
-    private static let service = "com.curio.app.tokens"
+    static let defaultService = "com.curio.app.tokens"
+
+    /// Active service namespace for this store instance (configurable for tests to isolate state).
+    private let service: String
 
     /// UserDefaults key for the agent-write permission (Android DataStore `allow_agent_writes`).
     /// A plain preference, not a secret — it lives in UserDefaults, not the Keychain.
@@ -96,13 +99,14 @@ actor TokenStore {
 
     // MARK: - Init
 
-    init() {
+    init(service: String = TokenStore.defaultService) {
+        self.service = service
         // Seed the subjects from the Keychain so subscribers see the persisted identity immediately
         // (mirrors DataStore replaying the last value to a new collector). Reads here are static so
         // they do not touch actor-isolated state.
-        userIdSubject = CurrentValueSubject(Self.readString(account: Account.userId))
-        usernameSubject = CurrentValueSubject(Self.readString(account: Account.username))
-        nameSubject = CurrentValueSubject(Self.readString(account: Account.name))
+        userIdSubject = CurrentValueSubject(Self.readString(account: Account.userId, service: service))
+        usernameSubject = CurrentValueSubject(Self.readString(account: Account.username, service: service))
+        nameSubject = CurrentValueSubject(Self.readString(account: Account.name, service: service))
         allowAgentWritesSubject = CurrentValueSubject(Self.readAllowAgentWrites())
     }
 
@@ -111,37 +115,37 @@ actor TokenStore {
     /// Returns the currently logged-in X userId, or `nil` if not signed in. Plain `suspend` →
     /// `async` (no throws), per CONVENTIONS §3.
     func getUserId() -> String? {
-        Self.readString(account: Account.userId)
+        Self.readString(account: Account.userId, service: service)
     }
 
     /// Checks whether cached credentials exist: the access-token item must be present AND non-empty
     /// (Kotlin `!prefs[KEY_ACCESS_TOKEN_SURFACE].isNullOrEmpty()`).
     func hasTokens() -> Bool {
-        guard let token = Self.readString(account: Account.accessToken) else { return false }
+        guard let token = Self.readString(account: Account.accessToken, service: service) else { return false }
         return !token.isEmpty
     }
 
     /// Resolves the plain-text access token, or `nil` if none was saved.
     func getAccessToken() -> String? {
-        Self.readString(account: Account.accessToken)
+        Self.readString(account: Account.accessToken, service: service)
     }
 
     /// Resolves the stored X handle (without the leading `@`), or `nil`. Mirrors reading the
     /// Android `usernameFlow`'s current value (used by the boot restore).
     func getUsername() -> String? {
-        Self.readString(account: Account.username)
+        Self.readString(account: Account.username, service: service)
     }
 
     /// Resolves the stored X display name, or `nil`. Mirrors reading the Android `nameFlow`'s
     /// current value (used by the boot restore).
     func getName() -> String? {
-        Self.readString(account: Account.name)
+        Self.readString(account: Account.name, service: service)
     }
 
     /// Resolves the plain-text refresh token, or `nil` if none was saved. The empty-string sentinel
     /// written for a missing refresh token (see `saveTokens`) is normalised back to `nil`.
     func getRefreshToken() -> String? {
-        guard let token = Self.readString(account: Account.refreshToken), !token.isEmpty else {
+        guard let token = Self.readString(account: Account.refreshToken, service: service), !token.isEmpty else {
             return nil
         }
         return token
@@ -161,20 +165,20 @@ actor TokenStore {
         username: String? = nil,
         name: String? = nil
     ) throws {
-        try Self.write(account: Account.accessToken, value: accessToken)
-        try Self.write(account: Account.refreshToken, value: refreshToken ?? "")
-        try Self.write(account: Account.userId, value: userId)
+        try Self.write(account: Account.accessToken, value: accessToken, service: service)
+        try Self.write(account: Account.refreshToken, value: refreshToken ?? "", service: service)
+        try Self.write(account: Account.userId, value: userId, service: service)
 
         if let username {
-            try? Self.write(account: Account.username, value: username)
+            try? Self.write(account: Account.username, value: username, service: service)
         } else {
-            Self.delete(account: Account.username)
+            Self.delete(account: Account.username, service: service)
         }
 
         if let name {
-            try? Self.write(account: Account.name, value: name)
+            try? Self.write(account: Account.name, value: name, service: service)
         } else {
-            Self.delete(account: Account.name)
+            Self.delete(account: Account.name, service: service)
         }
 
         // Re-emit identity (mirrors DataStore Flow re-emission on edit).
@@ -188,12 +192,12 @@ actor TokenStore {
     /// Resolves the Hugging Face token used to fetch gated model weights, or `nil`. Independent of
     /// the X session — intentionally **not** removed by `clear()`.
     func getHuggingFaceToken() -> String? {
-        Self.readString(account: Account.huggingFaceToken)
+        Self.readString(account: Account.huggingFaceToken, service: service)
     }
 
     /// Persists the Hugging Face token.
     func saveHuggingFaceToken(_ token: String) {
-        try? Self.write(account: Account.huggingFaceToken, value: token)
+        try? Self.write(account: Account.huggingFaceToken, value: token, service: service)
     }
 
     // MARK: - xAI key (survives clear(); blank deletes)
@@ -201,16 +205,16 @@ actor TokenStore {
     /// Resolves the user-supplied xAI API key, or `nil`. Independent of the X session — intentionally
     /// **not** removed by `clear()`.
     func getXaiKey() -> String? {
-        Self.readString(account: Account.xaiKey)
+        Self.readString(account: Account.xaiKey, service: service)
     }
 
     /// Persists (or clears, with a blank value) the xAI API key. Mirrors Kotlin: a blank key
     /// **removes** the item rather than storing whitespace.
     func saveXaiKey(_ key: String) {
         if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Self.delete(account: Account.xaiKey)
+            Self.delete(account: Account.xaiKey, service: service)
         } else {
-            try? Self.write(account: Account.xaiKey, value: key)
+            try? Self.write(account: Account.xaiKey, value: key, service: service)
         }
     }
 
@@ -240,11 +244,11 @@ actor TokenStore {
     /// key intentionally survive (mirrors Kotlin `clear`, which leaves `KEY_HF_TOKEN` / `KEY_XAI_KEY`
     /// in place).
     func clear() {
-        Self.delete(account: Account.accessToken)
-        Self.delete(account: Account.refreshToken)
-        Self.delete(account: Account.userId)
-        Self.delete(account: Account.username)
-        Self.delete(account: Account.name)
+        Self.delete(account: Account.accessToken, service: service)
+        Self.delete(account: Account.refreshToken, service: service)
+        Self.delete(account: Account.userId, service: service)
+        Self.delete(account: Account.username, service: service)
+        Self.delete(account: Account.name, service: service)
 
         userIdSubject.send(nil)
         usernameSubject.send(nil)
@@ -254,28 +258,30 @@ actor TokenStore {
     // MARK: - Keychain primitives (static — used during init before isolation is established)
 
     /// Base query identifying a single generic-password item by service + account.
-    private static func baseQuery(account: String) -> [String: Any] {
-        var query: [String: Any] = [
+    private static func baseQuery(account: String, service: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        #if os(macOS)
-        query[kSecUseDataProtectionKeychain as String] = true
-        #endif
-        return query
     }
 
     /// Reads a UTF-8 string for `account`, or `nil` if absent / unreadable. Resilient (logs +
     /// returns `nil`) — never throws, mirroring the Android decrypt `catch → null` contract
     /// (CONVENTIONS §3 "Resilience contract").
-    private static func readString(account: String) -> String? {
-        var query = baseQuery(account: account)
+    private static func readString(account: String, service: String) -> String? {
+        var query = baseQuery(account: account, service: service)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        var status = SecItemCopyMatching(query as CFDictionary, &item)
+        #if os(macOS)
+        if status == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
+            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
+            status = SecItemCopyMatching(query as CFDictionary, &item)
+        }
+        #endif
         guard status == errSecSuccess else {
             if status != errSecItemNotFound {
                 logger.warning("Keychain read failed (status: \(status))")
@@ -288,23 +294,35 @@ actor TokenStore {
 
     /// Upserts a UTF-8 string for `account`. Performs an update-then-add so the item is replaced
     /// in place (mirrors DataStore `edit { … = value }` overwrite semantics).
-    private static func write(account: String, value: String) throws {
+    private static func write(account: String, value: String, service: String) throws {
         let data = Data(value.utf8)
-        let query = baseQuery(account: account)
+        var query = baseQuery(account: account, service: service)
 
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
 
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        var updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        #if os(macOS)
+        if updateStatus == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
+            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
+            updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        }
+        #endif
         if updateStatus == errSecSuccess { return }
 
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            var addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            #if os(macOS)
+            if addStatus == errSecMissingEntitlement && (addQuery[kSecUseDataProtectionKeychain as String] as? Bool) == true {
+                addQuery.removeValue(forKey: kSecUseDataProtectionKeychain as String)
+                addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            }
+            #endif
             if addStatus != errSecSuccess {
                 logger.warning("Keychain add failed (status: \(addStatus))")
                 try KeychainWrite.requireSuccess(addStatus)
@@ -316,8 +334,15 @@ actor TokenStore {
     }
 
     /// Removes the item for `account` (idempotent — `errSecItemNotFound` is success).
-    private static func delete(account: String) {
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+    private static func delete(account: String, service: String) {
+        var query = baseQuery(account: account, service: service)
+        var status = SecItemDelete(query as CFDictionary)
+        #if os(macOS)
+        if status == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
+            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
+            status = SecItemDelete(query as CFDictionary)
+        }
+        #endif
         if status != errSecSuccess && status != errSecItemNotFound {
             logger.warning("Keychain delete failed (status: \(status))")
         }

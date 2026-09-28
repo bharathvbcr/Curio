@@ -74,8 +74,17 @@ final class AppEnvironment {
     // Secure store + auth
     // ========================================================================
 
+    static var isRunningUnderTesting: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+        ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil ||
+        ProcessInfo.processInfo.arguments.contains("-XCTest") ||
+        NSClassFromString("XCTestCase") != nil
+    }
+
     /// Keychain-backed secure store. Port of `AppContainer.tokenStore`.
-    @ObservationIgnored lazy var tokenStore: TokenStore = TokenStore()
+    @ObservationIgnored lazy var tokenStore: TokenStore = TokenStore(
+        service: Self.isRunningUnderTesting ? "com.curio.app.tokens.test" : TokenStore.defaultService
+    )
 
     /// X OAuth token exchange / refresh / `users/me` client. Was `retrofit.create(XAuthApi)` against
     /// base `https://api.twitter.com/` in `AppContainer`; here the actor wraps the shared `HTTPClient`

@@ -44,6 +44,8 @@ targets:
         PRODUCT_NAME: Curio
         PRODUCT_MODULE_NAME: Curio
         GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_KEY_CFBundleDisplayName: Curio
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         ENABLE_APP_SANDBOX: NO
@@ -113,6 +115,7 @@ targets:
       - path: ../ios/CurioTests/HardeningTests.swift
       - path: ../ios/CurioTests/SemanticOrganizerTests.swift
       - path: ../ios/CurioTests/SpaceRuleTests.swift
+      - path: ../ios/CurioTests/TokenStoreTests.swift
       - path: ../ios/CurioTests/VectorSearchTests.swift
     settings:
       base:
