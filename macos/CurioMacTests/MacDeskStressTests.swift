@@ -405,7 +405,7 @@ struct MacDeskStressTests {
         let store = BookmarkStore(modelContainer: container)
 
         let iterations = 30
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             for i in 0..<iterations {
                 group.addTask {
                     let bm = Bookmark(

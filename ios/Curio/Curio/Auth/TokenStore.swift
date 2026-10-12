@@ -23,9 +23,9 @@ import os
 ///
 /// **Semantics preserved verbatim from Kotlin:**
 /// - `hasTokens()` = access-token item present AND non-empty (`!isNullOrEmpty`).
-/// - `saveTokens(refreshToken: nil)` writes an empty string for the refresh slot (Kotlin
-///   `refreshToken?.let { encrypt(it) } ?: ""`), so a later `getRefreshToken()` returns `nil`
-///   (empty → treated as absent, see `getRefreshToken`).
+/// - `saveTokens(refreshToken: nil)` removes the refresh slot (Kotlin stores an empty string there;
+///   the Keychain cannot reliably overwrite an item with empty data on macOS), so a later
+///   `getRefreshToken()` returns `nil` (absent and empty are both "no refresh token").
 /// - `saveTokens(username: nil)` / `name: nil` leave that item untouched (nil = "not provided");
 ///   only `clear()` removes the profile. Token refresh goes through `rotateTokens` (compare-and-set).
 /// - `saveXaiKey("")` / blank **deletes** the xAI item (Kotlin `if (key.isBlank()) remove`).
@@ -156,7 +156,7 @@ actor TokenStore {
     /// and `TokenStoreError.invalidUserId` for a blank user id (nothing is written: a session
     /// without an identity would be bound to whatever account the next request resolves to).
     /// Display name and handle are best-effort. Semantics (port of the Android twin):
-    /// - refresh token: persisted, or empty string when `nil`;
+    /// - refresh token: persisted, or removed when `nil`;
     /// - username / name: written (and emitted) only when non-nil. `nil` means "not provided by
     ///   this caller", NOT "remove" — only [clear] removes the profile at sign-out.
     ///
@@ -173,7 +173,14 @@ actor TokenStore {
             throw TokenStoreError.invalidUserId
         }
         try Self.write(account: Account.accessToken, value: accessToken, service: service)
-        try Self.write(account: Account.refreshToken, value: refreshToken ?? "", service: service)
+        if let refreshToken {
+            try Self.write(account: Account.refreshToken, value: refreshToken, service: service)
+        } else {
+            // "No refresh token" is the absence of the item (`getRefreshToken` reads absent and empty
+            // alike). Writing "" over an existing item is not reliable on the macOS keychain, where
+            // the update left the PREVIOUS session's refresh token in place.
+            try Self.delete(account: Account.refreshToken, service: service)
+        }
         try Self.write(account: Account.userId, value: userId, service: service)
 
         // Re-emit identity (mirrors DataStore Flow re-emission on edit) — only what was written.
