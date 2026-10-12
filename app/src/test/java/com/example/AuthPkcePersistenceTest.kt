@@ -187,6 +187,66 @@ class AuthPkcePersistenceTest {
     }
 
     @Test
+    fun `clearing the challenge leaves unrelated saved state untouched`() {
+        val handle = SavedStateHandle(mapOf("unrelated" to "keep-me"))
+        val vm = newVm(handle)
+        vm.login()
+
+        assertTrue(vm.deliver(redirect("code-1", "state-1")).isSuccess)
+
+        assertEquals("keep-me", handle.get<String>("unrelated"))
+        assertNull(handle.get<String>("pkce_verifier"))
+        assertNull(handle.get<String>("pkce_state"))
+        assertNull(handle.get<Long>("pkce_timestamp"))
+    }
+
+    @Test
+    fun `unrelated saved state is not mistaken for a partial challenge`() {
+        val handle = SavedStateHandle(mapOf("unrelated" to "keep-me"))
+
+        val failure = newVm(handle).deliver(redirect("code-1", "state-1")).exceptionOrNull()
+
+        assertEquals("No active PKCE challenge found", failure?.message)
+        assertEquals("keep-me", handle.get<String>("unrelated"))
+    }
+
+    @Test
+    fun `a forged redirect is rejected but does not cancel the genuine in-flight login`() {
+        val handle = SavedStateHandle()
+        newVm(handle).login()
+        val recreated = newVm(restoredHandle(handle))
+
+        assertTrue(recreated.deliver(redirect("attacker-code", "forged")).isFailure)
+        assertTrue(recreated.deliver(redirect("code-1", "state-1")).isSuccess)
+        assertEquals(listOf("code-1" to "verifier-1"), repo.redeemed)
+    }
+
+    @Test
+    fun `a forged error redirect does not cancel the genuine in-flight login`() {
+        val handle = SavedStateHandle()
+        val vm = newVm(handle)
+        vm.login()
+
+        assertTrue(vm.deliver(redirect(null, "forged", error = "access_denied")).isFailure)
+        assertTrue(vm.deliver(redirect(null, null, error = "access_denied")).isFailure)
+
+        assertTrue(vm.deliver(redirect("code-1", "state-1")).isSuccess)
+        assertEquals(listOf("code-1" to "verifier-1"), repo.redeemed)
+    }
+
+    @Test
+    fun `a challenge stamped in the future is rejected as expired`() {
+        val handle = SavedStateHandle()
+        newVm(handle).login()
+        now -= 1
+
+        val result = newVm(restoredHandle(handle)).deliver(redirect("code-1", "state-1"))
+
+        assertTrue(result.isFailure)
+        assertTrue(repo.redeemed.isEmpty())
+    }
+
+    @Test
     fun `a partially restored challenge fails closed and is cleared`() {
         val handle = SavedStateHandle(mapOf("pkce_verifier" to "v"))
 
