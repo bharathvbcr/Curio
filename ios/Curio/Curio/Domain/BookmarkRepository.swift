@@ -59,9 +59,10 @@ protocol BookmarkRepository: Sendable {
 
     func updateCreatedAt(id: String, createdAt: Int64) async
 
-    /// Atomically swaps the ordering timestamps of two bookmarks inside a single DB transaction
-    /// (exactly one `save()` — TOCTOU guarantee preserved, CONVENTIONS §5).
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async
+    /// Atomically swaps the date-added position (`addedAt`, persisted as `savedAt`; never
+    /// `createdAt`) of two bookmarks inside a single DB transaction (exactly one `save()` — TOCTOU
+    /// guarantee preserved, CONVENTIONS §5). Port of Android `swapAddedAt`.
+    func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async
 
     // MARK: Phase 8 — source resolution
 

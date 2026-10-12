@@ -549,10 +549,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(forBookmarkId: id)
     }
 
-    /// Atomically swaps two bookmarks' ordering timestamps inside a single DB transaction (the store
+    /// Atomically swaps two bookmarks' date-added position (`savedAt`) inside a single DB transaction (the store
     /// performs both mutations then exactly one `save()` — TOCTOU guarantee preserved).
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {
-        guard await persist("swapCreatedAt", { try await store.swapCreatedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2) }) else { return }
+    func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {
+        guard await persist("swapAddedAt", { try await store.swapAddedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2) }) else { return }
         mirrorToCloud(id1)
         mirrorToCloud(id2)
         notifyChange(forBookmarkIds: [id1, id2])

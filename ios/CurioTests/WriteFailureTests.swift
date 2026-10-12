@@ -41,7 +41,7 @@ struct StoreWriteFailureTests {
         ("updateSpaceForIds", { s in try await s.updateSpaceForIds(ids: ["a"], spaceId: "s2") }),
         ("clearSpace", { s in try await s.clearSpace(spaceId: "s1") }),
         ("updateCreatedAt", { s in try await s.updateCreatedAt(id: "a", createdAt: 999) }),
-        ("swapCreatedAt", { s in try await s.swapCreatedAt(id1: "a", ts1: 1, id2: "b", ts2: 2) }),
+        ("swapAddedAt", { s in try await s.swapAddedAt(id1: "a", ts1: 1, id2: "b", ts2: 2) }),
         ("updateSourceInfo", { s in
             try await s.updateSourceInfo(
                 id: "a", sourceType: "GITHUB", sourceId: "x", sourceTitle: "t", sourceAuthors: nil,

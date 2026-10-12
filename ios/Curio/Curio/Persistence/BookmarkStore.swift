@@ -28,7 +28,8 @@ struct IdEmbeddingRow: Sendable {
 ///   .caseInsensitive)`, NOT `localizedStandardContains` (Room `LIKE … COLLATE NOCASE` is ASCII).
 /// - **`'' vs nil` sentinels** kept distinct (`summary == nil || summary == ""`,
 ///   `spaceId == nil || spaceId == ""`).
-/// - **Atomic batches**: `swapCreatedAt` and bulk embedding writes do all mutations then exactly
+/// - **Ordering**: every list read is newest-`addedAt` first (`savedAt`, else `createdAt`).
+/// - **Atomic batches**: `swapAddedAt` and bulk embedding writes do all mutations then exactly
 ///   **one** `save()` (TOCTOU + O(1) WAL flush).
 /// - **Write failures are loud**: every writer `throws`; a failed `save()` rolls the context back
 ///   (no half-applied edit survives to ride along with a later save) and rethrows. Reads that feed
@@ -40,18 +41,30 @@ actor BookmarkStore {
 
     // MARK: - Reads (ordered, userId-scoped)
 
-    /// `SELECT * FROM bookmarks WHERE userId = ? ORDER BY createdAt DESC`.
+    /// Library "date added" order, newest first: a persisted `savedAt`, else `createdAt` (the
+    /// in-memory twin of Android's `ADDED_AT_DESC` = `CASE WHEN savedAt != 0 THEN savedAt ELSE
+    /// createdAt END DESC`, `BookmarkDao.kt:22`, and of `Bookmark.addedAt`). SwiftData cannot sort by
+    /// a computed key, so every list read fetches and sorts here. Ties break on `createdAt` then
+    /// `id` so the order is deterministic (SQL leaves ties unspecified).
+    nonisolated static func addedAtDescending(_ rows: [Bookmark]) -> [Bookmark] {
+        rows.sorted { lhs, rhs in
+            if lhs.addedAt != rhs.addedAt { return lhs.addedAt > rhs.addedAt }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// `SELECT * FROM bookmarks WHERE userId = ? ORDER BY <ADDED_AT_DESC>`.
     func getBookmarks(userId: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+            predicate: #Predicate { $0.userId == userId }
         )
         descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
+        return fetchDomainByAddedAt(descriptor)
     }
 
     /// Case-insensitive (ASCII) full-text-ish search across `text/ocrText/summary/title`, OR'd,
-    /// newest first. Mirrors the Room `LIKE '%'||:query||'%' COLLATE NOCASE` query.
+    /// newest-added first. Mirrors the Room `LIKE '%'||:query||'%' COLLATE NOCASE` query.
     ///
     /// SwiftData's `#Predicate` `localizedStandardContains`/`contains` cannot express Room's exact
     /// ASCII `COLLATE NOCASE` semantics, so we fetch userId-scoped + ordered, then filter in-memory
@@ -60,13 +73,12 @@ actor BookmarkStore {
     /// blank as "all").
     func search(userId: String, query: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+            predicate: #Predicate { $0.userId == userId }
         )
         descriptor.includePendingChanges = true
         let rows = (try? modelContext.fetch(descriptor)) ?? []
         if query.isEmpty {
-            return rows.map { $0.toDomain() }
+            return Self.addedAtDescending(rows.map { $0.toDomain() })
         }
         let matched = rows.filter { row in
             matchesCaseInsensitive(row.text, query)
@@ -74,17 +86,16 @@ actor BookmarkStore {
                 || matchesCaseInsensitive(row.summary, query)
                 || matchesCaseInsensitive(row.title, query)
         }
-        return matched.map { $0.toDomain() }
+        return Self.addedAtDescending(matched.map { $0.toDomain() })
     }
 
-    /// `SELECT * FROM bookmarks WHERE userId = ? AND category = ? ORDER BY createdAt DESC`.
+    /// `SELECT * FROM bookmarks WHERE userId = ? AND category = ? ORDER BY <ADDED_AT_DESC>`.
     func byCategory(userId: String, category: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId && $0.category == category },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+            predicate: #Predicate { $0.userId == userId && $0.category == category }
         )
         descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
+        return fetchDomainByAddedAt(descriptor)
     }
 
     /// Distinct non-null categories for a user, sorted ascending. Mirrors
@@ -139,13 +150,12 @@ actor BookmarkStore {
         return fetchDomain(descriptor)
     }
 
-    /// One user's bookmarks, newest first (filter pushed into the fetch).
+    /// One user's bookmarks, newest-added first (filter pushed into the fetch).
     func getBookmarksByUserDirect(userId: String) -> [Bookmark] {
         let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+            predicate: #Predicate { $0.userId == userId }
         )
-        return fetchDomain(descriptor)
+        return fetchDomainByAddedAt(descriptor)
     }
 
     /// `SELECT * FROM bookmarks WHERE id IN (:ids)`. Throws on a fetch error: the sync merge reads
@@ -334,15 +344,20 @@ actor BookmarkStore {
         try commit()
     }
 
-    /// Atomically swaps two bookmarks' `createdAt` timestamps inside one transaction (both mutations
-    /// then exactly **one** `save()`) so a concurrent reader never observes the intermediate state
-    /// where both share a timestamp — the Room `@Transaction` TOCTOU guarantee (CONVENTIONS §5).
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) throws {
-        let row1 = try firstModel(id: id1)
-        let row2 = try firstModel(id: id2)
-        row1?.createdAt = ts2
-        row2?.createdAt = ts1
-        try commit()
+    /// Atomically swaps the date-added position of two bookmarks inside one transaction (both
+    /// mutations then exactly **one** `save()`) so a concurrent reader never observes the
+    /// intermediate state where both share a timestamp — the Room `@Transaction` TOCTOU guarantee
+    /// (CONVENTIONS §5). Port of `BookmarkDao.swapAddedAt` (`BookmarkDao.kt:163`): `ts1`/`ts2` are
+    /// the callers' current `addedAt` values and are written into `savedAt`, never `createdAt`
+    /// (the post time exported to citations, and the field an X sync re-asserts).
+    func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) throws {
+        try atomically {
+            let row1 = try firstModel(id: id1)
+            let row2 = try firstModel(id: id2)
+            row1?.savedAt = ts2
+            row2?.savedAt = ts1
+            try commit()
+        }
     }
 
     /// `UPDATE … SET sourceType, sourceId, sourceTitle, sourceAuthors, sourceAbstract, sourceExtra,
@@ -426,13 +441,12 @@ actor BookmarkStore {
         }
     }
 
-    /// Every bookmark lacking an embedding — work list for "Embed All" (uncapped, newest first).
+    /// Every bookmark lacking an embedding — work list for "Embed All" (uncapped, newest-added first).
     func getAllUnembedded(userId: String) -> [Bookmark] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.embedding == nil && $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        let descriptor = FetchDescriptor<BookmarkModel>(
+            predicate: #Predicate { $0.embedding == nil && $0.userId == userId }
         )
-        return fetchDomain(descriptor)
+        return fetchDomainByAddedAt(descriptor)
     }
 
     /// Analyzed bookmarks still lacking an embedding — the charging-time backfill work list,
@@ -600,6 +614,11 @@ actor BookmarkStore {
     private func fetchDomain(_ descriptor: FetchDescriptor<BookmarkModel>) -> [Bookmark] {
         let rows = (try? modelContext.fetch(descriptor)) ?? []
         return rows.map { $0.toDomain() }
+    }
+
+    /// `fetchDomain` ordered by `addedAt` descending (see `addedAtDescending`).
+    private func fetchDomainByAddedAt(_ descriptor: FetchDescriptor<BookmarkModel>) -> [Bookmark] {
+        Self.addedAtDescending(fetchDomain(descriptor))
     }
 
     /// ASCII-style, non-localized case-insensitive substring test (Room `LIKE … COLLATE NOCASE`).
