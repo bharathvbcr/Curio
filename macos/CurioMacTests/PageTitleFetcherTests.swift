@@ -10,11 +10,14 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         case page(status: Int, body: Data)
         case redirect(to: String)
         case drip
+        /// A full body past the byte cap, then an endless trickle — the fetcher must hang up.
+        case flood(Data)
     }
 
     private struct State {
         var routes: [String: Route] = [:]
         var hits: [String: Int] = [:]
+        var stops: [String: Int] = [:]
     }
 
     private static let state = Mutex(State())
@@ -26,6 +29,10 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
 
     static func hits(_ host: String) -> Int {
         state.withLock { $0.hits[host] ?? 0 }
+    }
+
+    static func stops(_ host: String) -> Int {
+        state.withLock { $0.stops[host] ?? 0 }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -50,6 +57,11 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             drip()
+        case let .flood(body):
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            drip()
         case nil:
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
         }
@@ -65,6 +77,9 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {
         stopped.withLock { $0 = true }
+        if let host = request.url?.host {
+            Self.state.withLock { $0.stops[host, default: 0] += 1 }
+        }
     }
 }
 
@@ -99,6 +114,13 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
     @Test func entitiesAreDecoded() {
         #expect(PageTitleFetcher.parseTitle("<title>Fish &amp; Chips &#8212; &quot;Hot&quot; &#x41;</title>") == #"Fish & Chips — "Hot" A"#)
         #expect(PageTitleFetcher.parseTitle("<title>&amp;lt;b&amp;gt;</title>") == "&lt;b&gt;")
+    }
+
+    @Test func controlAndBidiOverrideCharactersNeverReachATitle() {
+        #expect(PageTitleFetcher.parseTitle("<title>safe&#0;title</title>") == "safetitle")
+        #expect(PageTitleFetcher.parseTitle("<title>invoice&#x202E;fdp.exe</title>") == "invoicefdp.exe")
+        #expect(PageTitleFetcher.parseTitle("<title>a\u{2066}b\u{202D}c\u{7}d</title>") == "abcd")
+        #expect(PageTitleFetcher.parseTitle("<title>&#x202E;</title>") == nil)
     }
 
     @Test func emptyOgTitleFallsBackToTheTitleTag() {
@@ -159,6 +181,20 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         let elapsed = ContinuousClock.now - started
         #expect(title == nil)
         #expect(elapsed < .seconds(5))
+    }
+
+    @Test func theDownloadStopsOnceTheByteCapIsReached() async throws {
+        var body = Data("<html><head><title>Capped</title></head><body>".utf8)
+        body.append(Data(repeating: UInt8(ascii: "a"), count: PageTitleFetcher.byteCap))
+        TitleStubProtocol.serve("flood.example", .flood(body))
+        let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 30)
+        defer { session.invalidateAndCancel() }
+        let title = await PageTitleFetcher.title(for: "https://flood.example/", session: session)
+        #expect(title == "Capped")
+        for _ in 0..<20 where TitleStubProtocol.stops("flood.example") == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(TitleStubProtocol.stops("flood.example") >= 1)
     }
 
     @Test func theDefaultSessionIsEphemeralWithAnOverallDeadline() {

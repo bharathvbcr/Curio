@@ -112,7 +112,11 @@ enum PageTitleFetcher {
     }
 
     private static func clean(_ raw: String) -> String? {
-        let words = decodeEntities(raw).split(whereSeparator: \.isWhitespace)
+        // A page controls its title: drop C0/C1 controls and bidi embeddings/overrides/isolates so
+        // a stored title can't hide text or reorder what the desk shows (e.g. "invoice" + U+202E + "fdp.exe" rendering as "invoiceexe.pdf").
+        var visible = String.UnicodeScalarView()
+        visible.append(contentsOf: decodeEntities(raw).unicodeScalars.filter { !isHiddenControl($0) })
+        let words = String(visible).split(whereSeparator: \.isWhitespace)
         let collapsed = words.joined(separator: " ")
         let clipped = String(collapsed.prefix(maxTitleLength)).trimmingCharacters(in: .whitespaces)
         return clipped.isEmpty ? nil : clipped
@@ -140,6 +144,15 @@ enum PageTitleFetcher {
         }
         result += text[cursor...]
         return result
+    }
+
+    /// Whitespace controls (tab, newline, …) are kept so the split above turns them into spaces.
+    private static func isHiddenControl(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isWhitespace { return false }
+        switch scalar.value {
+        case 0x00...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069: return true
+        default: return false
+        }
     }
 
     private static func replacement(for entity: String) -> String? {
