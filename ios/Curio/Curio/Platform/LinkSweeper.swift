@@ -24,7 +24,8 @@ import os
 ///   confirming GET**. Any thrown error / connection failure / other status leaves the bookmark
 ///   intact — a transient offline blip must never silently delete the user's data (CONVENTIONS §9
 ///   "Definitive-vs-transient deletion"). A redirect into a non-public host is not followed;
-/// - re-reads the row right before deleting and skips it if it became curated or its URL changed
+/// - deletes ONLY a row that, at delete time, still has the probed URL and is still sweepable
+///   (`SweepableRow`, decided in the same store turn as the delete) — it skips one that became curated or re-pointed
 ///   while the cycle was running;
 /// - deletes through the injected `Deleter` — in production the repository, so the local delete,
 ///   the best-effort cloud delete and the change notification all happen in one place.
@@ -39,7 +40,10 @@ actor LinkSweeper {
     /// Delete seam. Production passes the repository (`RepositoryDeleter`) so removal also mirrors
     /// to the cloud and notifies observers; tests pass a recording double.
     protocol Deleter: Sendable {
-        func deleteBookmarks(ids: [String]) async
+        /// Removes the row only if it still has `url` and is still sweepable (`SweepableRow`),
+        /// decided atomically at delete time; cloud-deletes and notifies only a row it removed.
+        /// Returns whether one was removed.
+        func deleteIfStillSweepable(id: String, url: String) async -> Bool
     }
 
     private let store: BookmarkStore
@@ -59,8 +63,6 @@ actor LinkSweeper {
     static let defaultInterRequestDelayMs: UInt64 = 250
     /// Quick-check connect/read timeout. Mirrors OkHttp `connectTimeout(5s)` / `readTimeout(5s)`.
     private static let requestTimeout: TimeInterval = 5
-    /// Mirrors `BookmarkRepositoryImpl.Const.manualBookmarkPrefix` (private there).
-    private static let manualIdPrefix = "manual_"
     /// `UserDefaults` key holding the id of the last row checked.
     private static let cursorKey = "curio.sweeper.cursor"
 
@@ -115,12 +117,15 @@ actor LinkSweeper {
             onProgress(index, total)
             lastChecked = entry.bookmark.id
 
-            if await checkUrlIsBroken(entry.url), await isStillSweepable(entry) {
-                Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
-                // The repository owns the local delete (`BookmarkStore.deleteBookmarks` throws), the
-                // cloud delete and the change notification. A failed local delete is logged there
-                // and the cloud delete is skipped, so nothing is removed remotely that is still local.
-                await deleter.deleteBookmarks(ids: [entry.bookmark.id])
+            if await checkUrlIsBroken(entry.url), let probedURL = entry.bookmark.url {
+                // The batch was chosen minutes ago; the deleter re-checks curation and the URL at
+                // delete time in the same store turn as the delete, so a row edited meanwhile
+                // survives (and is not mirrored). The repository owns the local delete, the cloud
+                // delete and the change notification; a failed local delete is logged there and the
+                // cloud delete is skipped, so nothing is removed remotely that is still local.
+                if await deleter.deleteIfStillSweepable(id: entry.bookmark.id, url: probedURL) {
+                    Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removed.")
+                }
 
                 // NOTE: AI enrichment (summarize / classify / tag) is intentionally NOT run here. It
                 // calls the xAI Grok cloud API, so per Curio's privacy model it must only run on a
@@ -146,28 +151,14 @@ actor LinkSweeper {
         return (0..<min(maxChecksPerCycle, sweepable.count)).map { sweepable[(start + $0) % sweepable.count] }
     }
 
-    /// The batch is chosen minutes before its rows are deleted, so a row the user starred, noted,
-    /// filed or re-pointed meanwhile must be re-read and re-checked immediately before the delete.
-    /// (The check and the deleter's own delete are two store hops, not one transaction — the window
-    /// is milliseconds, not the minutes of a cycle.)
-    private func isStillSweepable(_ entry: (bookmark: Bookmark, url: URL)) async -> Bool {
-        guard let current = await store.getBookmarkById(id: entry.bookmark.id) else { return false }
-        return Self.sweepableURL(current) == entry.url
-    }
-
-    /// The row's URL when the sweeper may check (and so possibly delete) it, else nil.
+    /// The row's URL when the sweeper may check (and so possibly delete) it, else nil. The rule for
+    /// which rows are sweepable is `SweepableRow`, the same one `BookmarkStore.deleteIfStillSweepable`
+    /// re-applies at delete time; this adds only the URL policy (public http(s) host).
     private static func sweepableURL(_ bookmark: Bookmark) -> URL? {
-        if bookmark.id.hasPrefix(manualIdPrefix) || isCurated(bookmark) { return nil }
+        guard SweepableRow.isSweepable(bookmark) else { return nil }
         guard let text = bookmark.url?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               let url = URL(string: text), PublicHostPolicy.isPublicHTTPURL(url) else { return nil }
         return url
-    }
-
-    private static func isCurated(_ bookmark: Bookmark) -> Bool {
-        func hasText(_ value: String?) -> Bool {
-            !(value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }
-        return hasText(bookmark.notes) || bookmark.isFavorite || bookmark.isSavedForLater || hasText(bookmark.spaceId)
     }
 
     /// Returns `true` ONLY for a link confirmed dead by BOTH a HEAD and a confirming GET on
@@ -234,9 +225,14 @@ private final class PublicRedirectGuard: NSObject, URLSessionTaskDelegate, Senda
 }
 
 /// Adapts the bookmark repository to the sweeper's delete-only seam.
+///
+/// The cloud delete is AWAITED (bounded by the repository's Firebase timeout): the sweep runs inside
+/// a BGTask that calls `setTaskCompleted` as soon as `runOneCycle` returns, and a fire-and-forget
+/// delete still in flight would be suspended with the process, leaving the document for the next
+/// pull to resurrect.
 struct RepositoryDeleter: LinkSweeper.Deleter {
     let repository: any BookmarkRepository
-    func deleteBookmarks(ids: [String]) async {
-        await repository.deleteBookmarks(ids: ids)
+    func deleteIfStillSweepable(id: String, url: String) async -> Bool {
+        await repository.deleteIfStillSweepable(id: id, url: url, awaitingCloud: true)
     }
 }

@@ -31,7 +31,28 @@ actor SpyCloudMirror: BookmarkCloudMirror {
         return pullResult
     }
 
-    func deleteBookmarks(ids: [String]) async { deletedIds.append(contentsOf: ids) }
+    /// While held, `deleteBookmarks` parks (modelling Firestore not answering) until released;
+    /// `deletedIds` only records a delete once it has passed the hold.
+    private var holdingDeletes = false
+    private var parkedDeletes: [CheckedContinuation<Void, Never>] = []
+    private(set) var deleteCallCount = 0
+
+    func holdDeletes() { holdingDeletes = true }
+
+    func releaseDeletes() {
+        holdingDeletes = false
+        let parked = parkedDeletes
+        parkedDeletes = []
+        for continuation in parked { continuation.resume() }
+    }
+
+    func deleteBookmarks(ids: [String]) async {
+        deleteCallCount += 1
+        if holdingDeletes {
+            await withCheckedContinuation { parkedDeletes.append($0) }
+        }
+        deletedIds.append(contentsOf: ids)
+    }
 }
 
 struct IdleBookmarksAPI: XBookmarksApi {
@@ -65,7 +86,8 @@ struct RepoFixture {
     init(
         mirror: SpyCloudMirror = SpyCloudMirror(),
         api: XBookmarksApi = IdleBookmarksAPI(),
-        authApi: XAuthApi = IdleAuthAPI()
+        authApi: XAuthApi = IdleAuthAPI(),
+        cloudDeleteTimeoutMs: Int64 = BookmarkRepositoryImpl.defaultCloudDeleteTimeoutMs
     ) throws {
         let schema = Schema([BookmarkModel.self, SpaceModel.self])
         let container = try ModelContainer(
@@ -77,7 +99,7 @@ struct RepoFixture {
         self.mirror = mirror
         repo = BookmarkRepositoryImpl(
             api: api, store: store, spaceStore: spaces, tokenStore: tokens,
-            firebaseSyncManager: mirror, authApi: authApi
+            firebaseSyncManager: mirror, authApi: authApi, cloudDeleteTimeoutMs: cloudDeleteTimeoutMs
         )
     }
 }

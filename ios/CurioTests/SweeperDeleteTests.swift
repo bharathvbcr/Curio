@@ -1,0 +1,214 @@
+import Foundation
+import Testing
+@testable import Curio
+
+/// Awaitable cloud delete: callers that need the Firestore delete to have been issued before they
+/// return (the sweeper inside a BGTask) can wait for it, bounded; UI callers keep fire-and-forget.
+@Suite("Awaitable cloud delete", .serialized)
+struct AwaitableCloudDeleteTests {
+    private func row(_ id: String, url: String? = nil) -> Bookmark {
+        Bookmark(id: id, text: "text \(id)", createdAt: 1, userId: "u", url: url)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func fireAndForgetDeleteReturnsWhileTheCloudIsStillPending() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row("a")])
+        await fx.mirror.holdDeletes()
+
+        await fx.repo.deleteBookmarks(ids: ["a"])
+
+        #expect(await fx.store.getBookmarkById(id: "a") == nil)
+        #expect(await fx.mirror.deletedIds.isEmpty, "UI callers must not wait for Firestore")
+        await fx.mirror.releaseDeletes()
+        #expect(await waitUntil { await fx.mirror.deletedIds == ["a"] })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func awaitingCloudReturnsOnlyOnceTheCloudDeleteHasFinished() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row("a")])
+        await fx.mirror.holdDeletes()
+        let repo = fx.repo
+        let finished = Flag()
+
+        let deleting = Task {
+            await repo.deleteBookmarks(ids: ["a"], awaitingCloud: true)
+            await finished.set()
+        }
+        #expect(await waitUntil { await fx.mirror.deleteCallCount == 1 })
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await finished.value == false, "must still be waiting for the cloud")
+        #expect(await fx.store.getBookmarkById(id: "a") == nil, "the local delete is already done")
+
+        await fx.mirror.releaseDeletes()
+        await deleting.value
+        #expect(await fx.mirror.deletedIds == ["a"], "no polling needed: the delete finished before the call returned")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theWaitIsBoundedWhenFirestoreNeverAnswers() async throws {
+        let fx = try RepoFixture(cloudDeleteTimeoutMs: 150)
+        try await fx.store.insertBookmarks([row("a")])
+        await fx.mirror.holdDeletes()
+
+        let start = ContinuousClock.now
+        await fx.repo.deleteBookmarks(ids: ["a"], awaitingCloud: true)
+
+        #expect(ContinuousClock.now - start < .seconds(5), "must give up near the budget, not hang")
+        #expect(await fx.store.getBookmarkById(id: "a") == nil)
+        await fx.mirror.releaseDeletes()
+    }
+
+    @Test func aFailedLocalDeleteIsNotAwaitedOrCloudDeleted() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row("a")])
+        await fx.store.injectSaveFailure(AwaitDiskFull())
+
+        await fx.repo.deleteBookmarks(ids: ["a"], awaitingCloud: true)
+
+        await fx.store.injectSaveFailure(nil)
+        #expect(await fx.mirror.deleteCallCount == 0)
+        #expect(await fx.store.getBookmarkById(id: "a") != nil)
+    }
+
+    /// `RepositoryDeleter` is LinkSweeper's seam (wired in CurioApp); the BGTask completes only
+    /// after `runOneCycle` returns, which is after this returns.
+    @Test(.timeLimit(.minutes(1)))
+    func theSweepersDeleterHasIssuedTheCloudDeleteBeforeItReturns() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row("dead", url: "https://example.com/gone")])
+
+        let removed = await RepositoryDeleter(repository: fx.repo)
+            .deleteIfStillSweepable(id: "dead", url: "https://example.com/gone")
+
+        #expect(removed)
+        #expect(await fx.mirror.deletedIds == ["dead"], "awaited: recorded the moment the call returned")
+    }
+}
+
+/// One rule for "the sweeper may delete this row", applied at selection and again, atomically, at
+/// delete time. Port of Android `SWEEPABLE_ROW_SQL` / `deleteIfStillSweepable` (`BookmarkDao.kt:42,127`).
+@Suite("Sweepable row rule and conditional delete", .serialized)
+struct SweepableRowTests {
+    private func row(
+        _ id: String = "1", url: String? = "https://example.com/a", notes: String? = nil,
+        spaceId: String? = nil, favorite: Bool = false, later: Bool = false
+    ) -> Bookmark {
+        Bookmark(
+            id: id, text: "text", createdAt: 1, userId: "u", url: url,
+            isFavorite: favorite, isSavedForLater: later, spaceId: spaceId, notes: notes
+        )
+    }
+
+    // MARK: the blank rule
+
+    @Test func onlySpaceTabLfVtFfCrAreBlank() {
+        #expect(SweepableRow.isBlank(nil))
+        #expect(SweepableRow.isBlank(""))
+        #expect(SweepableRow.isBlank(" \t\n\u{0B}\u{0C}\r"))
+        #expect(SweepableRow.isBlank("\r\n"), "CRLF is one Character but two blank scalars")
+        for content in ["a", " a ", "\u{00A0}", "\u{2003}", "\u{0085}", "\u{1C}", "\u{200B}", "\u{3000}", " \u{00A0} "] {
+            #expect(!SweepableRow.isBlank(content), "\(content.unicodeScalars.map(\.value)) is content, not blank")
+        }
+    }
+
+    @Test func sweepabilityRule() {
+        #expect(SweepableRow.isSweepable(row()))
+        #expect(SweepableRow.isSweepable(row(notes: " \t ", spaceId: "\n")))
+        #expect(!SweepableRow.isSweepable(row("manual_1")))
+        #expect(!SweepableRow.isSweepable(row(favorite: true)))
+        #expect(!SweepableRow.isSweepable(row(later: true)))
+        #expect(!SweepableRow.isSweepable(row(notes: "n")))
+        #expect(!SweepableRow.isSweepable(row(spaceId: "space_1")))
+        #expect(!SweepableRow.isSweepable(row(notes: "\u{00A0}")), "NBSP-only note counts as curated (fail-safe)")
+        #expect(!SweepableRow.isSweepable(row(spaceId: "\u{2003}")))
+    }
+
+    // MARK: the conditional delete
+
+    @Test func deletesAStillSweepableRowAndReturnsIt() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row()])
+
+        let removed = try await fx.store.deleteIfStillSweepable(id: "1", url: "https://example.com/a")
+
+        #expect(removed?.id == "1")
+        #expect(await fx.store.getBookmarkById(id: "1") == nil)
+    }
+
+    @Test func keepsARowWhoseUrlChangedOrWhichBecameCurated() async throws {
+        let fx = try RepoFixture()
+        let kept = [
+            row("url", url: "https://example.com/changed"),
+            row("urlcase", url: "https://example.com/A"),
+            row("fav", favorite: true), row("later", later: true), row("note", notes: "n"),
+            row("space", spaceId: "space_1"), row("nbsp", notes: "\u{00A0}"), row("manual_x"),
+            row("nourl", url: nil),
+        ]
+        try await fx.store.insertBookmarks(kept)
+
+        for candidate in kept {
+            let removed = try await fx.store.deleteIfStillSweepable(id: candidate.id, url: "https://example.com/a")
+            #expect(removed == nil, "\(candidate.id) must survive")
+        }
+        #expect(await fx.store.getBookmarksByUserDirect(userId: "u").count == kept.count)
+        #expect(try await fx.store.deleteIfStillSweepable(id: "missing", url: "https://example.com/a") == nil)
+    }
+
+    @Test func aFailedSaveThrowsAndKeepsTheRow() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row()])
+        await fx.store.injectSaveFailure(AwaitDiskFull())
+
+        await #expect(throws: AwaitDiskFull.self) {
+            _ = try await fx.store.deleteIfStillSweepable(id: "1", url: "https://example.com/a")
+        }
+
+        await fx.store.injectSaveFailure(nil)
+        #expect(await fx.store.getBookmarkById(id: "1") != nil)
+    }
+
+    @Test func theRepositoryDoesNotCloudDeleteOrAnnounceARowItKept() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row()])
+        await fx.repo.setFavorite(id: "1", isFavorite: true) // edit landing after selection
+
+        let removed = await fx.repo.deleteIfStillSweepable(id: "1", url: "https://example.com/a", awaitingCloud: true)
+
+        #expect(!removed)
+        #expect(await fx.store.getBookmarkById(id: "1") != nil)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await fx.mirror.deleteCallCount == 0, "a kept row is not cloud-deleted")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theRepositoryCloudDeletesAndWaitsForARowItRemoved() async throws {
+        let fx = try RepoFixture()
+        try await fx.store.insertBookmarks([row()])
+        await fx.mirror.holdDeletes()
+        let repo = fx.repo
+        let finished = Flag()
+
+        let sweeping = Task {
+            let removed = await repo.deleteIfStillSweepable(id: "1", url: "https://example.com/a", awaitingCloud: true)
+            await finished.set()
+            return removed
+        }
+        #expect(await waitUntil { await fx.mirror.deleteCallCount == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await finished.value == false)
+
+        await fx.mirror.releaseDeletes()
+        #expect(await sweeping.value)
+        #expect(await fx.mirror.deletedIds == ["1"])
+    }
+}
+
+private struct AwaitDiskFull: Error {}
+
+private actor Flag {
+    private var flag = false
+    var value: Bool { flag }
+    func set() { flag = true }
+}

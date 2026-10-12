@@ -351,6 +351,22 @@ actor BookmarkStore {
         try commit()
     }
 
+    /// The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
+    /// (same `url`, exact string) and still satisfies `SweepableRow.isSweepable`, read and deleted in
+    /// ONE actor turn. The selection happens minutes before the delete, so a row the user starred,
+    /// noted, filed or re-pointed meanwhile must survive. Port of `BookmarkDao.deleteIfStillSweepable`
+    /// (`BookmarkDao.kt:127`). Returns the removed row (nil when nothing was removed).
+    func deleteIfStillSweepable(id: String, url: String) throws -> Bookmark? {
+        try atomically {
+            guard let row = try firstModel(id: id), row.url == url else { return nil }
+            let current = row.toDomain()
+            guard SweepableRow.isSweepable(current) else { return nil }
+            modelContext.delete(row)
+            try commit()
+            return current
+        }
+    }
+
     // MARK: - Targeted column updates
 
     /// `UPDATE … SET summary, tags, category, isAnalyzed, entities WHERE id = ?`.

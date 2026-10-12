@@ -76,6 +76,11 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// `mirrorScope.cancel()` makes subsequent `launch`es no-ops).
     private var isClosed = false
 
+    /// Longest an awaited cloud delete (`deleteBookmarks(ids:awaitingCloud:)`) blocks its caller:
+    /// the same bound as every other Firebase call (`Const.firebaseTimeoutMs`).
+    static let defaultCloudDeleteTimeoutMs: Int64 = 15_000
+    private let cloudDeleteTimeoutMs: Int64
+
     // MARK: - Constants (companion object)
 
     private enum Const {
@@ -105,8 +110,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         spaceStore: SpaceStore,
         tokenStore: TokenStore,
         firebaseSyncManager: any BookmarkCloudMirror,
-        authApi: XAuthApi
+        authApi: XAuthApi,
+        cloudDeleteTimeoutMs: Int64 = BookmarkRepositoryImpl.defaultCloudDeleteTimeoutMs
     ) {
+        self.cloudDeleteTimeoutMs = cloudDeleteTimeoutMs
         self.api = api
         self.store = store
         self.spaceStore = spaceStore
@@ -507,6 +514,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func deleteBookmarks(ids: [String]) async {
+        await deleteBookmarks(ids: ids, awaitingCloud: false)
+    }
+
+    func deleteBookmarks(ids: [String], awaitingCloud: Bool) async {
         // Capture the (userId, id) pairs BEFORE the local delete so the fire-and-forget cloud delete
         // can target the right per-user paths (mirrors the Kotlin pre-fetch of entities).
         var toDelete: [(userId: String, id: String)] = []
@@ -531,12 +542,43 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // the mutable `var`s (Swift 6 strict concurrency).
         let deletions = toDelete
         // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
-        spawnBackground { [firebaseSyncManager] in
+        let cloud = spawnBackground { [firebaseSyncManager] in
             for entry in deletions {
                 await firebaseSyncManager.deleteBookmarks(ids: [entry.id])
             }
         }
         for user in affectedUsers { notifyChange(userId: user) }
+        if awaitingCloud { await awaitCloudDelete(cloud) }
+    }
+
+    /// Port of `BookmarkDao.deleteIfStillSweepable` (`BookmarkDao.kt:127`) + the sweeper's cloud
+    /// delete (`BookmarkLinkSweeper.kt:89`): the local delete is conditional and atomic; only a row
+    /// that was actually removed is cloud-deleted and announced.
+    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool {
+        var removed: Bookmark?
+        guard await persist("deleteIfStillSweepable", {
+            removed = try await store.deleteIfStillSweepable(id: id, url: url)
+        }), let removed else { return false }
+        let cloud = spawnBackground { [firebaseSyncManager] in
+            await firebaseSyncManager.deleteBookmarks(ids: [removed.id])
+        }
+        notifyChange(userId: removed.userId)
+        if awaitingCloud { await awaitCloudDelete(cloud) }
+        return true
+    }
+
+    /// Waits for a spawned cloud delete, bounded: Firestore's write completion is documented not to
+    /// fire offline, so an unbounded wait would hold a BGTask open until the system kills it.
+    /// A timeout leaves the delete running in the background (it is tracked and cancelled on `close()`).
+    private func awaitCloudDelete(_ cloud: Task<Void, Never>?) async {
+        guard let cloud else { return }
+        do {
+            if try await withTimeout(cloudDeleteTimeoutMs, { await cloud.value }) == nil {
+                Self.logger.warning("Cloud delete still pending after \(self.cloudDeleteTimeoutMs)ms; continuing")
+            }
+        } catch {
+            Self.logger.debug("Cloud delete wait cancelled")
+        }
     }
 
     func updateCategoryForIds(ids: [String], category: String) async {
@@ -1069,8 +1111,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     /// Spawns a tracked detached task; logs+swallows (resilient), rethrow-aware of cancellation. The
     /// task removes itself from `backgroundTasks` on completion. No-op once `isClosed`.
-    private func spawnBackground(_ body: @escaping @Sendable () async -> Void) {
-        guard !isClosed else { return }
+    @discardableResult
+    private func spawnBackground(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never>? {
+        guard !isClosed else { return nil }
         let id = UUID()
         let task = Task.detached { [weak self] in
             await body()
@@ -1079,6 +1122,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // No suspension between the spawn above and this insert (actor-isolated sync code), so the
         // task's self-removal — which must hop back onto this actor — can never precede the insert.
         backgroundTasks[id] = task
+        return task
     }
 
     /// Removes a completed mirror task so the tracking map doesn't grow unbounded.

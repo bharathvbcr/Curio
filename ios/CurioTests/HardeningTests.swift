@@ -181,6 +181,27 @@ struct HardeningTests {
         #expect(Set(mirror.deleted) == ["3001", "3002"])
     }
 
+    @Test("A note of only non-breaking space is content, not blank: the row is never probed or deleted")
+    func nonBreakingSpaceNoteIsCuration() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        try await store.insertBookmarks([
+            curated("9001", notes: "\u{00A0}"), curated("9002", notes: " \t"), curated("9003", spaceId: "\u{2003}"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        // Android's SWEEPABLE_ROW_SQL trims only space, tab, LF, VT, FF, CR.
+        #expect(mirror.deleted == ["9002"])
+        #expect(!log.entries.contains { $0.contains("9001") || $0.contains("9003") }, "curated rows are not probed")
+    }
+
     @Test("Loopback, LAN, link-local, .local and non-http(s) URLs are never requested")
     func nonPublicHostsAreNeverRequested() async throws {
         let store = try makeStore()
@@ -297,7 +318,7 @@ struct HardeningTests {
         #expect(mirror.deleted.isEmpty)
     }
 
-    @Test("A row that vanished while the cycle runs is not handed to the deleter")
+    @Test("A row that vanished while the cycle runs is not deleted again")
     func rowRemovedMidCycleIsNotDeletedAgain() async throws {
         let (_, mirror) = try await sweepWhileEditing([bookmark("e6", url: "https://example.com/e6")], id: "e6") {
             try await $0.deleteBookmarks(ids: ["e6"])
@@ -516,10 +537,17 @@ final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
         state.withLock { $0 }
     }
 
-    func deleteBookmarks(ids: [String]) async {
-        state.withLock { $0 += ids }
+    /// With a store: the real conditional delete, recording the id only when a row was removed (as
+    /// the repository only cloud-deletes a removed row). Without one: records the request.
+    func deleteIfStillSweepable(id: String, url: String) async -> Bool {
+        guard let store else {
+            state.withLock { $0.append(id) }
+            return true
+        }
         // A failed local delete is logged by the real repository, not surfaced to the sweeper.
-        try? await store?.deleteBookmarks(ids: ids)
+        guard (try? await store.deleteIfStillSweepable(id: id, url: url)) != nil else { return false }
+        state.withLock { $0.append(id) }
+        return true
     }
 }
 

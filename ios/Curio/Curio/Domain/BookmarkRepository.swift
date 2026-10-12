@@ -53,7 +53,19 @@ protocol BookmarkRepository: Sendable {
     /// (collapses Kotlin `Result<Bookmark>`).
     func addBookmark(userId: String, text: String) async throws -> Bookmark
 
+    /// Deletes locally and mirrors the delete to the cloud fire-and-forget (never blocks on
+    /// Firestore). Same as `deleteBookmarks(ids:awaitingCloud: false)`.
     func deleteBookmarks(ids: [String]) async
+
+    /// `deleteBookmarks(ids:)` that, with `awaitingCloud`, also waits (bounded by the Firebase
+    /// timeout) for the cloud delete before returning. For callers that must not be torn down with
+    /// the delete still in flight, e.g. a BGTask that is about to call `setTaskCompleted`.
+    func deleteBookmarks(ids: [String], awaitingCloud: Bool) async
+
+    /// The stale-link sweeper's delete: removes `id` only if it still has `url` and is still
+    /// sweepable (`SweepableRow`), decided in one store turn. Cloud-deletes and notifies only when a
+    /// row was removed. Returns whether one was. Port of `BookmarkDao.deleteIfStillSweepable`.
+    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool
 
     func updateCategoryForIds(ids: [String], category: String) async
 

@@ -266,6 +266,8 @@ private final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable
             box.bookmarks.removeAll { removed.contains($0.id) }
         }
     }
+    func deleteBookmarks(ids: [String], awaitingCloud: Bool) async { await deleteBookmarks(ids: ids) }
+    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool { false }
     func updateCategoryForIds(ids: [String], category: String) async {}
     func updateCreatedAt(id: String, createdAt: Int64) async {}
     func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {}
