@@ -18,6 +18,7 @@ import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
 import com.example.data.remote.BookmarkCloudMirror
 import com.example.data.remote.BookmarksResponse
+import com.example.data.remote.RotateOutcome
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
@@ -1082,9 +1083,18 @@ class BookmarkRepositoryImpl(
             // X rotates refresh tokens; persist the new one (fall back to the old if absent) — but
             // only if the session that spent `refresh` is still the stored one. A sign-out or an
             // account switch during the round-trip must not be overwritten by this response.
-            if (!tokenStore.rotateTokens(refresh, resp.accessToken, resp.refreshToken ?: refresh)) {
-                Log.w("BookmarkRepo", "Token refresh discarded: the session changed while it was in flight")
-                return null
+            when (tokenStore.rotateTokensDetailed(refresh, resp.accessToken, resp.refreshToken ?: refresh)) {
+                RotateOutcome.Rotated -> Unit
+                RotateOutcome.SessionChanged -> {
+                    Log.w("BookmarkRepo", "Token refresh discarded: the session changed while it was in flight")
+                    return null
+                }
+                // Not the same thing: nothing says the session changed, the stored refresh token just
+                // could not be read to compare. The stored session is untouched.
+                RotateOutcome.KeystoreUnavailable -> {
+                    Log.w("BookmarkRepo", "Token refresh discarded: Keystore unavailable, could not verify the session; the stored session is untouched")
+                    return null
+                }
             }
             Log.d("BookmarkRepo", "X access token refreshed")
             resp.accessToken
