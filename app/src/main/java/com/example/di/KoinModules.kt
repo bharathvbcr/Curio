@@ -1,5 +1,6 @@
 package com.example.di
 
+import androidx.lifecycle.SavedStateHandle
 import com.example.data.XAiAnalyzer
 import com.example.data.ai.TextGeneratorSelector
 import com.example.data.embedding.EmbeddingProvider
@@ -53,5 +54,14 @@ fun appModule(container: AppContainer) = module {
             get<com.example.data.semantic.OnDeviceSemanticLayer>()
         )
     }
-    viewModel { AuthViewModel(get<LoginUseCase>(), get<AuthRepository>()) }
+    includes(authViewModelModule)
+}
+
+/**
+ * Split out of [appModule] so a test can drive the real definition. Koin resolves a
+ * [SavedStateHandle] inside `viewModel { }` from the owning activity's saved-state registry; that
+ * registry-backed handle is what carries the in-flight PKCE challenge across process death.
+ */
+internal val authViewModelModule = module {
+    viewModel { AuthViewModel(get<LoginUseCase>(), get<AuthRepository>(), get<SavedStateHandle>()) }
 }
