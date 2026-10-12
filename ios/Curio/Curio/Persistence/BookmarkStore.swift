@@ -160,13 +160,15 @@ actor BookmarkStore {
     /// `SELECT * FROM bookmarks WHERE id IN (:ids)`. Throws on a fetch error: the sync merge reads
     /// local rows through this, and "could not read" must never look like "no local rows" (the
     /// cloud copy would then overwrite everything it could not see).
-    func getBookmarksByIds(ids: [String]) throws -> [Bookmark] {
+    func getBookmarksByIds(ids: [String]) async throws -> [Bookmark] {
         guard !ids.isEmpty else { return [] }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        return try fetchRows(descriptor).map { $0.toDomain() }
+        let rows = try fetchRows(descriptor).map { $0.toDomain() }
+        if let hook = interleaveHook { await hook() }
+        return rows
     }
 
     /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
@@ -198,6 +200,43 @@ actor BookmarkStore {
                 }
             }
             try commit()
+        }
+    }
+
+    /// Read → merge → write in ONE actor turn. Fetches the current rows for `ids`, hands them to
+    /// `merge` (synchronous, so the actor is never released in between), upserts what it returns
+    /// and saves once. Callers that read with one store call and write with another let a local
+    /// edit land in the gap and then overwrite it with a row built from the pre-edit copy.
+    /// Throws (after rolling back) on a read or save failure; `merge` is not called if the read
+    /// failed. Returns the rows written.
+    @discardableResult
+    func mergeUpsert(
+        ids: [String],
+        merge: @Sendable ([String: Bookmark]) -> [Bookmark]
+    ) async throws -> [Bookmark] {
+        // Test seam only (nil in production): the one place this method may suspend, strictly
+        // BEFORE the read, so everything from the read to the save below stays one actor turn.
+        if let hook = interleaveHook { await hook() }
+        return try atomically {
+            var current: [String: Bookmark] = [:]
+            if !ids.isEmpty {
+                let idSet = Set(ids)
+                let descriptor = FetchDescriptor<BookmarkModel>(
+                    predicate: #Predicate { idSet.contains($0.id) }
+                )
+                for model in try fetchRows(descriptor) { current[model.id] = model.toDomain() }
+            }
+            let merged = merge(current)
+            guard !merged.isEmpty else { return merged }
+            for b in merged {
+                if let existing = try firstModel(id: b.id) {
+                    existing.apply(b)
+                } else {
+                    modelContext.insert(BookmarkModel.from(b))
+                }
+            }
+            try commit()
+            return merged
         }
     }
 
@@ -522,6 +561,13 @@ actor BookmarkStore {
 
     func injectFetchFailure(_ error: Error?) { injectedFetchFailure = error }
 
+    /// Test seam for interleaving: awaited (actor released) by `getBookmarksByIds` after it read,
+    /// and by `mergeUpsert` before it reads, so a test can land a write exactly where a caller's
+    /// read-modify-write could be interleaved with another writer.
+    private var interleaveHook: (@Sendable () async -> Void)?
+
+    func injectInterleaveHook(_ hook: (@Sendable () async -> Void)?) { interleaveHook = hook }
+
     func fetchBookmark(id: String) throws -> Bookmark? { try firstModel(id: id)?.toDomain() }
 
     /// Saves the pending changes. On failure the context is rolled back FIRST and the error is
@@ -539,9 +585,9 @@ actor BookmarkStore {
 
     /// Runs a multi-step write; any error (a fetch failing mid-loop included, not only a failed
     /// save) rolls back everything the body already applied before it propagates.
-    private func atomically(_ body: () throws -> Void) throws {
+    private func atomically<T>(_ body: () throws -> T) throws -> T {
         do {
-            try body()
+            return try body()
         } catch {
             modelContext.rollback()
             throw error

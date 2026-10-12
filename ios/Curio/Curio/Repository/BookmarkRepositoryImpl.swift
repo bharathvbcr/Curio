@@ -155,7 +155,54 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     /// 3-phase X sync. Throws `RateLimitError` on 429 (the only typed failure surfaced here). The
     /// Kotlin `Result<Unit>` collapses to `async throws` (no return) per CONVENTIONS §3.
+    ///
+    /// **Single-flight per `(userId, fetchNextPage)`**: overlapping identical requests (pull to
+    /// refresh + launch sync + foreground sync) share ONE run and its outcome instead of paging
+    /// the X API, merging and pushing to the cloud several times concurrently (each extra run costs
+    /// rate-limit budget and interleaves its page cursor writes with the others'). The run is
+    /// unstructured: cancelling the request that started it cancels the run; a caller that only
+    /// joined waits for the run to end and then reports its own cancellation.
     func syncBookmarks(userId: String, fetchNextPage: Bool) async throws {
+        let key = SyncKey(userId: userId, fetchNextPage: fetchNextPage)
+        if let running = inFlightSyncs[key] {
+            try await running.value
+            try Task.checkCancellation()
+            return
+        }
+        // The task is registered before this method first suspends, and its body can only start on
+        // this actor after that, so the self-removal in `finishSync` always follows the insert.
+        let run = Task {
+            do {
+                try await self.performSync(userId: userId, fetchNextPage: fetchNextPage)
+            } catch {
+                self.finishSync(key)
+                throw error
+            }
+            self.finishSync(key)
+        }
+        inFlightSyncs[key] = run
+        try await withTaskCancellationHandler {
+            try await run.value
+        } onCancel: {
+            run.cancel()
+        }
+        try Task.checkCancellation()
+    }
+
+    private struct SyncKey: Hashable {
+        let userId: String
+        let fetchNextPage: Bool
+    }
+
+    /// The sync run currently executing for each key. Cleared by the run itself, before it
+    /// completes, so a request arriving after completion always starts a fresh run.
+    private var inFlightSyncs: [SyncKey: Task<Void, Error>] = [:]
+
+    private func finishSync(_ key: SyncKey) {
+        inFlightSyncs[key] = nil
+    }
+
+    private func performSync(userId: String, fetchNextPage: Bool) async throws {
         var firebaseSyncSuccess = false
         var xSyncSuccess = false
         var lastError: Error?
@@ -177,13 +224,13 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             firebaseSyncSuccess = true
         } else if let cloud = cloudBookmarks, !cloud.isEmpty {
             do {
-                let freshIds = cloud.map { $0.id }
-                // A failed read throws here instead of looking like "no local rows" — otherwise the
-                // cloud copy would be inserted over everything the read could not see.
-                let existing = try await store.getBookmarksByIds(ids: freshIds)
-                let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                let merged = Self.mergeCloudPull(existingById: existingMap, fresh: cloud, userId: userId)
-                if !merged.isEmpty { try await store.insertBookmarks(merged) }
+                // Read, merge and write in ONE store turn: a local edit landing between a separate
+                // read and write would be overwritten by a row built from the pre-edit copy. A failed
+                // read throws instead of looking like "no local rows" — otherwise the cloud copy
+                // would be inserted over everything the read could not see.
+                try await store.mergeUpsert(ids: cloud.map { $0.id }) { existingById in
+                    Self.mergeCloudPull(existingById: existingById, fresh: cloud, userId: userId)
+                }
                 firebaseSyncSuccess = true
             } catch is CancellationError {
                 throw CancellationError()
@@ -280,25 +327,26 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                             )
                         }
 
-                        let freshIds = entities.map { $0.id }
-                        let existing = try await store.getBookmarksByIds(ids: freshIds)
-                        let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                        let assigned = SavedAtAssigner.assign(
-                            orderedIds: entities.map(\.id),
-                            existingSavedAt: Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0.savedAt) }),
-                            now: Self.nowMillis(),
-                            loadingOlder: fetchNextPage || pagesFetched > 0
-                        )
-                        let stamped = entities.map { $0.withSavedAt(assigned[$0.id] ?? $0.savedAt) }
-                        // X fetch half of the merge-bias asymmetry: fresh wins for media/author, but
-                        // ALL AI-enriched + curation + Space + notes + savedAt fields keep the LOCAL value.
-                        let merged = stamped.map { fresh -> Bookmark in
-                            guard let existing = existingMap[fresh.id] else { return fresh }
-                            return mergeXFetch(fresh: fresh, existing: existing)
-                        }
+                        let loadingOlder = fetchNextPage || pagesFetched > 0
                         // Persist each page as it arrives so partial progress survives a later
-                        // rate-limit or network error mid-pagination.
-                        if !merged.isEmpty { try await store.insertBookmarks(merged) }
+                        // rate-limit or network error mid-pagination. Read, merge and write happen
+                        // in one store turn (see the cloud-pull merge above).
+                        let merged = try await store.mergeUpsert(ids: entities.map { $0.id }) { existingById in
+                            let assigned = SavedAtAssigner.assign(
+                                orderedIds: entities.map(\.id),
+                                existingSavedAt: existingById.mapValues(\.savedAt),
+                                now: Self.nowMillis(),
+                                loadingOlder: loadingOlder
+                            )
+                            // X fetch half of the merge-bias asymmetry: fresh wins for media/author,
+                            // but ALL AI-enriched + curation + Space + notes + savedAt fields keep
+                            // the LOCAL value.
+                            return entities.map { entity -> Bookmark in
+                                let fresh = entity.withSavedAt(assigned[entity.id] ?? entity.savedAt)
+                                guard let existing = existingById[fresh.id] else { return fresh }
+                                return Self.mergeXFetch(fresh: fresh, existing: existing)
+                            }
+                        }
                         totalFetched += merged.count
                         pagesFetched += 1
 
@@ -1319,7 +1367,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// X-fetch merge: fresh wins for media/author, but title/url keep the LOCAL value where present,
     /// and ALL AI-enriched + curation + Space + notes fields keep the LOCAL value (incl. embedding).
     /// Mirrors the Kotlin `fresh.copy(...)` in the X-pagination branch.
-    private func mergeXFetch(fresh: Bookmark, existing: Bookmark) -> Bookmark {
+    private static func mergeXFetch(fresh: Bookmark, existing: Bookmark) -> Bookmark {
         Bookmark(
             id: fresh.id,
             text: fresh.text,
