@@ -22,9 +22,10 @@ import AppIntents
 //   - **Signed-in gate** (`requireUserId()`): every function that needs a user reads the current X
 //     userId and throws a `LocalizedError` with the EXACT Android message
 //     ("Not signed in. Open the Curio app and sign in with X to use these functions.") when absent.
-//     `searchBookmarks`/`addBookmark`/`getBookmarkDetail` gate on it (matching current Android);
-//     `addNoteToBookmark`/`toggleFavorite`/`exportCitation` operate on a `bookmarkId` and do NOT
-//     call `requireUserId()` — that distinction is preserved.
+//     Every intent gates on it, and every intent that takes a `bookmarkId` additionally requires the
+//     bookmark to belong to the signed-in user (`CurioIntentAccess.ownedBookmark`): another account's
+//     bookmark answers exactly like a missing one (nil). `addBookmark` / `addNoteToBookmark` reject
+//     empty or over-long input with the same limits as `AgentLimits`.
 //   - **Agent-write gate** (`requireAgentWritesAllowed`): Android replaced its old caller allowlist
 //     with a user-controlled Settings toggle ("Allow assistants to modify my bookmarks", persisted in
 //     `TokenStore`), because the platform does not expose the calling package to function code. The
@@ -70,6 +71,9 @@ enum CurioIntentError: Error, LocalizedError, CustomLocalizedStringResourceConve
     /// A write/CRUD failure wrapping the underlying cause (Android `AppFunctionAppUnknownException`).
     /// `message` is the FULL composed string ("Failed to save bookmark: …") to match Android exactly.
     case appUnknown(message: String)
+    /// The argument is empty or longer than the agent-surface limits (Android
+    /// `AppFunctionInvalidArgumentException`).
+    case invalidArgument(message: String)
 
     var errorDescription: String? {
         switch self {
@@ -84,7 +88,7 @@ enum CurioIntentError: Error, LocalizedError, CustomLocalizedStringResourceConve
             // EXACT Android string from `requireChronosFlow()`.
             return "ChronosFlow is not installed. Install the ChronosFlow planner app to save reminders, "
                 + "inbox captures, and tasks from Curio."
-        case .appUnknown(let message):
+        case .appUnknown(let message), .invalidArgument(let message):
             return message
         }
     }
@@ -98,7 +102,7 @@ enum CurioIntentError: Error, LocalizedError, CustomLocalizedStringResourceConve
             return "Assistant modifications are turned off. Enable “Allow assistants to modify my bookmarks” in Curio Settings to use this function."
         case .chronosFlowNotInstalled:
             return "ChronosFlow is not installed. Install the ChronosFlow planner app to save reminders, inbox captures, and tasks from Curio."
-        case .appUnknown(let message):
+        case .appUnknown(let message), .invalidArgument(let message):
             return LocalizedStringResource(stringLiteral: message)
         }
     }
@@ -112,10 +116,80 @@ enum CurioIntentError: Error, LocalizedError, CustomLocalizedStringResourceConve
 // Android `userIdFlow` is backed by, so this is a faithful 1:1 replacement.
 
 private func requireUserId(_ tokenStore: TokenStore) async throws -> String {
-    if let userId = await tokenStore.getUserId() {
-        return userId
+    try await CurioIntentAccess.requireUserId(tokenStore)
+}
+
+// MARK: - Shared owner check + input limits
+//
+// Every intent and entity query that reads or writes a bookmark goes through here: the signed-in gate
+// first, then "this bookmark belongs to the signed-in user". Another account's rows can sit in the
+// same local store, and `getBookmarkById` looks up by id alone. A missing id and someone else's id are
+// indistinguishable to the caller (nil), and nothing is read or written for either. Mirrors
+// `LibraryAgentAPI.ownedBookmark`.
+
+enum CurioIntentAccess {
+    static func requireUserId(_ tokenStore: TokenStore) async throws -> String {
+        if let userId = await tokenStore.getUserId() {
+            return userId
+        }
+        throw CurioIntentError.notSignedIn
     }
-    throw CurioIntentError.notSignedIn
+
+    /// A bookmark `userId` owns, or nil when the id is blank, unknown or another account's.
+    static func ownedBookmark(
+        id: String, userId: String, repository: any BookmarkRepository
+    ) async -> Bookmark? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let bookmark = await repository.getBookmarkById(id: trimmed),
+              bookmark.userId == userId else { return nil }
+        return bookmark
+    }
+
+    /// Signed-in gate (throws `notSignedIn`) followed by the owner check.
+    static func ownedBookmark(
+        id: String, repository: any BookmarkRepository, tokenStore: TokenStore
+    ) async throws -> Bookmark? {
+        let userId = try await requireUserId(tokenStore)
+        return await ownedBookmark(id: id, userId: userId, repository: repository)
+    }
+
+    /// Entity resolution never throws the user out of the Shortcuts editor: signed out resolves to
+    /// nothing, and only the signed-in user's own bookmarks resolve.
+    static func ownedBookmarks(
+        ids: [String], repository: any BookmarkRepository, tokenStore: TokenStore
+    ) async -> [Bookmark] {
+        guard let userId = await tokenStore.getUserId() else { return [] }
+        var found: [Bookmark] = []
+        for id in ids {
+            if let bookmark = await ownedBookmark(id: id, userId: userId, repository: repository) {
+                found.append(bookmark)
+            }
+        }
+        return found
+    }
+
+    /// Same limits as `AgentLimits` (the Mac/agent socket surface).
+    static func validatedBookmarkText(_ text: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CurioIntentError.invalidArgument(message: "text is empty")
+        }
+        guard trimmed.count <= AgentLimits.maxBookmarkCharacters else {
+            throw CurioIntentError.invalidArgument(
+                message: "text is longer than \(AgentLimits.maxBookmarkCharacters) characters"
+            )
+        }
+        return trimmed
+    }
+
+    static func validateNote(_ note: String) throws {
+        guard note.trimmingCharacters(in: .whitespacesAndNewlines).count <= AgentLimits.maxNoteCharacters else {
+            throw CurioIntentError.invalidArgument(
+                message: "note is longer than \(AgentLimits.maxNoteCharacters) characters"
+            )
+        }
+    }
 }
 
 // MARK: - Shared agent-write gate
@@ -230,6 +304,7 @@ struct AddBookmarkIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkSummary> {
         try await requireAgentWritesAllowed(tokenStore)
         let userId = try await requireUserId(tokenStore)
+        let text = try CurioIntentAccess.validatedBookmarkText(text)
         do {
             let bookmark = try await bookmarkRepository.addBookmark(userId: userId, text: text)
             return .result(value: BookmarkSummary.from(bookmark))
@@ -276,10 +351,10 @@ struct GetBookmarkDetailIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkDetail?> {
-        // Android: `requireUserId()` (signed-in gate; the returned id itself is unused here).
-        _ = try await requireUserId(tokenStore)
-        let detail = await bookmarkRepository.getBookmarkById(id: bookmarkId).map { BookmarkDetail.from($0) }
-        return .result(value: detail)
+        let owned = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        )
+        return .result(value: owned.map { BookmarkDetail.from($0) })
     }
 }
 
@@ -325,13 +400,15 @@ struct AddNoteToBookmarkIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkSummary?> {
         try await requireAgentWritesAllowed(tokenStore)
-        // Android: `val stored = getBookmarkById(bookmarkId) ?: return@withContext null`.
-        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let stored = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
+        try CurioIntentAccess.validateNote(note)
         // `note.takeIf { it.isNotBlank() }` — blank (whitespace-only) clears to nil.
         let cleaned = note.isBlankNote ? nil : note
-        await bookmarkRepository.updateNotes(id: bookmarkId, notes: cleaned)
+        await bookmarkRepository.updateNotes(id: stored.id, notes: cleaned)
         // `stored.copy(notes = cleaned).toSummary()` — note is not part of the summary projection, but
         // the copy is faithfully reproduced so any future summary field derived from notes stays correct.
         let updated = stored.copyingNotes(cleaned)
@@ -380,10 +457,12 @@ struct ToggleFavoriteIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkSummary?> {
         try await requireAgentWritesAllowed(tokenStore)
-        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let stored = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
-        await bookmarkRepository.setFavorite(id: bookmarkId, isFavorite: favorite)
+        await bookmarkRepository.setFavorite(id: stored.id, isFavorite: favorite)
         // `stored.copy(isFavorite = favorite).toSummary()`.
         let updated = stored.copyingFavorite(favorite)
         return .result(value: BookmarkSummary.from(updated))
@@ -419,12 +498,13 @@ struct ExportCitationIntent: AppIntent {
     var bookmarkId: String
 
     @Dependency private var bookmarkRepository: any BookmarkRepository
+    @Dependency private var tokenStore: TokenStore
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
-        // Android: `val bookmark = getBookmarkById(bookmarkId) ?: return@withContext null;
-        //           BibtexExporter.toBibtex(bookmark)`.
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
         return .result(value: BibtexExporter.toBibtex(bookmark))
@@ -501,10 +581,12 @@ struct RemindToReadLaterIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
         try await requireAgentWritesAllowed(tokenStore)
-        try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
+        try requireChronosFlow()
         guard let url = chronosBestUrl(bookmark) else {
             return .result(value: "This bookmark has no link to read later.")
         }
@@ -565,10 +647,12 @@ struct CaptureToChronosInboxIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
         try await requireAgentWritesAllowed(tokenStore)
-        try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
+        try requireChronosFlow()
         // Android: `listOfNotNull(bestTitle, bestUrl ?: text).distinct().joinToString("\n").ifBlank { text }`.
         var parts: [String] = []
         if let title = chronosBestTitle(bookmark) { parts.append(title) }
@@ -621,10 +705,12 @@ struct CreateChronosTaskIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
         try await requireAgentWritesAllowed(tokenStore)
-        try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = try await CurioIntentAccess.ownedBookmark(
+            id: bookmarkId, repository: bookmarkRepository, tokenStore: tokenStore
+        ) else {
             return .result(value: nil)
         }
+        try requireChronosFlow()
         // Android: `title?.trim()?.takeIf { it.isNotEmpty() } ?: bestTitle() ?: text.take(80)`.
         let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let taskTitle = (trimmedTitle?.isEmpty == false ? trimmedTitle! : nil)
@@ -652,9 +738,9 @@ struct CreateChronosTaskIntent: AppIntent {
 // Shortcuts / Siri UI can round-trip a previously-returned bookmark into a later intent — the iOS
 // analogue of the Android "call searchBookmarks first to obtain a valid bookmarkId" workflow.
 //
-// Both queries are backed by the same `BookmarkRepository.getBookmarkById(id:)` the intents use. They
-// are read-only resolvers (no auth gate — id resolution is the discovery surface), mirroring the
-// Android read paths. `suggestedEntities()` is intentionally NOT overridden: the Android functions
+// Both queries resolve through `CurioIntentAccess.ownedBookmarks`: only the signed-in user's own
+// bookmarks resolve, and signed out resolves to nothing (never throws, so the Shortcuts editor stays
+// usable). `suggestedEntities()` is intentionally NOT overridden: the Android functions
 // never enumerated the whole index for suggestion, and doing so could leak the full library into the
 // system UI — resolution stays id-driven only.
 
@@ -667,13 +753,9 @@ struct BookmarkSummaryQuery: EntityStringQuery {
 
     /// Resolve by exact `id` (`EntityQuery` requirement). Skips ids with no stored bookmark.
     func entities(for identifiers: [BookmarkSummary.ID]) async throws -> [BookmarkSummary] {
-        var found: [BookmarkSummary] = []
-        for id in identifiers {
-            if let bookmark = await bookmarkRepository.getBookmarkById(id: id) {
-                found.append(BookmarkSummary.from(bookmark))
-            }
-        }
-        return found
+        await CurioIntentAccess.ownedBookmarks(
+            ids: identifiers, repository: bookmarkRepository, tokenStore: tokenStore
+        ).map { BookmarkSummary.from($0) }
     }
 
     /// Resolve by a free-text query string (`EntityStringQuery` requirement). Reuses the same
@@ -694,13 +776,9 @@ struct BookmarkDetailQuery: EntityStringQuery {
     @Dependency private var bookmarkRepository: any BookmarkRepository
 
     func entities(for identifiers: [BookmarkDetail.ID]) async throws -> [BookmarkDetail] {
-        var found: [BookmarkDetail] = []
-        for id in identifiers {
-            if let bookmark = await bookmarkRepository.getBookmarkById(id: id) {
-                found.append(BookmarkDetail.from(bookmark))
-            }
-        }
-        return found
+        await CurioIntentAccess.ownedBookmarks(
+            ids: identifiers, repository: bookmarkRepository, tokenStore: tokenStore
+        ).map { BookmarkDetail.from($0) }
     }
 
     func entities(matching string: String) async throws -> [BookmarkDetail] {
