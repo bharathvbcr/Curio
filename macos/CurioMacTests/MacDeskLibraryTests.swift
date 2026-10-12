@@ -33,6 +33,21 @@ import Testing
         #expect(stamped.first { $0.id == "old" }!.savedAt > stamped.first { $0.id == "new" }!.savedAt)
     }
 
+    /// `year` is the post date; the `Saved …` note is the date the user bookmarked it
+    /// (`savedAt`, else `createdAt`), as Android's `addedAt`.
+    @Test func bibtexNoteIsTheSaveDateAndYearIsThePostDate() throws {
+        let posted: Int64 = 1_546_300_800_000   // 2019-01-01
+        let saved: Int64 = 1_735_689_600_000    // 2025-01-01
+        let stamped = mark(id: "s", createdAt: posted, savedAt: saved, url: "https://example.com/a")
+        let entry = try #require(MacDeskLibrary.bibtexCitation(stamped))
+        #expect(entry.contains("year         = {2019}"))
+        #expect(entry.contains("note         = {Saved 2025-01-01}"))
+
+        let unstamped = mark(id: "u", createdAt: posted, savedAt: 0, url: "https://example.com/b")
+        let fallback = try #require(MacDeskLibrary.bibtexCitation(unstamped))
+        #expect(fallback.contains("note         = {Saved 2019-01-01}"))
+    }
+
     @Test func scopesComposeWithSearch() {
         let items = [
             mark(id: "star", text: "transformers", favorite: true, authorUsername: "ada"),

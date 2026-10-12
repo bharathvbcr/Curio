@@ -459,7 +459,7 @@ enum MacDeskLibrary {
           title        = {{\(latexEscaped(title(bookmark)))}},
           howpublished = {\\url{\(safeURL)}},
           year         = {\(year(bookmark.createdAt))},
-          note         = {Saved \(isoDay(bookmark.createdAt))}
+          note         = {Saved \(isoDay(bookmark.addedAt))}
         }
         """
     }
