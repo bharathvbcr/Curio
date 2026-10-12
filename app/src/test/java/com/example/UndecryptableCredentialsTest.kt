@@ -208,6 +208,51 @@ class UndecryptableCredentialsTest {
     }
 
     @Test
+    fun `booting while the Keystore is transiently unavailable keeps the stored session signed in`() = runBlocking {
+        val source = ScriptedKeySource()
+        val flaky = TokenStore(context, source)
+        flaky.saveTokens("acc", "ref", "user1", username = "ada", name = "Ada")
+        source.failure = javax.crypto.IllegalBlockSizeException("KEY_OPERATION_FAILED")
+
+        val auth = AuthRepositoryImpl(authApi, flaky)
+
+        val state = auth.awaitState { it is AuthState.SignedIn }
+        assertEquals("user1", (state as AuthState.SignedIn).userId)
+        assertEquals("ada", state.username)
+        assertEquals("the transient failure drops nothing", "user1", flaky.getUserId())
+        assertEquals(0, source.discards)
+
+        // The Keystore recovers: the very same session is readable, and the user never saw the login screen.
+        source.failure = null
+        assertEquals("acc", flaky.getAccessToken())
+        assertTrue(auth.authState().first() is AuthState.SignedIn)
+    }
+
+    @Test
+    fun `booting after the key was permanently invalidated is signed out`() = runBlocking {
+        val source = ScriptedKeySource()
+        val tokens = TokenStore(context, source)
+        tokens.saveTokens("acc", "ref", "user1")
+        source.failure = KeyPermanentlyInvalidatedException("lock screen changed")
+
+        val auth = AuthRepositoryImpl(authApi, tokens)
+
+        kotlinx.coroutines.delay(500)
+        assertEquals(AuthState.SignedOut, auth.authState().first())
+        assertNull(tokens.getUserId())
+        assertEquals(1, source.discards)
+    }
+
+    @Test
+    fun `booting with no stored session is signed out even when the Keystore is unavailable`() = runBlocking {
+        val source = ScriptedKeySource().apply { failure = java.security.KeyStoreException("daemon restarting") }
+        val auth = AuthRepositoryImpl(authApi, TokenStore(context, source).also { it.clear() })
+
+        kotlinx.coroutines.delay(500)
+        assertEquals(AuthState.SignedOut, auth.authState().first())
+    }
+
+    @Test
     fun `booting with an intact session is signed in`() = runBlocking {
         store.saveTokens("acc", "ref", "user1", username = "ada", name = "Ada")
 
