@@ -647,6 +647,27 @@ enum MacDeskLibrary {
         return trimmed
     }
 
+    /// What the menu-bar "Save Clipboard Link" should do with the pasteboard text. It goes through
+    /// `normalizedNewBookmark`, the same gate as the desk's add field.
+    enum ClipboardDecision: Equatable {
+        case save(String)
+        case alreadySaved(id: String)
+        case empty
+        case tooLong
+    }
+
+    static func clipboardDecision(_ raw: String?, recent: [Bookmark]) -> ClipboardDecision {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        guard let text = normalizedNewBookmark(trimmed) else { return .tooLong }
+        if let token = text.split(whereSeparator: \.isWhitespace).first.map(String.init),
+           let link = DuplicateDetector.normalizedURL(token),
+           let match = recent.first(where: { DuplicateDetector.normalizedURL($0.url) == link }) {
+            return .alreadySaved(id: match.id)
+        }
+        return .save(text)
+    }
+
     /// `body` with a fetched page title on top. The title is clipped, skipped when the body already
     /// has it, and dropped when it would push the bookmark past the length cap.
     static func bodyWithTitle(_ body: String, title: String) -> String {

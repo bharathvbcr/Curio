@@ -113,6 +113,7 @@ targets:
       - path: CurioMacTests/MacAgentHardeningTests.swift
       - path: CurioMacTests/DuplicateExactnessTests.swift
       - path: CurioMacTests/PageTitleFetcherTests.swift
+      - path: CurioMacTests/CaptureAndQueryTests.swift
       - path: ../ios/CurioTests/CurationLossTests.swift
       - path: ../ios/CurioTests/BibtexExporterTests.swift
       - path: ../ios/CurioTests/BookmarkStoreTests.swift

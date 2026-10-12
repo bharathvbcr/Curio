@@ -4,9 +4,13 @@ import SwiftUI
 struct MacMenuBarCapture: View {
     @Environment(AppEnvironment.self) private var environment
     @State private var recent: [Bookmark] = []
+    @State private var note: String?
 
     var body: some View {
         Button("Save Clipboard Link") { Task { await saveClipboard() } }
+        if let note {
+            Text(note)
+        }
         Divider()
         if recent.isEmpty {
             Text("No recent saves")
@@ -24,15 +28,28 @@ struct MacMenuBarCapture: View {
     }
 
     private func saveClipboard() async {
-        let text = NSPasteboard.general.string(forType: .string) ?? ""
-        guard let userId = await environment.tokenStore.getUserId(), !userId.isEmpty else { return }
-        if let url = text.split(whereSeparator: \.isWhitespace).first.map(String.init),
-           let match = recent.first(where: { DuplicateDetector.normalizedURL($0.url) == DuplicateDetector.normalizedURL(url) }) {
-            recent = [match] + recent.filter { $0.id != match.id }
+        note = nil
+        guard let userId = await environment.tokenStore.getUserId(), !userId.isEmpty else {
+            note = "Sign in to Curio to save."
             return
         }
-        if let saved = try? await environment.bookmarkRepository.addBookmark(userId: userId, text: text) {
-            recent.insert(saved, at: 0)
+        switch MacDeskLibrary.clipboardDecision(NSPasteboard.general.string(forType: .string), recent: recent) {
+        case .empty:
+            note = "The clipboard has no text to save."
+        case .tooLong:
+            note = "The clipboard text is over \(MacDeskLibrary.maxNewBookmarkLength) characters."
+        case let .alreadySaved(id):
+            if let match = recent.first(where: { $0.id == id }) {
+                recent = [match] + recent.filter { $0.id != id }
+            }
+            note = "That link is already saved."
+        case let .save(text):
+            do {
+                recent.insert(try await environment.bookmarkRepository.addBookmark(userId: userId, text: text), at: 0)
+            } catch {
+                let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                note = message.isEmpty ? "Couldn’t save the clipboard." : message
+            }
         }
     }
 
