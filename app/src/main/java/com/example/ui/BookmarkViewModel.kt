@@ -15,6 +15,7 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.data.export.BibtexExporter
 import com.example.data.ocr.OcrAnalyzer
 import com.example.data.repo.RateLimitException
+import com.example.data.repo.SyncInProgressException
 import com.example.data.source.SourceResolver
 import com.example.domain.model.Bookmark
 import com.example.interop.ChronosReminderChoice
@@ -911,6 +912,9 @@ class BookmarkViewModel(
                 }
                 .onFailure { exception ->
                     if (exception is RateLimitException) startRateLimitCountDown(exception.resetTimeSeconds.toInt())
+                    // Another sync (a second view model, a retry racing this one) is already doing the
+                    // work: nothing failed, so no banner — just stop showing this one as running.
+                    else if (exception is SyncInProgressException) _syncState.value = SyncUiState.Idle
                     else {
                         val message = humanReadableError(exception, ErrorContext.SYNC)
                         _syncState.value = SyncUiState.Error(message)

@@ -41,6 +41,9 @@ import java.util.concurrent.ConcurrentHashMap
 // returned by the X API are seconds-since-epoch, so Long is required.
 class RateLimitException(val resetTimeSeconds: Long) : Exception("X API Rate limit exceeded.")
 
+/** A sync was requested while another one is still running; the running one is unaffected. */
+class SyncInProgressException : Exception("A sync is already in progress.")
+
 /** The X session is missing or unreadable, so no request to X can be authenticated. */
 class AuthRequiredException :
     Exception("Your X session is no longer available. Sign in again to reconnect your X account.")
@@ -60,6 +63,9 @@ class BookmarkRepositoryImpl(
     // 401s must not both call refresh with the same (now single-use) token — the loser would
     // invalidate the session. Holders re-check the stored token under the lock.
     private val refreshMutex = Mutex()
+
+    // Held for the whole of a sync; see [syncBookmarks].
+    private val syncGuard = Mutex()
 
     // Cloud mirroring is best-effort and must never block a local write. The mock
     // Firestore backend in this build can hang indefinitely on .set(), which would
@@ -239,7 +245,22 @@ class BookmarkRepositoryImpl(
     private fun escapeLike(raw: String): String =
         raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-    override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> =
+    /**
+     * Single flight, rejecting like the view model's own Loading guard: a sync that starts while
+     * another runs fails with [SyncInProgressException] instead of racing it (two syncs share the
+     * pagination cursor and write the same rows). The guard is released on every exit, including
+     * cancellation.
+     */
+    override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> {
+        if (!syncGuard.tryLock()) return Result.failure(SyncInProgressException())
+        try {
+            return performSync(userId, fetchNextPage)
+        } finally {
+            syncGuard.unlock()
+        }
+    }
+
+    private suspend fun performSync(userId: String, fetchNextPage: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             var firebaseSyncSuccess = false
             var xSyncSuccess = false
@@ -280,14 +301,12 @@ class BookmarkRepositoryImpl(
                             savedAt = cb.savedAt
                         )
                     }
-                    val freshIds = freshEntities.map { it.id }
-                    // getBookmarksByIds expands to one bind variable per id — chunk to stay
-                    // far below SQLite's per-statement variable cap for large cloud pulls.
-                    val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
-                        .flatMap { dao.getBookmarksByIds(it) }
-                        .associateBy { it.id }
-                    val merged = mergeCloudPull(existingMap, freshEntities, cloudPull.updatedAtById)
-                    if (merged.isNotEmpty()) dao.insertBookmarks(merged)
+                    // Read, merge and write in one transaction (chunked reads stay far below SQLite's
+                    // bind-variable cap): a local edit made mid-merge must not be overwritten by
+                    // the stale rows the merge started from.
+                    dao.upsertMerged(freshEntities.map { it.id }) { existing ->
+                        mergeCloudPull(existing.associateBy { it.id }, freshEntities, cloudPull.updatedAtById)
+                    }
                 }
                 firebaseSyncSuccess = true
             } catch (e: Exception) {
@@ -359,60 +378,61 @@ class BookmarkRepositoryImpl(
                             }
 
                             val freshIds = entities.map { it.id }
-                            // Bounded by X_PAGE_SIZE today; chunked anyway so a future
-                            // page-size bump can't silently cross SQLite's variable cap.
-                            val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
-                                .flatMap { dao.getBookmarksByIds(it) }
-                                .associateBy { it.id }
-                            // Stamp date-added from X's bookmark order. Pages after the first
-                            // (and "Load Older") slot below the oldest stored savedAt. The
-                            // assigner derives its oldest/newest anchors from `existingSavedAt`,
-                            // but a page's own ids are mostly new — so the library's stored
-                            // extremes ride along under keys no X id can have, otherwise page 2
-                            // would anchor to "now" and land ABOVE page 1.
-                            val anchors = listOfNotNull(
-                                dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
-                                dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
-                            )
-                            val assigned = SavedAtAssigner.assign(
-                                orderedIds = freshIds,
-                                existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
-                                now = System.currentTimeMillis(),
-                                loadingOlder = fetchNextPage || pagesFetched > 0
-                            )
-                            val merged = entities.map { stamped ->
-                                val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
-                                val existing = existingMap[fresh.id]
-                                if (existing != null) {
-                                    fresh.copy(
-                                        title = existing.title ?: fresh.title,
-                                        url = existing.url ?: fresh.url,
-                                        imageUrl = fresh.imageUrl ?: existing.imageUrl,
-                                        authorName = fresh.authorName ?: existing.authorName,
-                                        authorUsername = fresh.authorUsername ?: existing.authorUsername,
-                                        imageAltText = fresh.imageAltText ?: existing.imageAltText,
-                                        summary = existing.summary, tags = existing.tags,
-                                        category = existing.category, ocrText = existing.ocrText,
-                                        isOcrScheduled = existing.isOcrScheduled,
-                                        isAnalyzed = existing.isAnalyzed,
-                                        sourceType = existing.sourceType, sourceId = existing.sourceId,
-                                        sourceTitle = existing.sourceTitle, sourceAuthors = existing.sourceAuthors,
-                                        sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
-                                        referenceCount = existing.referenceCount, entities = existing.entities,
-                                        isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
-                                        embedding = existing.embedding,
-                                        isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
-                                        spaceId = existing.spaceId, notes = existing.notes,
-                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
-                                        // The last-local-write stamp is the stored row's; the write
-                                        // triggers restamp it, but the merge must not zero it first.
-                                        updatedAt = existing.updatedAt
-                                    )
-                                } else fresh
+                            // Persist each page as it arrives so partial progress survives a later
+                            // rate-limit or network error mid-pagination. The stored rows are read,
+                            // merged with the page and written back in ONE transaction (the read is
+                            // chunked, so a future page-size bump can't cross SQLite's variable cap):
+                            // an edit made mid-merge waits for the commit instead of being
+                            // overwritten by the stale copy the merge started from.
+                            val merged = dao.upsertMerged(freshIds) { existingRows ->
+                                val existingMap = existingRows.associateBy { it.id }
+                                // Stamp date-added from X's bookmark order. Pages after the first
+                                // (and "Load Older") slot below the oldest stored savedAt. The
+                                // assigner derives its oldest/newest anchors from `existingSavedAt`,
+                                // but a page's own ids are mostly new — so the library's stored
+                                // extremes ride along under keys no X id can have, otherwise page 2
+                                // would anchor to "now" and land ABOVE page 1.
+                                val anchors = listOfNotNull(
+                                    dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
+                                    dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
+                                )
+                                val assigned = SavedAtAssigner.assign(
+                                    orderedIds = freshIds,
+                                    existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
+                                    now = System.currentTimeMillis(),
+                                    loadingOlder = fetchNextPage || pagesFetched > 0
+                                )
+                                entities.map { stamped ->
+                                    val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
+                                    val existing = existingMap[fresh.id]
+                                    if (existing != null) {
+                                        fresh.copy(
+                                            title = existing.title ?: fresh.title,
+                                            url = existing.url ?: fresh.url,
+                                            imageUrl = fresh.imageUrl ?: existing.imageUrl,
+                                            authorName = fresh.authorName ?: existing.authorName,
+                                            authorUsername = fresh.authorUsername ?: existing.authorUsername,
+                                            imageAltText = fresh.imageAltText ?: existing.imageAltText,
+                                            summary = existing.summary, tags = existing.tags,
+                                            category = existing.category, ocrText = existing.ocrText,
+                                            isOcrScheduled = existing.isOcrScheduled,
+                                            isAnalyzed = existing.isAnalyzed,
+                                            sourceType = existing.sourceType, sourceId = existing.sourceId,
+                                            sourceTitle = existing.sourceTitle, sourceAuthors = existing.sourceAuthors,
+                                            sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
+                                            referenceCount = existing.referenceCount, entities = existing.entities,
+                                            isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
+                                            embedding = existing.embedding,
+                                            isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
+                                            spaceId = existing.spaceId, notes = existing.notes,
+                                            savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
+                                            // The last-local-write stamp is the stored row's; the write
+                                            // triggers restamp it, but the merge must not zero it first.
+                                            updatedAt = existing.updatedAt
+                                        )
+                                    } else fresh
+                                }
                             }
-                            // Persist each page as it arrives so partial progress survives a
-                            // later rate-limit or network error mid-pagination.
-                            if (merged.isNotEmpty()) dao.insertBookmarks(merged)
                             totalFetched += merged.size
                             pagesFetched++
 

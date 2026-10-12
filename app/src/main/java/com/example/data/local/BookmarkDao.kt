@@ -173,6 +173,24 @@ interface BookmarkDao {
     }
 
     /**
+     * Read-merge-write in ONE transaction: loads the stored rows among [ids], hands them to [merge]
+     * and upserts what it returns. The write lock is taken before the read, so an edit made while
+     * the merge runs waits for the commit and lands on top of the merged row instead of being
+     * overwritten by the stale copy the merge started from (the sync paths used to read, merge and
+     * write as three separate statements). [merge] runs inside the transaction: keep it quick and
+     * touch only the database. A throw rolls back and writes nothing. Returns the rows written.
+     */
+    @Transaction
+    suspend fun upsertMerged(
+        ids: List<String>,
+        merge: suspend (existing: List<BookmarkEntity>) -> List<BookmarkEntity>
+    ): List<BookmarkEntity> {
+        val merged = merge(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        if (merged.isNotEmpty()) insertBookmarks(merged)
+        return merged
+    }
+
+    /**
      * [foldBySource] for an explicit set of rows: reads [ids], lets [plan] fold them, and applies the
      * result in ONE transaction — the keeper upsert and the duplicate deletes commit together or
      * not at all. Backs the single-pair merge (`resolveSource` collapsing a freshly resolved row
