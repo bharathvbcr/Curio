@@ -43,11 +43,11 @@
 //
 //  Share-drain (Android `MainActivity.handleSendIntent`): the iOS Share Extension queues payloads
 //  into the App-Group `UserDefaults` (`pendingShares`); this scene drains that FIFO on every
-//  `.active` transition and on first launch, feeding each entry through
-//  `BookmarkViewModel.captureSharedText(_:)` (which ingests immediately when signed in, else queues
-//  until `setUserId`). The "fresh launch vs config-change recreate" guard the Android Activity used
-//  (`savedInstanceState == null`) has no SwiftUI analogue — draining is idempotent because each
-//  drained payload is removed from the queue, so re-entry never re-processes an item.
+//  `.active` transition and on first launch via `BookmarkViewModel.drainSharedQueue()` (ingests
+//  when signed in; while signed out the queue is left alone and `setUserId` drains it). The "fresh
+//  launch vs config-change recreate" guard the Android Activity used (`savedInstanceState == nil`)
+//  has no SwiftUI analogue — draining is single-flight and each payload is removed from the queue
+//  only once its bookmark is persisted, so re-entry never re-processes an item.
 //
 //  OAuth redirect (Android `MainActivity.handleDeepLink`): on iOS the entire browser round-trip is
 //  owned by `ASWebAuthenticationSession` inside `AuthViewModel.onLoginClick`, so there is NO custom
@@ -102,15 +102,6 @@ struct CurioApp: App {
     // MARK: - Scene phase (for foreground drain / scheduling / teardown)
 
     @Environment(\.scenePhase) private var scenePhase
-
-    // MARK: - App-Group share hand-off contract (mirrors `ShareViewController`)
-
-    /// App Group suite that the Share Extension writes pending payloads into. MUST match
-    /// `ShareViewController.appGroupIdentifier` and the entitlements on both targets.
-    private static let appGroupIdentifier = "group.com.curio.app"
-    /// FIFO key the Share Extension appends to; drained + cleared here on `.active`. MUST match
-    /// `ShareViewController.pendingSharesKey`.
-    private static let pendingSharesKey = "pendingShares"
 
     // MARK: - Init (process bootstrap — CurioApplication.onCreate + MainActivity.onCreate)
 
@@ -260,8 +251,7 @@ struct CurioApp: App {
         XaiKeyStore.setRuntimeKey(key)
 
         // (3) Drain any payloads the Share Extension queued while we were backgrounded / not running
-        //     (Android `MainActivity.handleSendIntent`). Each is fed through `captureSharedText`,
-        //     which ingests immediately when signed in or queues until `setUserId` otherwise.
+        //     (Android `MainActivity.handleSendIntent`); a no-op while signed out (`setUserId` drains).
         drainPendingShares()
 
         // (4) Background embedding may have auto-filed cards; refresh medium-confidence suggestions.
@@ -270,26 +260,13 @@ struct CurioApp: App {
 
     // MARK: - Share-drain (App-Group FIFO → captureSharedText)
 
-    /// Drains the App-Group `pendingShares` FIFO written by the Share Extension and feeds each
-    /// payload through `BookmarkViewModel.captureSharedText(_:)`, then clears the queue. Direct port
-    /// of `MainActivity.handleSendIntent`'s capture path: a non-empty payload routes through the
-    /// bookmark capture path; an empty queue is a no-op (the Android "Nothing to save" Toast has no
-    /// place here — the extension already filtered empties before enqueuing).
-    ///
-    /// Order is preserved (FIFO) and the queue is cleared in one write so a payload is never
-    /// processed twice. `captureSharedText` itself decides immediate-ingest vs queue-until-sign-in,
-    /// so a share that arrives while signed out is held by the VM until `setUserId` runs (matching
-    /// the Android "Sign in to Curio to finish saving" deferral).
+    /// Asks the view model to ingest the App-Group `pendingShares` FIFO written by the Share
+    /// Extension. The queue itself is the durable store: a payload is removed only once its bookmark
+    /// is persisted, so a kill mid-drain, or a drain while signed out, loses nothing — signed out,
+    /// the queue is left untouched and `setUserId` drains it on sign-in (the Android "Sign in to
+    /// Curio to finish saving" deferral). Order is FIFO and drains are single-flight.
     @MainActor
     private func drainPendingShares() {
-        guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else { return }
-        let queue = defaults.stringArray(forKey: Self.pendingSharesKey) ?? []
-        guard !queue.isEmpty else { return }
-        // Clear first so a re-entrant foreground (or a crash mid-drain) can't double-ingest the same
-        // payloads; the VM owns the captured text from here on.
-        defaults.removeObject(forKey: Self.pendingSharesKey)
-        for payload in queue {
-            bookmarkViewModel.captureSharedText(payload)
-        }
+        bookmarkViewModel.drainSharedQueue()
     }
 }

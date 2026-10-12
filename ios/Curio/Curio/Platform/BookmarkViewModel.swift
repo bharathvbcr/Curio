@@ -333,9 +333,17 @@ final class BookmarkViewModel {
     /// Replaces the Android `CountDownTimer`.
     @ObservationIgnored private var rateLimitTask: Task<Void, Never>?
 
-    /// Text/URL shared into Curio before the user signed in. Held here and flushed by `setUserId`
-    /// once a user id is available (e.g. a share that cold-starts the app). Port of `pendingSharedCapture`.
-    @ObservationIgnored private var pendingSharedCapture: String?
+    /// Text/URL shared into Curio, persisted (bounded FIFO, App Group) until it has become a
+    /// bookmark. Shared with the Share Extension, which writes it; replaces Android's single
+    /// `pendingSharedCapture` slot, which kept only the last of several pre-sign-in shares. Tests
+    /// substitute an isolated suite.
+    @ObservationIgnored var sharedQueue: PendingShareQueue =
+        PendingShareQueue.appGroup() ?? PendingShareQueue(defaults: .standard)
+
+    /// Single-flight guard for `drainSharedQueue` (a re-entrant foreground must not ingest the
+    /// same payloads twice); `shareDrainRequested` makes a drain asked for mid-flight run again.
+    @ObservationIgnored private var shareDrainRunning = false
+    @ObservationIgnored private var shareDrainRequested = false
 
     // MARK: - Init
 
@@ -861,11 +869,8 @@ final class BookmarkViewModel {
         // (Re)subscribe the eager bookmarks + spaces streams for this user.
         subscribeStreams(userId: userId)
 
-        // A share that cold-started the app may have queued a capture before we had a user id.
-        if let pending = pendingSharedCapture {
-            pendingSharedCapture = nil
-            addManualBookmark(pending)
-        }
+        // Shares queued before we had a user id (a share that cold-started the app) are ingested now.
+        drainSharedQueue()
 
         // Auto-organisation on login: Smart-Space rules sweep first (user intent wins), then AI
         // categories seed default Spaces for anything still unfiled.
@@ -887,7 +892,8 @@ final class BookmarkViewModel {
 
     /// Ingests text or a URL shared into Curio from another app's share sheet, reusing the manual-add
     /// path (persist → resolve primary source). If no user is signed in yet, the text is queued and
-    /// `setUserId` ingests it on sign-in. Port of `captureSharedText`.
+    /// `setUserId` ingests it on sign-in. Port of `captureSharedText`, except that every deferred
+    /// share is kept (ordered, persisted, bounded) rather than only the last one.
     ///
     /// - Returns: `true` if ingested immediately; `false` if deferred until the user signs in.
     @discardableResult
@@ -898,8 +904,41 @@ final class BookmarkViewModel {
             addManualBookmark(text)
             return true
         } else {
-            pendingSharedCapture = text
+            sharedQueue.append(text)
             return false
+        }
+    }
+
+    /// Ingests everything in the persisted share queue, oldest first, once a user is signed in. A
+    /// payload leaves the queue only after its bookmark was persisted, so a kill mid-drain loses
+    /// nothing (it may re-ingest the one payload in flight). While signed out this is a no-op and
+    /// the queue is left untouched for `setUserId` to drain.
+    func drainSharedQueue() {
+        guard userId != nil else { return }
+        if shareDrainRunning {
+            shareDrainRequested = true
+            return
+        }
+        shareDrainRunning = true
+        launch { [weak self] in
+            guard let self else { return }
+            defer { self.shareDrainRunning = false }
+            repeat {
+                self.shareDrainRequested = false
+                for payload in self.sharedQueue.items {
+                    guard let uid = self.userId else { return }
+                    do {
+                        let bookmark = try await self.repository.addBookmark(userId: uid, text: payload)
+                        self.sharedQueue.removeFirst(payload)
+                        self.resolveSource(bookmark)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        // Leave it queued (bounded by the queue cap) and carry on with the rest.
+                        Self.logger.error("Shared capture not ingested: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            } while self.shareDrainRequested
         }
     }
 
