@@ -696,7 +696,7 @@ internal fun SettingsScreen(
                 title = { Text("Delete local library?") },
                 text = {
                     Text(
-                        "Permanently deletes all of this account's bookmarks on this device, including notes, Space membership, summaries and manually added bookmarks. Bookmarks from X download again on the next sync. Bookmarks you added yourself come back from cloud sync if they were synced, with their link and title only; notes are stored only on this device and cannot be recovered. Your Spaces themselves and your X session are unaffected.",
+                        "Permanently deletes all of this account's bookmarks on this device, including notes, Space membership, summaries and manually added bookmarks. Bookmarks from X download again on the next sync. Bookmarks you added yourself come back from cloud sync if they were synced, without the full text you typed; notes are stored only on this device and cannot be recovered. Your Spaces themselves and your X session are unaffected.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 },
