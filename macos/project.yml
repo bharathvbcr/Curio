@@ -111,6 +111,7 @@ targets:
       - path: CurioMacTests/MacDeskLogicTests.swift
       - path: CurioMacTests/DeskOverhaulTests.swift
       - path: CurioMacTests/MacAgentHardeningTests.swift
+      - path: CurioMacTests/DuplicateExactnessTests.swift
       - path: ../ios/CurioTests/CurationLossTests.swift
       - path: ../ios/CurioTests/BibtexExporterTests.swift
       - path: ../ios/CurioTests/BookmarkStoreTests.swift

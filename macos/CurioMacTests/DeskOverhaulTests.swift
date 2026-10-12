@@ -77,13 +77,14 @@ import Testing
         #expect(left == right)
     }
 
-    @Test func exactURLClusterIsStableAcrossInputOrder() {
+    @Test func sameLinkClusterIsStableAcrossInputOrder() {
         let a = Bookmark(id: "b", text: "one", createdAt: 1, userId: "u", url: "https://example.com/p?utm_medium=email")
         let c = Bookmark(id: "a", text: "two", createdAt: 2, userId: "u", url: "https://example.com/p")
         let forward = DuplicateDetector.detect([DuplicateItem(bookmark: a, embedding: nil), DuplicateItem(bookmark: c, embedding: nil)])
         let backward = DuplicateDetector.detect([DuplicateItem(bookmark: c, embedding: nil), DuplicateItem(bookmark: a, embedding: nil)])
         #expect(forward.clusters.map(\.memberIds) == backward.clusters.map(\.memberIds))
-        #expect(forward.clusters.first?.score == 1)
+        #expect(forward.clusters.first?.score == DuplicateDetector.sameLinkScore)
+        #expect(forward.clusters.first?.isExact == false)
     }
 
     @Test func nanAndEmptyLibrariesDoNotCrash() {
@@ -183,17 +184,20 @@ import Testing
 
     @Test @MainActor func oneUndoRestoresEveryExactMerge() async throws {
         let repo = UndoSpaceRepository()
-        func row(_ id: String, _ url: String, notes: String? = nil, favorite: Bool = false) -> Bookmark {
+        func row(_ id: String, _ sourceId: String?, notes: String? = nil, favorite: Bool = false, url: String? = nil) -> Bookmark {
             Bookmark(
                 id: id, text: id, createdAt: 1, userId: "u", url: url,
+                sourceType: sourceId == nil ? nil : .ARXIV, sourceId: sourceId,
                 isFavorite: favorite, notes: notes
             )
         }
         let items = [
-            row("a1", "https://example.com/a"),
-            row("a2", "https://example.com/a?utm_source=x", notes: "note-a", favorite: true),
-            row("b1", "https://example.com/b"),
-            row("b2", "https://example.com/b#frag", notes: "note-b", favorite: true)
+            row("a1", "2401.00001"),
+            row("a2", "2401.00001", notes: "note-a", favorite: true),
+            row("b1", "2401.00002"),
+            row("b2", "2401.00002", notes: "note-b", favorite: true),
+            row("c1", nil, url: "https://example.com/shared"),
+            row("c2", nil, url: "https://example.com/shared?utm_source=x")
         ]
         repo.seed(bookmarks: items, spaces: [])
         let defaults = UserDefaults(suiteName: "curio.desk.merge-undo." + UUID().uuidString)!
@@ -202,10 +206,10 @@ import Testing
         model.bookmarks = items
         await model.refreshDuplicates()
         await model.mergeAllExact()
-        #expect(Set(repo.currentBookmarks().map(\.id)) == Set(["a2", "b2"]))
+        #expect(Set(repo.currentBookmarks().map(\.id)) == Set(["a2", "b2", "c1", "c2"]))
         await model.performUndo()
         let restored = repo.currentBookmarks()
-        #expect(Set(restored.map(\.id)) == Set(["a1", "a2", "b1", "b2"]))
+        #expect(Set(restored.map(\.id)) == Set(["a1", "a2", "b1", "b2", "c1", "c2"]))
         #expect(restored.first { $0.id == "a2" }?.notes == "note-a")
         #expect(restored.first { $0.id == "b1" }?.notes == nil)
         #expect(restored.first { $0.id == "a2" }?.isFavorite == true)

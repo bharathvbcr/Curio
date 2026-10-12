@@ -15,7 +15,9 @@ struct DuplicateCluster: Equatable, Sendable, Identifiable {
     /// Lowest direct edge in the cluster. Transitive groups still show this link.
     var weakestLink: Double
 
-    var isExact: Bool { score >= 0.999 }
+    /// Safe to merge without review: every direct edge in the group is an identity match, not just
+    /// the strongest one. Only a shared source or a repost reaches `exactScore`.
+    var isExact: Bool { weakestLink >= DuplicateDetector.exactScore }
 }
 
 struct DuplicateReport: Equatable, Sendable {
@@ -42,6 +44,13 @@ enum DuplicateDetector {
         var suppressedPairs: Set<String> = []
         var now: @Sendable () -> Date = { Date() }
     }
+
+    /// Score of an identity match: the same `(sourceType, sourceId)`, or the same post reposted.
+    static let exactScore = 0.999
+    /// Two different bookmarks that link the same URL. A strong near-duplicate, never exact.
+    static let sameLinkScore = 0.97
+    /// Highest score any set of non-identity signals can reach.
+    static let nearCeiling = 0.99
 
     static let hashCount = 128
     static let bandCount = 16
@@ -88,7 +97,7 @@ enum DuplicateDetector {
         var bySource: [String: [Int]] = [:]
         var byURL: [String: [Int]] = [:]
         for (index, item) in ordered.enumerated() {
-            if let source = item.bookmark.sourceId?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty {
+            if let source = sourceKey(item.bookmark) {
                 bySource[source, default: []].append(index)
             }
             if let url = normalizedURL(item.bookmark.url) {
@@ -163,7 +172,7 @@ enum DuplicateDetector {
         for (key, value) in edges {
             let parts = key.split(separator: "\u{1f}").map(String.init)
             guard parts.count == 2, let i = indexById[parts[0]], let j = indexById[parts[1]] else { continue }
-            if value.0 >= options.textThreshold || value.0 >= 0.999 || value.0 >= Double(options.cosineThreshold) {
+            if value.0 >= options.textThreshold || value.0 >= exactScore || value.0 >= Double(options.cosineThreshold) {
                 sets.union(i, j)
             }
         }
@@ -266,15 +275,43 @@ enum DuplicateDetector {
         }
     }
 
+    /// Identity of a bookmark's primary source. The source type is part of the key because ids
+    /// collide across types (`acme/widget` is both a GitHub repo and a Hugging Face model). Hugging
+    /// Face datasets and spaces share the type and the `org/name` shape with models, and the data
+    /// model does not record which one a row is, so the link's `/datasets/` or `/spaces/` prefix is
+    /// the only evidence; a row whose link says neither keys as a model.
+    static func sourceKey(_ bookmark: Bookmark) -> String? {
+        guard let id = bookmark.sourceId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            return nil
+        }
+        let type = bookmark.sourceType?.rawValue ?? ""
+        return "\(type)\u{1f}\(huggingFaceKind(bookmark))\u{1f}\(id)"
+    }
+
+    private static func huggingFaceKind(_ bookmark: Bookmark) -> String {
+        guard bookmark.sourceType == .HUGGING_FACE,
+              let link = normalizedURL(bookmark.url),
+              let components = URLComponents(string: link),
+              let host = components.host,
+              host == "huggingface.co" || host.hasSuffix(".huggingface.co")
+        else { return "" }
+        let first = components.path.split(separator: "/").first.map(String.init) ?? ""
+        return first == "datasets" || first == "spaces" ? first : ""
+    }
+
     private static func scorePair(_ left: DuplicateItem, _ right: DuplicateItem, options: Options) -> (Double, [DuplicateReason]) {
         var signals: [(Double, DuplicateReason)] = []
-        if let a = left.bookmark.sourceId, let b = right.bookmark.sourceId, !a.isEmpty, a == b {
-            signals.append((1, DuplicateReason(signal: "exact", detail: "Same source \(a)")))
+        var identity = false
+        if let key = sourceKey(left.bookmark), key == sourceKey(right.bookmark) {
+            identity = true
+            let id = left.bookmark.sourceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            signals.append((1, DuplicateReason(signal: "exact", detail: "Same source \(id)")))
         }
         if let a = normalizedURL(left.bookmark.url), let b = normalizedURL(right.bookmark.url), a == b {
-            signals.append((1, DuplicateReason(signal: "exact", detail: "Same link")))
+            signals.append((sameLinkScore, DuplicateReason(signal: "link", detail: "Same link")))
         }
         if sameRepost(left.bookmark, right.bookmark) {
+            identity = true
             signals.append((1, DuplicateReason(signal: "exact", detail: "Same post, quoted or reposted")))
         }
         let leftShingles = shingles(canonicalText(left.bookmark))
@@ -292,8 +329,9 @@ enum DuplicateDetector {
             }
         }
         guard let best = signals.map(\.0).max() else { return (0, []) }
+        if identity { return (1, signals.map(\.1)) }
         let bonus = 0.02 * Double(max(0, signals.count - 1))
-        return (min(1, best + bonus), signals.map(\.1))
+        return (min(nearCeiling, best + bonus), signals.map(\.1))
     }
 
     private static func sameRepost(_ left: Bookmark, _ right: Bookmark) -> Bool {
