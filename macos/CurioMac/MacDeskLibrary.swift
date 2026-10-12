@@ -7,27 +7,53 @@ enum DeskScope: Hashable, Sendable {
     case later
     case unfiled
     case annotated
+    case duplicates
     case space(String)
 
-    static let sidebar: [DeskScope] = [.library, .favorites, .later, .unfiled, .annotated]
+    static let sidebar: [DeskScope] = [.library, .favorites, .later, .unfiled, .annotated, .duplicates]
 }
 
-/// Order of the bookmark list. Every order ends in an id tie-break so it never shuffles.
-enum DeskSort: String, CaseIterable, Identifiable, Sendable {
-    case newest
-    case oldest
+enum DeskSort: String, CaseIterable, Identifiable, Codable, Sendable {
+    case added
+    case posted
     case title
     case author
+    case source
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .newest: return "Newest First"
-        case .oldest: return "Oldest First"
+        case .added: return "Date Added"
+        case .posted: return "Date Posted"
         case .title: return "Title"
         case .author: return "Author"
+        case .source: return "Source"
         }
+    }
+
+    var isDate: Bool {
+        self == .added || self == .posted
+    }
+
+    /// Maps the retired `mac_desk_sort` values onto the new field plus a direction.
+    static func legacy(_ raw: String) -> (DeskSort, DeskSortDirection)? {
+        switch raw {
+        case "newest": return (.added, .descending)
+        case "oldest": return (.added, .ascending)
+        case "title": return (.title, .ascending)
+        case "author": return (.author, .ascending)
+        default: return nil
+        }
+    }
+}
+
+enum DeskSortDirection: String, Codable, Sendable {
+    case ascending
+    case descending
+
+    var toggled: DeskSortDirection {
+        self == .ascending ? .descending : .ascending
     }
 }
 
@@ -132,34 +158,71 @@ struct DeskResearchPresentation: Equatable, Sendable {
 /// Sorting, search, and labels for the Mac desk. Category is never part of a label:
 /// it only seeds Spaces and must not appear in the UI.
 enum MacDeskLibrary {
-    static func visible(_ bookmarks: [Bookmark], scope: DeskScope, query: String, sort: DeskSort = .newest) -> [Bookmark] {
-        sorted(bookmarks.filter { matches($0, scope: scope) && matchesQuery($0, query: query) }, by: sort)
+    static func visible(
+        _ bookmarks: [Bookmark],
+        scope: DeskScope,
+        query: String,
+        sort: DeskSort = .added,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        let parsed = DeskQuery.parse(query)
+        return sorted(
+            bookmarks.filter { matches($0, scope: scope) && parsed.matches($0, spaces: []) && matchesFreeText($0, parsed.freeText) },
+            by: sort,
+            direction: direction
+        )
     }
 
-    static func sorted(_ bookmarks: [Bookmark], by sort: DeskSort) -> [Bookmark] {
+    /// `spaces` lets `in:"Name"` match membership. The no-space overload treats that token as free text.
+    static func visible(
+        _ bookmarks: [Bookmark],
+        scope: DeskScope,
+        query: String,
+        spaces: [Space],
+        sort: DeskSort = .added,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        let parsed = DeskQuery.parse(query)
+        return sorted(
+            bookmarks.filter { matches($0, scope: scope) && parsed.matches($0, spaces: spaces) && matchesFreeText($0, parsed.freeText) },
+            by: sort,
+            direction: direction
+        )
+    }
+
+    static func sorted(
+        _ bookmarks: [Bookmark],
+        by sort: DeskSort,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        let descending = direction == .descending
         switch sort {
-        case .newest:
+        case .added, .posted:
             return bookmarks.sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                let left = sort == .added ? lhs.addedAt : lhs.createdAt
+                let right = sort == .added ? rhs.addedAt : rhs.createdAt
+                if left != right { return descending ? left > right : left < right }
                 return lhs.id < rhs.id
             }
-        case .oldest:
-            return bookmarks.sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
-                return lhs.id < rhs.id
-            }
-        case .title, .author:
-            // Keys are computed once; titles can be long and comparisons are locale-aware.
+        case .title, .author, .source:
             let keyed = bookmarks.map { bookmark -> (String, Bookmark) in
-                let key = sort == .title ? title(bookmark) : (byline(bookmark) ?? "")
+                let key: String
+                switch sort {
+                case .title: key = title(bookmark)
+                case .author: key = byline(bookmark) ?? ""
+                case .source: key = host(bookmark) ?? sourceLabel(bookmark.sourceType) ?? ""
+                case .added, .posted: key = ""
+                }
                 return (key, bookmark)
             }
             return keyed.sorted { lhs, rhs in
-                // Bookmarks without an author sink to the end.
                 if lhs.0.isEmpty != rhs.0.isEmpty { return !lhs.0.isEmpty }
                 let order = lhs.0.localizedCaseInsensitiveCompare(rhs.0)
-                if order != .orderedSame { return order == .orderedAscending }
-                if lhs.1.createdAt != rhs.1.createdAt { return lhs.1.createdAt > rhs.1.createdAt }
+                if order != .orderedSame {
+                    let ascending = order == .orderedAscending
+                    return descending ? !ascending : ascending
+                }
+                if lhs.1.addedAt != rhs.1.addedAt { return lhs.1.addedAt > rhs.1.addedAt }
                 return lhs.1.id < rhs.1.id
             }.map(\.1)
         }
@@ -177,12 +240,19 @@ enum MacDeskLibrary {
             return bookmark.spaceId == nil
         case .annotated:
             return nonempty(bookmark.notes) != nil
+        case .duplicates:
+            return false
         case .space(let id):
             return bookmark.spaceId == id
         }
     }
 
     static func matchesQuery(_ bookmark: Bookmark, query: String) -> Bool {
+        let parsed = DeskQuery.parse(query)
+        return parsed.matches(bookmark, spaces: []) && matchesFreeText(bookmark, parsed.freeText)
+    }
+
+    static func matchesFreeText(_ bookmark: Bookmark, _ query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
         if AgentLookup.keywordMatches(bookmark, query: trimmed) { return true }
@@ -220,6 +290,7 @@ enum MacDeskLibrary {
         case .later: return "Read Later"
         case .unfiled: return "Unfiled"
         case .annotated: return "With Notes"
+        case .duplicates: return "Duplicates"
         case .space(let id):
             return spaces.first { $0.id == id }?.name ?? "Space"
         }
@@ -239,6 +310,7 @@ enum MacDeskLibrary {
         case .later: return "bookmark.fill"
         case .unfiled: return "tray"
         case .annotated: return "note.text"
+        case .duplicates: return "square.on.square"
         case .space(let id):
             return spaceIcon(spaces.first { $0.id == id }?.icon)
         }
@@ -426,13 +498,21 @@ enum MacDeskLibrary {
         return Date(timeIntervalSince1970: seconds)
     }
 
-    static func isoDay(_ createdAt: Int64) -> String {
+    private static let isoLock = NSLock()
+    private static let isoFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date(createdAt))
+        return formatter
+    }()
+
+    static func isoDay(_ createdAt: Int64) -> String {
+        let day = date(createdAt)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        return isoFormatter.string(from: day)
     }
 
     static func year(_ createdAt: Int64) -> String {

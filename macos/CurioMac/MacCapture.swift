@@ -1,0 +1,110 @@
+import AppKit
+import SwiftUI
+
+struct MacMenuBarCapture: View {
+    @Environment(AppEnvironment.self) private var environment
+    @State private var recent: [Bookmark] = []
+
+    var body: some View {
+        Button("Save Clipboard Link") { Task { await saveClipboard() } }
+        Divider()
+        if recent.isEmpty {
+            Text("No recent saves")
+        } else {
+            ForEach(recent.prefix(5)) { bookmark in
+                Button(MacDeskLibrary.title(bookmark)) { open(bookmark) }
+            }
+        }
+        Divider()
+        Button("Open Curio") {
+            NSApp.activate(ignoringOtherApps: true)
+            if let window = NSApp.windows.first(where: { $0.canBecomeMain }) { window.makeKeyAndOrderFront(nil) }
+        }
+        .task { await loadRecent() }
+    }
+
+    private func saveClipboard() async {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        guard let userId = await environment.tokenStore.getUserId(), !userId.isEmpty else { return }
+        if let url = text.split(whereSeparator: \.isWhitespace).first.map(String.init),
+           let match = recent.first(where: { DuplicateDetector.normalizedURL($0.url) == DuplicateDetector.normalizedURL(url) }) {
+            recent = [match] + recent.filter { $0.id != match.id }
+            return
+        }
+        if let saved = try? await environment.bookmarkRepository.addBookmark(userId: userId, text: text) {
+            recent.insert(saved, at: 0)
+        }
+    }
+
+    private func loadRecent() async {
+        guard let userId = await environment.tokenStore.getUserId() else { return }
+        recent = await environment.bookmarkRepository.searchBookmarks(userId: userId, query: "")
+    }
+
+    private func open(_ bookmark: Bookmark) {
+        if let link = MacDeskLibrary.link(bookmark), let url = URL(string: link) {
+            NSWorkspace.shared.open(url)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+struct MacIntelligenceSettings: View {
+    @Environment(AppEnvironment.self) private var environment
+    @AppStorage(MacHotKeyController.preferenceKey) private var hotkey = false
+    @State private var reindexNote = ""
+
+    private var modelLine: String {
+        switch environment.embeddingModelManager.state {
+        case .absent: return "Not installed"
+        case .ready: return "Installed"
+        case .downloading(let fraction, let label):
+            return "\(label) — \(Int(fraction * 100))%"
+        case .failed(let message): return message
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section("On-device model") {
+                Text(modelLine)
+                if case let .downloading(fraction, _) = environment.embeddingModelManager.state {
+                    ProgressView(value: fraction)
+                }
+                if !reindexNote.isEmpty {
+                    Text(reindexNote).font(.caption)
+                }
+                Button("Download model") { Task { _ = await environment.embeddingModelManager.download() } }
+                Button("Reindex") { Task { await reindex() } }
+                Button("Apply all space rules") { Task { await applyRules() } }
+            }
+            Section("Quick capture") {
+                Toggle("Save clipboard with ⌥⌘V", isOn: $hotkey)
+            }
+        }
+        .padding()
+        .tabItem { Label("Intelligence", systemImage: "brain") }
+    }
+
+    private func reindex() async {
+        guard let userId = await environment.tokenStore.getUserId() else { return }
+        let bookmarks = await environment.bookmarkRepository.searchBookmarks(userId: userId, query: "")
+        reindexNote = "Reindexing…"
+        let report = await LibraryPipeline.run(
+            userId: userId,
+            repository: environment.bookmarkRepository,
+            bookmarks: bookmarks,
+            resolve: { await environment.sourceResolver.resolve(text: $0.text, url: $0.url) },
+            embed: { await environment.embeddingProvider.embedDocument($0) },
+            modelReady: environment.embeddingProvider.isOnDevice(),
+            cloudKeySet: environment.xaiKeyStore.isConfigured(),
+            limit: 200
+        )
+        reindexNote = report.subtitle
+    }
+
+    private func applyRules() async {
+        guard let userId = await environment.tokenStore.getUserId() else { return }
+        _ = await environment.bookmarkRepository.applyRulesToLibrary(userId: userId)
+    }
+}

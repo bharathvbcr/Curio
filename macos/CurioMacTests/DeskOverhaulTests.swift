@@ -1,0 +1,369 @@
+import Combine
+import Foundation
+import Synchronization
+import Testing
+@testable import Curio
+
+@Suite struct DeskOverhaulTests {
+    @Test func firstImportOrdersByXRankNotPostingTime() {
+        let assigned = SavedAtAssigner.assign(
+            orderedIds: ["old", "new"],
+            existingSavedAt: [:],
+            now: 5_000,
+            loadingOlder: false
+        )
+        #expect(assigned["old"]! > assigned["new"]!)
+    }
+
+    @Test func existingSavedAtIsKeptAndNewRowsSlotBelowTheNeighbor() {
+        let assigned = SavedAtAssigner.assign(
+            orderedIds: ["kept", "fresh"],
+            existingSavedAt: ["kept": 100],
+            now: 9_000,
+            loadingOlder: false
+        )
+        #expect(assigned["kept"] == 100)
+        #expect(assigned["fresh"]! < 100)
+    }
+
+    @Test func loadOlderAnchorsBelowTheOldestSavedAt() {
+        let assigned = SavedAtAssigner.assign(
+            orderedIds: ["older"],
+            existingSavedAt: ["already": 80],
+            now: 9_000,
+            loadingOlder: true
+        )
+        #expect(assigned["older"] == 79)
+        #expect(assigned["already"] == nil || assigned["older"]! < 80)
+    }
+
+    @Test func zeroSavedAtFallsBackToCreatedAt() {
+        let bookmark = Bookmark(id: "a", text: "t", createdAt: 42, userId: "u")
+        #expect(bookmark.savedAt == 0)
+        #expect(bookmark.addedAt == 42)
+    }
+
+    @Test func mergeKeepsNotesStarsTagsAndEarliestSavedAt() {
+        let keeper = Bookmark(id: "k", text: "a", createdAt: 1, userId: "u", tags: ["ml"], sourceType: .ARXIV, sourceId: "1", notes: "one", savedAt: 50)
+        let other = Bookmark(id: "d", text: "b", createdAt: 2, userId: "u", tags: ["ml", "nlp"], isFavorite: true, notes: "two", savedAt: 10)
+        let merged = BookmarkMerge.fold(keeper: keeper, duplicates: [keeper, other])
+        #expect(merged.isFavorite)
+        #expect(merged.notes?.contains("one") == true)
+        #expect(merged.notes?.contains("two") == true)
+        #expect(merged.tags.contains("nlp"))
+        #expect(merged.savedAt == 10)
+        #expect(merged.referenceCount == 2)
+    }
+
+    @Test func unknownQueryTokensStayText() {
+        let query = DeskQuery.parse("is:nope hello before:not-a-date")
+        #expect(query.freeText.contains("is:nope"))
+        #expect(query.freeText.contains("hello"))
+        #expect(query.before == nil)
+        #expect(query.starred == false)
+    }
+
+    @Test func chipsAndParserShareTokens() {
+        let parsed = DeskQuery.parse("is:starred tag:diffusion source:arxiv rest")
+        #expect(parsed.starred)
+        #expect(parsed.tag == "diffusion")
+        #expect(parsed.sources.contains("arxiv"))
+        #expect(parsed.rendered().contains("is:starred"))
+    }
+
+    @Test func trackingParametersCollapseToOneLink() {
+        let left = DuplicateDetector.normalizedURL("https://WWW.Example.com/a/?utm_source=x&fbclid=1")
+        let right = DuplicateDetector.normalizedURL("https://example.com/a/#frag")
+        #expect(left == right)
+    }
+
+    @Test func exactURLClusterIsStableAcrossInputOrder() {
+        let a = Bookmark(id: "b", text: "one", createdAt: 1, userId: "u", url: "https://example.com/p?utm_medium=email")
+        let c = Bookmark(id: "a", text: "two", createdAt: 2, userId: "u", url: "https://example.com/p")
+        let forward = DuplicateDetector.detect([DuplicateItem(bookmark: a, embedding: nil), DuplicateItem(bookmark: c, embedding: nil)])
+        let backward = DuplicateDetector.detect([DuplicateItem(bookmark: c, embedding: nil), DuplicateItem(bookmark: a, embedding: nil)])
+        #expect(forward.clusters.map(\.memberIds) == backward.clusters.map(\.memberIds))
+        #expect(forward.clusters.first?.score == 1)
+    }
+
+    @Test func nanAndEmptyLibrariesDoNotCrash() {
+        let lonely = Bookmark(id: "only", text: "x", createdAt: 1, userId: "u")
+        let empty = DuplicateDetector.detect([])
+        let one = DuplicateDetector.detect([DuplicateItem(bookmark: lonely, embedding: [Float.nan, 1])])
+        #expect(empty.clusters.isEmpty)
+        #expect(one.clusters.isEmpty)
+        #expect(empty.cutShort == false)
+    }
+
+    @Test func ruleMatchCountCountsOnlyLiveMatches() {
+        let rules = SpaceRules(match: .ANY, autoFile: false, rules: [
+            SpaceRule(field: .KEYWORD, op: .CONTAINS, value: "diffusion")
+        ])
+        let items = [
+            Bookmark(id: "a", text: "diffusion models", createdAt: 1, userId: "u"),
+            Bookmark(id: "b", text: "unrelated", createdAt: 2, userId: "u")
+        ]
+        #expect(MacDeskLibrary.ruleMatchCount(rules, bookmarks: items) == 1)
+    }
+
+    @Test func suggestedNameUsesDistinctiveTerms() {
+        let items = [
+            Bookmark(id: "a", text: "x", createdAt: 1, userId: "u", title: "Diffusion Models", tags: ["diffusion"]),
+            Bookmark(id: "b", text: "y", createdAt: 2, userId: "u", title: "Diffusion Sampling", tags: ["diffusion"])
+        ]
+        let name = MacDeskLibrary.suggestedSpaceName(from: items)
+        #expect(name.localizedCaseInsensitiveContains("diffusion"))
+    }
+
+    @Test func healthCountsSeparateTheFourBuckets() {
+        let filed = Bookmark(id: "f", text: "x", createdAt: 1, userId: "u", url: "https://a.example/p", sourceType: .ARXIV, spaceId: "s")
+        let loose = Bookmark(id: "u", text: "y", createdAt: 2, userId: "u", url: "https://b.example/q")
+        let counts = MacDeskLibrary.healthCounts(
+            bookmarks: [filed, loose], duplicateGroups: 3, embeddedIds: ["f"]
+        )
+        #expect(counts.unfiled == 1)
+        #expect(counts.duplicates == 3)
+        #expect(counts.unresolved == 1)
+        #expect(counts.unembedded == 1)
+    }
+
+    @Test func tagTokenRoundTripsThroughTheParser() {
+        let rendered = DeskQuery.parse("notes").replacingTag("diffusion")
+        let parsed = DeskQuery.parse(rendered)
+        #expect(parsed.tag == "diffusion")
+        #expect(parsed.freeText == "notes")
+    }
+
+    @Test func sectionsUseAddedTimeWhenSortingByDateAdded() {
+        let now = Date()
+        let today = Bookmark(id: "t", text: "t", createdAt: 1, userId: "u", savedAt: Int64(now.timeIntervalSince1970 * 1000))
+        let old = Bookmark(id: "e", text: "e", createdAt: Int64(now.timeIntervalSince1970 * 1000), userId: "u", savedAt: 1_000)
+        let sections = MacDeskLibrary.sections([today, old], sort: .added, now: now)
+        #expect(sections.first?.title == "Today")
+        #expect(sections.first?.bookmarks.first?.id == "t")
+    }
+
+    @Test @MainActor func undoFilesBookmarksIntoTheRecreatedSpace() async throws {
+        let repo = UndoSpaceRepository()
+        let source = Space(id: "space-source", userId: "u", name: "Lab", color: 1, icon: "folder", createdAt: 1)
+        let destination = Space(id: "space-dest", userId: "u", name: "Archive", color: 2, icon: "archivebox", createdAt: 2)
+        let bookmark = Bookmark(
+            id: "b", text: "paper", createdAt: 1, userId: "u", isFavorite: true, spaceId: source.id, notes: "keep"
+        )
+        repo.seed(bookmarks: [bookmark], spaces: [source, destination])
+        let defaults = UserDefaults(suiteName: "curio.desk.undo." + UUID().uuidString)!
+        let model = MacDeskModel(
+            repository: repo,
+            hooks: DeskHooks(loadSpaces: { _ in repo.currentSpaces() }, defaults: defaults)
+        )
+        model.signedInId = "u"
+        model.bookmarks = [bookmark]
+        model.spaces = [source, destination]
+
+        await model.deleteSpace(source)
+        await model.performUndo()
+        let filedAfterDelete = try #require(repo.currentBookmarks().first)
+        #expect(filedAfterDelete.notes == "keep")
+        #expect(filedAfterDelete.isFavorite)
+        let recreated = try #require(filedAfterDelete.spaceId)
+        #expect(repo.currentSpaces().contains { $0.id == recreated && $0.name == "Lab" })
+
+        repo.seed(bookmarks: [bookmark], spaces: [source, destination])
+        model.bookmarks = [bookmark]
+        model.spaces = [source, destination]
+        await model.mergeSpaces(source: source, into: destination)
+        await model.performUndo()
+        let filedAfterMerge = try #require(repo.currentBookmarks().first)
+        #expect(filedAfterMerge.notes == "keep")
+        #expect(filedAfterMerge.isFavorite)
+        let restored = try #require(filedAfterMerge.spaceId)
+        #expect(restored != destination.id)
+        #expect(repo.currentSpaces().contains { $0.id == restored && $0.name == "Lab" })
+    }
+
+    @Test @MainActor func oneUndoRestoresEveryExactMerge() async throws {
+        let repo = UndoSpaceRepository()
+        func row(_ id: String, _ url: String, notes: String? = nil, favorite: Bool = false) -> Bookmark {
+            Bookmark(
+                id: id, text: id, createdAt: 1, userId: "u", url: url,
+                isFavorite: favorite, notes: notes
+            )
+        }
+        let items = [
+            row("a1", "https://example.com/a"),
+            row("a2", "https://example.com/a?utm_source=x", notes: "note-a", favorite: true),
+            row("b1", "https://example.com/b"),
+            row("b2", "https://example.com/b#frag", notes: "note-b", favorite: true)
+        ]
+        repo.seed(bookmarks: items, spaces: [])
+        let defaults = UserDefaults(suiteName: "curio.desk.merge-undo." + UUID().uuidString)!
+        let model = MacDeskModel(repository: repo, hooks: DeskHooks(defaults: defaults))
+        model.signedInId = "u"
+        model.bookmarks = items
+        await model.refreshDuplicates()
+        await model.mergeAllExact()
+        #expect(Set(repo.currentBookmarks().map(\.id)) == Set(["a2", "b2"]))
+        await model.performUndo()
+        let restored = repo.currentBookmarks()
+        #expect(Set(restored.map(\.id)) == Set(["a1", "a2", "b1", "b2"]))
+        #expect(restored.first { $0.id == "a2" }?.notes == "note-a")
+        #expect(restored.first { $0.id == "b1" }?.notes == nil)
+        #expect(restored.first { $0.id == "a2" }?.isFavorite == true)
+        #expect(restored.first { $0.id == "b2" }?.notes == "note-b")
+    }
+}
+
+/// Records space identity. `createSpace` always mints a new id, matching the real repository.
+private final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
+    private struct Box {
+        var bookmarks: [Bookmark] = []
+        var spaces: [Space] = []
+    }
+
+    private let state = Mutex(Box())
+
+    func seed(bookmarks: [Bookmark], spaces: [Space]) {
+        state.withLock {
+            $0.bookmarks = bookmarks
+            $0.spaces = spaces
+        }
+    }
+
+    func currentBookmarks() -> [Bookmark] {
+        state.withLock { $0.bookmarks }
+    }
+
+    func currentSpaces() -> [Space] {
+        state.withLock { $0.spaces }
+    }
+
+    func getBookmarksFlow(userId: String) -> AnyPublisher<[Bookmark], Never> {
+        Just([]).eraseToAnyPublisher()
+    }
+
+    func getBookmarkById(id: String) async -> Bookmark? {
+        currentBookmarks().first { $0.id == id }
+    }
+
+    func searchBookmarks(userId: String, query: String) async -> [Bookmark] {
+        currentBookmarks().filter { $0.userId == userId }
+    }
+
+    func syncBookmarks(userId: String, fetchNextPage: Bool) async throws {}
+    func clearAll(userId: String) async {}
+    func updateAnalysisAndTags(id: String, summary: String?, category: String?, tags: [String], entities: String?) async {}
+    func updateOcrContent(id: String, ocrText: String?, isOcrScheduled: Bool) async {}
+    func addBookmark(userId: String, text: String) async throws -> Bookmark {
+        Bookmark(id: "manual", text: text, createdAt: 0, userId: userId)
+    }
+    func deleteBookmarks(ids: [String]) async {
+        let removed = Set(ids)
+        state.withLock { box in
+            box.bookmarks.removeAll { removed.contains($0.id) }
+        }
+    }
+    func updateCategoryForIds(ids: [String], category: String) async {}
+    func updateCreatedAt(id: String, createdAt: Int64) async {}
+    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {}
+    func updateSourceInfo(
+        id: String, sourceType: SourceType?, sourceId: String?, sourceTitle: String?,
+        sourceAuthors: String?, sourceAbstract: String?, sourceExtra: String?, referenceCount: Int
+    ) async {}
+    func incrementReferenceCount(sourceId: String, userId: String) async {}
+    func deduplicateBySource(userId: String) async {}
+    func updateEmbedding(id: String, embedding: Data) async {}
+    func updateEmbeddings(updates: [(String, Data)]) async {}
+    func getBookmarksWithEmbeddings(userId: String) async -> [(String, Data)] { [] }
+    func getUnembeddedAnalyzed(userId: String) async -> [Bookmark] { [] }
+    func clearAllEmbeddings() async {}
+    func updateDeepSummary(id: String, deepSummary: String) async {}
+    func setFavorite(id: String, isFavorite: Bool) async {}
+    func setSavedForLater(id: String, isSavedForLater: Bool) async {}
+    func setFavorite(ids: [String], isFavorite: Bool) async {}
+    func setSavedForLater(ids: [String], isSavedForLater: Bool) async {}
+    func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
+        state.withLock { box in
+            for bookmark in bookmarks {
+                if let index = box.bookmarks.firstIndex(where: { $0.id == bookmark.id }) {
+                    box.bookmarks[index] = bookmark
+                } else {
+                    box.bookmarks.append(bookmark)
+                }
+            }
+        }
+    }
+
+    func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
+        state.withLock { box in
+            guard let keeper = box.bookmarks.first(where: { $0.id == keeperId }) else { return nil }
+            let others = box.bookmarks.filter { duplicateIds.contains($0.id) && $0.id != keeperId }
+            guard !others.isEmpty else { return keeper }
+            let merged = BookmarkMerge.fold(keeper: keeper, duplicates: others)
+            let removed = Set(others.map(\.id))
+            box.bookmarks.removeAll { removed.contains($0.id) }
+            if let index = box.bookmarks.firstIndex(where: { $0.id == keeperId }) {
+                box.bookmarks[index] = merged
+            }
+            return merged
+        }
+    }
+    func embedding(for id: String) async -> Data? { nil }
+    func updateNotes(id: String, notes: String?) async {}
+    func getSpacesFlow(userId: String) -> AnyPublisher<[Space], Never> { Just([]).eraseToAnyPublisher() }
+
+    func createSpace(
+        userId: String, name: String, color: Int64, icon: String, description: String,
+        rules: SpaceRules, isPinned: Bool
+    ) async -> Space {
+        let space = Space(
+            id: "space-\(UUID().uuidString)", userId: userId, name: name, color: color, icon: icon,
+            createdAt: 0, description: description, isPinned: isPinned, rules: rules
+        )
+        state.withLock { $0.spaces.append(space) }
+        return space
+    }
+
+    func updateSpace(
+        id: String, name: String, color: Int64, icon: String, description: String,
+        rules: SpaceRules, isPinned: Bool
+    ) async {}
+
+    func deleteSpace(id: String) async {
+        state.withLock { box in
+            box.spaces.removeAll { $0.id == id }
+            box.bookmarks = box.bookmarks.map { bookmark in
+                guard bookmark.spaceId == id else { return bookmark }
+                return Bookmark(
+                    id: bookmark.id, text: bookmark.text, createdAt: bookmark.createdAt, userId: bookmark.userId,
+                    isFavorite: bookmark.isFavorite, spaceId: nil, notes: bookmark.notes, savedAt: bookmark.savedAt
+                )
+            }
+        }
+    }
+
+    func setSpacePinned(id: String, pinned: Bool) async {}
+    func reorderSpaces(ids: [String]) async {}
+
+    func assignToSpace(ids: [String], spaceId: String?) async {
+        let wanted = Set(ids)
+        state.withLock { box in
+            box.bookmarks = box.bookmarks.map { bookmark in
+                guard wanted.contains(bookmark.id) else { return bookmark }
+                return Bookmark(
+                    id: bookmark.id, text: bookmark.text, createdAt: bookmark.createdAt, userId: bookmark.userId,
+                    isFavorite: bookmark.isFavorite, spaceId: spaceId, notes: bookmark.notes, savedAt: bookmark.savedAt
+                )
+            }
+        }
+    }
+
+    func fileByRules(bookmark: Bookmark) async -> String? { nil }
+    func applySpaceRules(spaceId: String) async -> Int { 0 }
+    func applyRulesToLibrary(userId: String) async -> Int { 0 }
+    func ensureCategorySpace(userId: String, category: String) async -> String? { nil }
+    func backfillCategorySpaces(userId: String) async {}
+    func organizeByEmbedding(userId: String) async -> OrganizeResult {
+        OrganizeResult(autoFiled: 0, newSpaces: 0, suggestions: [])
+    }
+    func getAllUnembedded(userId: String) async -> [Bookmark] { [] }
+}

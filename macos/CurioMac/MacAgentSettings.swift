@@ -92,6 +92,7 @@ struct MacAgentSettings: View {
         .frame(width: 580)
         .frame(minHeight: 520)
         .padding(.vertical, 8)
+        .tabItem { Label("Agents", systemImage: "cpu") }
         .onAppear { refresh() }
         .onChange(of: agentAccess) { _, enabled in
             guard enabled else { return }

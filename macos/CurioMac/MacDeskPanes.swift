@@ -7,24 +7,18 @@ struct DeskBookmarkRow: View {
     let bookmark: Bookmark
     let spaceName: String?
     let tint: Color
+    var query: String = ""
+    var comfortable: Bool = true
 
     @Environment(\.curioColors) private var colors
+    @State private var hovering = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.16))
-                Image(systemName: MacDeskLibrary.symbol(for: bookmark))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 32, height: 32)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
+            thumbnail
+            VStack(alignment: .leading, spacing: comfortable ? 3 : 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(MacDeskLibrary.title(bookmark))
+                    Text(MacDeskLibrary.highlighted(MacDeskLibrary.title(bookmark), query: query))
                         .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
                         .lineLimit(1)
@@ -32,15 +26,26 @@ struct DeskBookmarkRow: View {
                     Text(CurioFormat.relativeTime(bookmark.createdAt))
                         .font(.caption)
                         .foregroundStyle(colors.onSurfaceVariant)
+                        .help("Posted. Added to this Mac \(MacDeskLibrary.isoDay(bookmark.addedAt)).")
                 }
-                let excerpt = MacDeskLibrary.excerpt(bookmark)
-                if !excerpt.isEmpty {
-                    Text(excerpt)
-                        .font(.system(size: 13))
-                        .foregroundStyle(colors.onSurfaceVariant)
-                        .lineLimit(2)
+                if comfortable {
+                    let excerpt = MacDeskLibrary.excerpt(bookmark)
+                    if !excerpt.isEmpty {
+                        Text(MacDeskLibrary.highlighted(excerpt, query: query))
+                            .font(.system(size: 13))
+                            .foregroundStyle(colors.onSurfaceVariant)
+                            .lineLimit(2)
+                    }
                 }
                 meta
+            }
+            if hovering {
+                VStack(spacing: 4) {
+                    Image(systemName: bookmark.isFavorite ? "star.fill" : "star")
+                    Image(systemName: "bookmark")
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .font(.caption)
             }
 
             if bookmark.isFavorite || bookmark.isSavedForLater || MacDeskLibrary.nonempty(bookmark.notes) != nil {
@@ -62,9 +67,39 @@ struct DeskBookmarkRow: View {
                 .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, comfortable ? 6 : 2)
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(MacDeskLibrary.accessibilityLabel(bookmark, spaceName: spaceName))
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        if comfortable, let raw = MacDeskLibrary.nonempty(bookmark.imageUrl), let url = MacDeskLibrary.safeWebURL(raw) {
+            AsyncImage(url: url) { phase in
+                if case let .success(image) = phase {
+                    image.resizable().scaledToFill()
+                } else {
+                    symbolTile
+                }
+            }
+            .frame(width: 44, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } else {
+            symbolTile
+        }
+    }
+
+    private var symbolTile: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(tint.opacity(0.16))
+            Image(systemName: MacDeskLibrary.symbol(for: bookmark))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: comfortable ? 32 : 22, height: comfortable ? 32 : 22)
+        .accessibilityHidden(true)
     }
 
     private var meta: some View {
@@ -107,6 +142,9 @@ struct DeskReader: View {
     let onResearch: () -> Void
     let onCopyBibtex: () -> Void
     let onDelete: () -> Void
+    var related: [Bookmark] = []
+    var onTag: (String) -> Void = { _ in }
+    var onSelectRelated: (Bookmark) -> Void = { _ in }
 
     @Environment(\.curioColors) private var colors
 
@@ -142,9 +180,19 @@ struct DeskReader: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !bookmark.tags.isEmpty {
-                    Text(bookmark.tags.prefix(8).joined(separator: "  ·  "))
-                        .font(.caption)
-                        .foregroundStyle(colors.primary)
+                    FlowTags(tags: Array(bookmark.tags.prefix(8)), onTag: onTag)
+                }
+                if !related.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Related")
+                            .curioText(CurioFont.labelSmall)
+                            .foregroundStyle(colors.onSurfaceVariant)
+                        ForEach(related) { item in
+                            Button(MacDeskLibrary.title(item)) { onSelectRelated(item) }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(colors.primary)
+                        }
+                    }
                 }
                 disclosures
                 notes
@@ -455,7 +503,12 @@ struct DeskWelcome: View {
     let research: DeskResearchPresentation?
     let isResearching: Bool
     let liveResearch: Bool
+    let health: MacDeskLibrary.LibraryHealthCounts
     let onResearch: () -> Void
+    let onUnfiled: () -> Void
+    let onDuplicates: () -> Void
+    let onUnresolved: () -> Void
+    let onUnembedded: () -> Void
 
     @Environment(\.curioColors) private var colors
 
@@ -478,6 +531,7 @@ struct DeskWelcome: View {
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(colors.onSurface)
                         .padding(.top, 4)
+                    healthPanel
                 }
                 DeskResearchCard(
                     question: $question,
@@ -492,6 +546,29 @@ struct DeskWelcome: View {
             .frame(maxWidth: 740, alignment: .leading)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private var healthPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Library health")
+                .curioText(CurioFont.labelLarge)
+            healthRow("Unfiled", health.unfiled, onUnfiled)
+            healthRow("Duplicates", health.duplicates, onDuplicates)
+            healthRow("Unresolved sources", health.unresolved, onUnresolved)
+            healthRow("Not embedded", health.unembedded, onUnembedded)
+        }
+        .padding(.top, 8)
+    }
+
+    private func healthRow(_ title: String, _ count: Int, _ action: @escaping () -> Void) -> some View {
+        HStack {
+            Text("\(title): \(count)")
+            Spacer()
+            Button("Fix") { action() }
+                .disabled(count == 0)
+                .controlSize(.small)
+        }
+        .font(.callout)
     }
 }
 
@@ -654,28 +731,64 @@ struct DeskResearchCard: View {
     }
 }
 
-// MARK: - Sheets
+struct FlowTags: View {
+    let tags: [String]
+    let onTag: (String) -> Void
+    @Environment(\.curioColors) private var colors
+
+    var body: some View {
+        HStack {
+            ForEach(tags, id: \.self) { tag in
+                Button(tag) { onTag(tag) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .foregroundStyle(colors.primary)
+            }
+        }
+    }
+}
 
 struct DeskSpaceSheet: View {
     let editor: DeskSpaceEditor
     let spaces: [Space]
-    let onSave: (String, Int64, String) -> Void
+    let bookmarks: [Bookmark]
+    let onSave: (String, Int64, String, String, SpaceRules) -> Void
 
     @State private var name: String
     @State private var selectedColor: Int64
     @State private var selectedIcon: String
+    @State private var descriptionText: String
+    @State private var match: RuleMatch
+    @State private var autoFile: Bool
+    @State private var rules: [EditableSpaceRule]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
-    init(editor: DeskSpaceEditor, spaces: [Space], onSave: @escaping (String, Int64, String) -> Void) {
+    init(editor: DeskSpaceEditor, spaces: [Space], bookmarks: [Bookmark], onSave: @escaping (String, Int64, String, String, SpaceRules) -> Void) {
         self.editor = editor
         self.spaces = spaces
+        self.bookmarks = bookmarks
         self.onSave = onSave
         let existing = editor.existing
-        _name = State(initialValue: existing?.name ?? "")
+        let suggested: String
+        if case let .newFiling(ids) = editor {
+            let chosen = bookmarks.filter { ids.contains($0.id) }
+            suggested = MacDeskLibrary.suggestedSpaceName(from: chosen)
+        } else {
+            suggested = ""
+        }
+        _name = State(initialValue: existing?.name ?? suggested)
         _selectedColor = State(initialValue: existing?.color ?? MacDeskLibrary.spaceColorPalette.first?.color ?? 0xFF1E88E5)
         _selectedIcon = State(initialValue: existing?.icon ?? "folder")
+        _descriptionText = State(initialValue: existing?.description ?? "")
+        let stored = existing?.rules ?? .empty
+        _match = State(initialValue: stored.match)
+        _autoFile = State(initialValue: stored.autoFile)
+        let rows = stored.rules.isEmpty
+            ? [EditableSpaceRule()]
+            : stored.rules.map { EditableSpaceRule(field: $0.field, op: $0.op, value: $0.value) }
+        _rules = State(initialValue: rows)
     }
 
     private var problem: String? {
@@ -762,6 +875,8 @@ struct DeskSpaceSheet: View {
                 }
             }
 
+            rulesEditor
+
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -774,14 +889,59 @@ struct DeskSpaceSheet: View {
             .padding(.top, 8)
         }
         .padding(24)
-        .frame(width: 400)
+        .frame(width: 460)
+    }
+
+    private var builtRules: SpaceRules {
+        SpaceRules(match: match, autoFile: autoFile, rules: rules.map { SpaceRule(field: $0.field, op: $0.op, value: $0.value) })
+    }
+
+    private var rulesEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Smart rules")
+                .curioText(CurioFont.labelLarge)
+                .foregroundStyle(colors.onSurfaceVariant)
+            Picker("Match", selection: $match) {
+                Text("Any rule").tag(RuleMatch.ANY)
+                Text("All rules").tag(RuleMatch.ALL)
+            }
+            .pickerStyle(.segmented)
+            Toggle("File matches automatically", isOn: $autoFile)
+            ForEach($rules) { $rule in
+                HStack {
+                    Picker("Field", selection: $rule.field) {
+                        ForEach(RuleField.allCases, id: \.self) { field in Text(field.label).tag(field) }
+                    }
+                    .labelsHidden()
+                    Picker("Op", selection: $rule.op) {
+                        ForEach(RuleOp.allCases, id: \.self) { op in Text(op.label).tag(op) }
+                    }
+                    .labelsHidden()
+                    TextField("Value", text: $rule.value)
+                }
+            }
+            HStack {
+                Button("Add Rule") { rules.append(EditableSpaceRule()) }
+                Spacer()
+                Text("\(MacDeskLibrary.ruleMatchCount(builtRules, bookmarks: bookmarks)) matching now")
+                    .font(.caption)
+                    .foregroundStyle(colors.onSurfaceVariant)
+            }
+        }
     }
 
     private func save() {
         guard problem == nil, let clean = MacDeskLibrary.normalizedSpaceName(name) else { return }
-        onSave(clean, selectedColor, selectedIcon)
+        onSave(clean, selectedColor, selectedIcon, descriptionText, builtRules)
         dismiss()
     }
+}
+
+private struct EditableSpaceRule: Identifiable {
+    var id = UUID()
+    var field: RuleField = .KEYWORD
+    var op: RuleOp = .CONTAINS
+    var value = ""
 }
 
 struct DeskNewBookmarkSheet: View {

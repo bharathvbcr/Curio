@@ -13,6 +13,26 @@ import Testing
         #expect(visible.map(\.id) == ["a", "b", "c"])
     }
 
+    /// X returns most-recently-bookmarked first. `old` was posted years ago but is first on the
+    /// page, so Date Added must list it ahead of `new`. Today's sort uses the posting time in
+    /// `createdAt`, so this fails until `savedAt` drives the order.
+    @Test func dateAddedFollowsXBookmarkOrderNotPostingTime() {
+        let oldTweet = mark(id: "old", createdAt: 1_000, savedAt: 0)
+        let newTweet = mark(id: "new", createdAt: 1_700_000_000_000, savedAt: 0)
+        let assigned = SavedAtAssigner.assign(
+            orderedIds: ["old", "new"],
+            existingSavedAt: [:],
+            now: 5_000_000_000_000,
+            loadingOlder: false
+        )
+        let stamped = [oldTweet, newTweet].map { $0.withSavedAt(assigned[$0.id] ?? 0) }
+        let visible = MacDeskLibrary.visible(
+            stamped, scope: .library, query: "", sort: .added, direction: .descending
+        )
+        #expect(visible.map(\.id) == ["old", "new"])
+        #expect(stamped.first { $0.id == "old" }!.savedAt > stamped.first { $0.id == "new" }!.savedAt)
+    }
+
     @Test func scopesComposeWithSearch() {
         let items = [
             mark(id: "star", text: "transformers", favorite: true, authorUsername: "ada"),
@@ -98,6 +118,7 @@ private func mark(
     id: String,
     text: String = "body",
     createdAt: Int64 = 0,
+    savedAt: Int64 = 0,
     title: String? = nil,
     url: String? = nil,
     summary: String? = nil,
@@ -123,7 +144,8 @@ private func mark(
         isSavedForLater: later,
         authorName: authorName,
         authorUsername: authorUsername,
-        spaceId: spaceId
+        spaceId: spaceId,
+        savedAt: savedAt
     )
 }
 
