@@ -224,6 +224,32 @@ struct SourceRetryTests {
         #expect(ScriptedProtocol.requestedURLs.count == 1)
     }
 
+    // MARK: - arXiv ids through the whole resolver (D17)
+
+    private static let atom = Data("""
+    <?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom"><entry>
+      <id>http://arxiv.org/abs/2401.00001v1</id><title>A Paper</title><summary>S</summary>
+      <published>2024-01-01T00:00:00Z</published><author><name>X Y</name></author>
+    </entry></feed>
+    """.utf8)
+
+    @Test("an arXiv link queries the bare id, never 'id.'",
+          arguments: [
+            ("see https://arxiv.org/pdf/2401.00001.pdf", "2401.00001"),
+            ("see https://arxiv.org/abs/2401.00001.", "2401.00001"),
+            ("https://arxiv.org/abs/2401.00001v3", "2401.00001"),
+            ("https://arxiv.org/pdf/2401.00001v2.pdf", "2401.00001"),
+            ("https://arxiv.org/abs/2401.00001", "2401.00001"),
+          ])
+    func arxivIdQueriedCleanly(text: String, expectedId: String) async {
+        ScriptedProtocol.install([Reply(status: 200, body: Self.atom)])
+        let info = await makeResolver().resolve(text: text, url: nil)
+        #expect(info?.sourceType == .ARXIV)
+        let query = ScriptedProtocol.requestedURLs.first?.absoluteString ?? ""
+        #expect(query.contains("id_list=\(expectedId)&"), "queried \(query)")
+    }
+
     @Test("cancelling during a Retry-After backoff returns promptly and stops retrying")
     func cancellationDuringBackoff() async {
         // Default 30 s ceiling and a 30 s Retry-After: only cancellation can end this quickly.

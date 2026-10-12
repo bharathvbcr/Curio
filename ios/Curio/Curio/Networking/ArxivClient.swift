@@ -135,8 +135,10 @@ actor ArxivClient {
     /// `[a-zA-Z-]+\.[A-Z]+` — valid arXiv category term filter.
     private nonisolated(unsafe) static let categoryRegex = /[a-zA-Z-]+\.[A-Z]+/
 
-    /// `(?:arxiv\.org|ar5iv\.org)/(?:abs|pdf)/([\d.]+(?:v\d+)?)` — id inside an arXiv/ar5iv URL.
-    nonisolated(unsafe) static let arxivIdRegex = /(?:arxiv\.org|ar5iv\.org)\/(?:abs|pdf)\/([\d.]+(?:v\d+)?)/
+    /// `(?:arxiv\.org|ar5iv\.org)/(?:abs|pdf)/(\d{4}\.\d{4,5}(?:v\d+)?)` — id inside an arXiv/ar5iv
+    /// URL. Modern ids are `YYMM.NNNNN(vN)`; the earlier `[\d.]+` capture swallowed the dot of
+    /// `/pdf/2401.00001.pdf` (→ `2401.00001.`) and of a sentence-ending `/abs/2401.00001.`.
+    nonisolated(unsafe) static let arxivIdRegex = /(?:arxiv\.org|ar5iv\.org)\/(?:abs|pdf)\/(\d{4}\.\d{4,5}(?:v\d+)?)/
     /// `\b(\d{4}\.\d{4,5}(?:v\d+)?)\b` — a bare arXiv id token.
     nonisolated(unsafe) static let arxivBareRegex = /\b(\d{4}\.\d{4,5}(?:v\d+)?)\b/
 }
