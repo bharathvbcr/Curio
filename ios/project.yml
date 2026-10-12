@@ -189,7 +189,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.curio.app.ShareExtension
         PRODUCT_NAME: CurioShareExtension
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
-        # App Intents (6 intents + 2 AppEntities) ship inside the Curio app target,
+        # App Intents (9 intents + 2 AppEntities) ship inside the Curio app target,
         # registered via AppDependencyManager in CurioApp.init — no separate extension.
 
   # ───────────────────────────── Unit tests ─────────────────────────────────

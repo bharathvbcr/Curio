@@ -119,7 +119,7 @@ These were checked against official docs; ✅ = confirmed already-correct, 🔧 
 - **BGTask on Simulator** — link sweep + charging-gated embedding backfill behave differently on the Simulator (no real charging state; submission/launch unreliable). Validate on a real device.
 - **GoogleService-Info.plist + real secrets** are required to actually run sync, AI, embeddings, and login — without them those flows no-op or fail gracefully. The committed `GoogleService-Info.plist` is a parseable placeholder; replace it.
 - **`CurioShareExtension/Info.plist` is generated** by XcodeGen at `xcodegen generate` time (inline `properties:` in `project.yml`), so it is intentionally not committed.
-- **App Intents discovery model** — the in-app `AppShortcutsProvider` is internally consistent; on-device, confirm Siri/Spotlight/Shortcuts discovery is sufficient without a dedicated AppIntents extension target. (`DEPENDENCIES.md` has a stale `CurioIntents` extension column — intents ship in-app.)
+- **App Intents discovery model** — the in-app `AppShortcutsProvider` is internally consistent; on-device, confirm Siri/Spotlight/Shortcuts discovery is sufficient without a dedicated AppIntents extension target.
 - **Entitlements on device** — verify the in-app App Intents read the same keychain-access-group (`$(AppIdentifierPrefix)com.curio.app`) as the UI; `CurioShareExtension` intentionally has no keychain entitlement.
 - **SwiftUI layout edge cases** — `CurioChatScreen`'s `Layout`-conforming flow layouts (`Cache == Void`) and `ReaderViewScreen`'s `.fullScreenCover` transition/theme propagation are best confirmed by running on an iOS 26 simulator.
 
