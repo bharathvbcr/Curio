@@ -909,7 +909,7 @@ class BookmarkViewModel(
                     scheduleOrganizeAfterEmbed()
                 }
                 .onFailure { exception ->
-                    if (exception is RateLimitException) startRateLimitCountDown(exception.resetTimeSeconds.toInt())
+                    if (exception is RateLimitException) startRateLimitCountDown(rateLimitCountdownSeconds(exception.resetTimeSeconds))
                     // Another sync (a second view model, a retry racing this one) is already doing the
                     // work: nothing failed, so no banner — just stop showing this one as running.
                     else if (exception is SyncInProgressException) _syncState.value = SyncUiState.Idle
@@ -1396,6 +1396,18 @@ class BookmarkViewModel(
                 .filter { !it.isFavorite && !it.url.isNullOrBlank() && it.addedAt <= cutoff }
                 .sortedBy { it.addedAt }
         }
+
+        internal const val MAX_RATE_LIMIT_COUNTDOWN_SECONDS = 24 * 60 * 60
+
+        /**
+         * Seconds to show in the rate-limit countdown for a server-supplied reset of
+         * [resetTimeSeconds]. The value comes from a response header, so it is clamped to
+         * 0..[MAX_RATE_LIMIT_COUNTDOWN_SECONDS] (a day) before narrowing: a bare `toInt()` wrapped a huge
+         * or hostile value to a negative or arbitrary number, and the timer's `seconds * 1000` could
+         * overflow.
+         */
+        internal fun rateLimitCountdownSeconds(resetTimeSeconds: Long): Int =
+            resetTimeSeconds.coerceIn(0L, MAX_RATE_LIMIT_COUNTDOWN_SECONDS.toLong()).toInt()
     }
 }
 
