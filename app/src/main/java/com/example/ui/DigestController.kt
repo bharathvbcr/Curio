@@ -29,8 +29,7 @@ internal class DigestController(
     fun generate() {
         scope.launch {
             _digestState.value = DigestUiState.Loading
-            val cutoff = System.currentTimeMillis() - DIGEST_WINDOW_MS
-            val recent = rawBookmarks().filter { it.createdAt >= cutoff }
+            val recent = recentSaves(rawBookmarks(), System.currentTimeMillis())
             if (recent.isEmpty()) {
                 _digestState.value = DigestUiState.Empty("No saves in the last 7 days — come back after you've bookmarked something new.")
                 return@launch
@@ -55,9 +54,20 @@ internal class DigestController(
 
     fun dismiss() { _digestState.value = DigestUiState.Idle }
 
-    private companion object {
+    companion object {
         private const val TAG = "DigestController"
         private const val DIGEST_WINDOW_MS = 7L * 24 * 60 * 60 * 1000 // last 7 days
         private const val DIGEST_MAX_ITEMS = 40                       // cap tokens/cost per digest
+
+        /**
+         * The saves of the last 7 days at [now]. "Saved" is [Bookmark.addedAt] — when the user
+         * bookmarked it, as the feed and the cards show — not the post's `createdAt`: a tweet from
+         * last year bookmarked yesterday belongs in this week's digest, one posted yesterday but
+         * bookmarked months ago does not.
+         */
+        internal fun recentSaves(all: List<Bookmark>, now: Long): List<Bookmark> {
+            val cutoff = now - DIGEST_WINDOW_MS
+            return all.filter { it.addedAt >= cutoff }
+        }
     }
 }

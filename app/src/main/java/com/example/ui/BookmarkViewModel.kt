@@ -653,10 +653,7 @@ class BookmarkViewModel(
      * the window. Empty until there are saves older than [REDISCOVER_MIN_AGE_MS].
      */
     val rediscoverPicks: StateFlow<List<Bookmark>> = combine(rawBookmarks, _rediscoverOffset) { all, offset ->
-        val cutoff = System.currentTimeMillis() - REDISCOVER_MIN_AGE_MS
-        val candidates = all
-            .filter { !it.isFavorite && !it.url.isNullOrBlank() && it.createdAt <= cutoff }
-            .sortedBy { it.createdAt }
+        val candidates = rediscoverCandidates(all, System.currentTimeMillis())
         if (candidates.isEmpty()) emptyList()
         else {
             val start = offset % candidates.size
@@ -1386,6 +1383,19 @@ class BookmarkViewModel(
         private const val TAG = "BookmarkViewModel"
         private const val REDISCOVER_MIN_AGE_MS = 14L * 24 * 60 * 60 * 1000 // only resurface 2-week-old saves
         private const val REDISCOVER_BATCH = 3                              // picks shown at once
+
+        /**
+         * The saves worth resurfacing at [now]: not starred, with a source link, saved at least
+         * [REDISCOVER_MIN_AGE_MS] ago, oldest first. "Saved" is [Bookmark.addedAt] — the date the
+         * card shows ("saved 3 weeks ago") — not the post's `createdAt`, so the age filter and the
+         * order agree with the label.
+         */
+        internal fun rediscoverCandidates(all: List<Bookmark>, now: Long): List<Bookmark> {
+            val cutoff = now - REDISCOVER_MIN_AGE_MS
+            return all
+                .filter { !it.isFavorite && !it.url.isNullOrBlank() && it.addedAt <= cutoff }
+                .sortedBy { it.addedAt }
+        }
     }
 }
 
