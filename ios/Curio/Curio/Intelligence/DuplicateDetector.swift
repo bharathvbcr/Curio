@@ -45,10 +45,13 @@ enum DuplicateDetector {
         var now: @Sendable () -> Date = { Date() }
     }
 
-    /// Score of an identity match: the same `(sourceType, sourceId)`, or the same post reposted.
+    /// Score of an identity match: the same `(sourceType, sourceId)`, or the same post reposted
+    /// (identical text once an `RT @…:` prefix is stripped).
     static let exactScore = 0.999
     /// Two different bookmarks that link the same URL. A strong near-duplicate, never exact.
     static let sameLinkScore = 0.97
+    /// One post quotes or replies to the other. Surfaced for review, never exact.
+    static let quoteScore = 0.95
     /// Highest score any set of non-identity signals can reach.
     static let nearCeiling = 0.99
 
@@ -312,7 +315,9 @@ enum DuplicateDetector {
         }
         if sameRepost(left.bookmark, right.bookmark) {
             identity = true
-            signals.append((1, DuplicateReason(signal: "exact", detail: "Same post, quoted or reposted")))
+            signals.append((1, DuplicateReason(signal: "exact", detail: "Same post, reposted")))
+        } else if quotes(left.bookmark, right.bookmark) {
+            signals.append((quoteScore, DuplicateReason(signal: "quote", detail: "Quotes the other post")))
         }
         let leftShingles = shingles(canonicalText(left.bookmark))
         let rightShingles = shingles(canonicalText(right.bookmark))
@@ -337,7 +342,12 @@ enum DuplicateDetector {
     private static func sameRepost(_ left: Bookmark, _ right: Bookmark) -> Bool {
         let a = strippedRepost(left.text)
         let b = strippedRepost(right.text)
-        if a.count >= 40, a.caseInsensitiveCompare(b) == .orderedSame { return true }
+        return a.count >= 40 && a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
+    /// One post links the other's permalink — a quote or reply. Related, never the same post: the
+    /// quoter's own text would be lost by a merge, and two such links can chain unrelated posts.
+    private static func quotes(_ left: Bookmark, _ right: Bookmark) -> Bool {
         if let url = left.url, url.contains(right.id), right.id.count > 4 { return true }
         if let url = right.url, url.contains(left.id), left.id.count > 4 { return true }
         return false

@@ -47,6 +47,41 @@ import Testing
         #expect(cluster.score < 0.999)
     }
 
+    /// Distinct one-hot embeddings: dissimilar (no semantic signal) but present, so the detector's
+    /// exhaustive embedded pass compares every pair, the way a real embedded library is examined.
+    private func embeddedReport(_ marks: [Bookmark]) -> DuplicateReport {
+        DuplicateDetector.detect(marks.enumerated().map { index, mark in
+            var vector = [Float](repeating: 0, count: 8)
+            vector[index % 8] = 1
+            return DuplicateItem(bookmark: mark, embedding: vector)
+        })
+    }
+
+    @Test func aQuoteTweetAndItsOriginalAreNearNotExact() throws {
+        // The quote's expanded link is the original's permalink; merging would drop the quoter's text.
+        let original = Bookmark(id: "1790000000001", text: "original thoughts on schedulers", createdAt: 1, userId: "u")
+        let quote = Bookmark(id: "1790000000002", text: "strong disagree, here is why", createdAt: 2, userId: "u",
+                             url: "https://x.com/someone/status/1790000000001")
+        let cluster = try #require(embeddedReport([original, quote]).clusters.first)
+        #expect(cluster.memberIds == ["1790000000001", "1790000000002"])
+        #expect(cluster.reasons.contains { $0.signal == "quote" })
+        #expect(cluster.score < 0.999)
+        #expect(cluster.isExact == false)
+    }
+
+    @Test func aChainOfQuotesNeverReadsAsOneExactCluster() throws {
+        let a = Bookmark(id: "1790000000011", text: "first take", createdAt: 1, userId: "u")
+        let b = Bookmark(id: "1790000000012", text: "replying to the first take", createdAt: 2, userId: "u",
+                         url: "https://x.com/one/status/1790000000011")
+        let c = Bookmark(id: "1790000000013", text: "a third angle on the reply", createdAt: 3, userId: "u",
+                         url: "https://x.com/two/status/1790000000012")
+        let clusters = embeddedReport([a, b, c]).clusters
+        #expect(!clusters.isEmpty)
+        for cluster in clusters {
+            #expect(cluster.isExact == false)
+        }
+    }
+
     @Test func identicalShortTextWithoutAnIdentityIsNotExact() throws {
         let a = Bookmark(id: "a", text: "tiny words three four five", createdAt: 1, userId: "u")
         let b = Bookmark(id: "b", text: "tiny words three four five", createdAt: 2, userId: "u")
