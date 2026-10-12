@@ -664,23 +664,25 @@ class BookmarkRepositoryImpl(
         )
 
     /**
-     * Pure planning step of [deduplicateBySource]. Groups rows by non-blank `sourceId`; per group
-     * of 2+, the keeper is the oldest row (`createdAt`, then `id`, so ties are deterministic) and
-     * the others — in that same order — are folded into it.
+     * Pure planning step of [deduplicateBySource]. Groups rows by [BookmarkMerge.sourceKey] — the
+     * same `(sourceType, Hugging Face kind, trimmed sourceId)`, never the id alone, so a GitHub repo
+     * and a Hugging Face model with one `org/name` stay apart; rows with a blank id have no source
+     * and are skipped. Per group of 2+, the keeper is the oldest row (`createdAt`, then `id`, so
+     * ties are deterministic) and the others — in that same order — are folded into it.
      */
     private fun planSourceFold(rows: List<BookmarkEntity>): SourceFoldPlan {
         val keepers = mutableListOf<BookmarkEntity>()
         val dropIds = mutableListOf<String>()
-        rows.filter { !it.sourceId.isNullOrBlank() }
-            .groupBy { it.sourceId }
-            .forEach { (sourceId, group) ->
+        rows.mapNotNull { row -> BookmarkMerge.sourceKey(row.sourceType, row.sourceId, row.url)?.let { it to row } }
+            .groupBy({ it.first }, { it.second })
+            .forEach { (_, group) ->
                 if (group.size < 2) return@forEach
                 val ordered = group.sortedWith(compareBy({ it.createdAt }, { it.id }))
                 val keeper = ordered.first()
                 val duplicates = ordered.drop(1)
                 keepers += foldInto(keeper, duplicates)
                 dropIds += duplicates.map { it.id }
-                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
+                Log.d("BookmarkRepo", "Deduped ${keeper.sourceType}:${keeper.sourceId}: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
             }
         return SourceFoldPlan(keepers, dropIds)
     }

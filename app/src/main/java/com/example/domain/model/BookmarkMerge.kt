@@ -23,11 +23,46 @@ package com.example.domain.model
  * - `category`, `imageUrl`, `entities`, `authorName`, `authorUsername`, `imageAltText`: the
  *   keeper's, else the first duplicate's.
  *
+ * Which rows are duplicates of each other is decided by [sourceKey], the Kotlin twin of iOS
+ * `DuplicateDetector.sourceKey` (`ios/Curio/Curio/Intelligence/DuplicateDetector.swift`): the same
+ * `(sourceType, Hugging Face kind, trimmed sourceId)`.
+ *
  * Divergence to know about: Swift measures "longest" in grapheme clusters, Kotlin in UTF-16 units.
  * Not part of the rules: `embedding` is entity-only (not on [Bookmark]); the repository carries it.
  */
 object BookmarkMerge {
     const val NOTE_SEPARATOR = "\n\n"
+
+    private const val KEY_SEPARATOR = '\u001f'
+    private const val HUGGING_FACE = "HUGGING_FACE"
+
+    /**
+     * Identity of a row's primary source, or null when it has none (blank id). The source type is
+     * part of the key because ids collide across types (`acme/widget` is both a GitHub repo and a
+     * Hugging Face model). Hugging Face datasets and spaces share the type and the `org/name` shape
+     * with models and the data model does not record which one a row is, so the link's `/datasets/`
+     * or `/spaces/` prefix is the only evidence; a row whose link says neither keys as a model.
+     * Rows with no type key under the empty type, so they group only with each other.
+     */
+    fun sourceKey(sourceType: String?, sourceId: String?, url: String?): String? {
+        val id = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return "${sourceType.orEmpty()}$KEY_SEPARATOR${huggingFaceKind(sourceType, url)}$KEY_SEPARATOR$id"
+    }
+
+    private fun huggingFaceKind(sourceType: String?, url: String?): String {
+        if (sourceType != HUGGING_FACE) return ""
+        val link = url?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val absolute = when {
+            link.startsWith("//") -> "https:$link"
+            "://" in link -> link
+            else -> "https://$link"
+        }
+        val uri = try { java.net.URI(absolute) } catch (e: java.net.URISyntaxException) { return "" }
+        val host = uri.host?.lowercase() ?: return ""
+        if (host != "huggingface.co" && !host.endsWith(".huggingface.co")) return ""
+        val first = uri.path.orEmpty().split('/').firstOrNull { it.isNotEmpty() }.orEmpty()
+        return if (first == "datasets" || first == "spaces") first else ""
+    }
 
     fun fold(keeper: Bookmark, duplicates: List<Bookmark>): Bookmark {
         val others = duplicates.filter { it.id != keeper.id }

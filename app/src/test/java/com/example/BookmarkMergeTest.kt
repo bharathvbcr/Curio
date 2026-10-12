@@ -4,6 +4,7 @@ import com.example.domain.model.Bookmark
 import com.example.domain.model.BookmarkMerge
 import com.example.domain.model.SourceType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -243,5 +244,48 @@ class BookmarkMergeTest {
         val keeper = b("k", sourceType = SourceType.DOI, sourceId = "10.1/x")
         val blank = b("d", sourceTitle = "   ", sourceId = " ")
         assertEquals("10.1/x", BookmarkMerge.fold(keeper, listOf(blank)).sourceId)
+    }
+
+    // ── sourceKey: the iOS DuplicateDetector.sourceKey twin ──────────────────
+
+    @Test
+    fun `sourceKey is null without a usable id`() {
+        assertNull(BookmarkMerge.sourceKey("ARXIV", null, null))
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "", null))
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "  \t", null))
+    }
+
+    @Test
+    fun `sourceKey separates source types and trims the id`() {
+        val gh = BookmarkMerge.sourceKey("GITHUB", "acme/widget", null)
+        val hf = BookmarkMerge.sourceKey("HUGGING_FACE", "acme/widget", null)
+        assertNotEquals(gh, hf)
+        assertEquals(gh, BookmarkMerge.sourceKey("GITHUB", "  acme/widget\n", null))
+        assertNotEquals(gh, BookmarkMerge.sourceKey(null, "acme/widget", null))
+        assertEquals(BookmarkMerge.sourceKey(null, "x", null), BookmarkMerge.sourceKey(null, " x", "https://anything"))
+    }
+
+    @Test
+    fun `sourceKey tells Hugging Face models, datasets and spaces apart by link`() {
+        val model = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/a/b")
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        val space = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/spaces/a/b")
+        assertEquals(3, setOf(model, data, space).size)
+        // No link, a foreign host, or a bare path all key as a model.
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", null))
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://example.com/datasets/a/b"))
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "not a url at all"))
+        // Scheme-less, protocol-relative, www and subdomain forms still read the prefix.
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "huggingface.co/datasets/a/b/tree/main"))
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "//www.huggingface.co/datasets/a/b"))
+        assertEquals(space, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "HTTPS://Hf.HuggingFace.co/spaces/a/b"))
+    }
+
+    @Test
+    fun `the Hugging Face link never matters for other source types`() {
+        assertEquals(
+            BookmarkMerge.sourceKey("GITHUB", "a/b", null),
+            BookmarkMerge.sourceKey("GITHUB", "a/b", "https://huggingface.co/datasets/a/b")
+        )
     }
 }

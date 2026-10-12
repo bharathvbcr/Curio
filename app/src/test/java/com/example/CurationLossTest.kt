@@ -107,12 +107,13 @@ class CurationLossTest {
         refs: Int = 1,
         embedding: ByteArray? = null,
         sourceType: String? = "ARXIV",
-        sourceTitle: String? = "Attention"
+        sourceTitle: String? = "Attention",
+        url: String? = null
     ) = BookmarkEntity(
         id = id, text = "text $id", createdAt = createdAt, userId = user,
         tags = TagCodec.encode(tags), notes = notes, isFavorite = favorite, isSavedForLater = later,
         spaceId = spaceId, summary = summary, ocrText = ocr, savedAt = savedAt, referenceCount = refs,
-        embedding = embedding, sourceType = sourceType, sourceId = sourceId, sourceTitle = sourceTitle
+        embedding = embedding, sourceType = sourceType, sourceId = sourceId, sourceTitle = sourceTitle, url = url
     )
 
     private fun insert(vararg rows: BookmarkEntity) = runBlocking { db.bookmarkDao().insertBookmarks(rows.toList()) }
@@ -508,6 +509,76 @@ class CurationLossTest {
         assertEquals(1, removed)
         assertEquals("kept", one().notes)
         assertEquals(1, all().size)
+    }
+
+    // ── What counts as "the same source": (sourceType, kind, trimmed id) ─────
+
+    @Test
+    fun `a GitHub repo and a Hugging Face model sharing an id are different sources`() {
+        insert(
+            row("gh", 10, sourceId = "acme/widget", sourceType = "GITHUB", notes = "repo"),
+            row("hf", 20, sourceId = "acme/widget", sourceType = "HUGGING_FACE", notes = "model")
+        )
+        assertEquals(0, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals(setOf("gh", "hf"), all().map { it.id }.toSet())
+        assertEquals("repo", one("gh").notes)
+        assertEquals("model", one("hf").notes)
+    }
+
+    @Test
+    fun `a Hugging Face model and a dataset sharing an id are different sources`() {
+        insert(
+            row("model", 10, sourceId = "acme/widget", sourceType = "HUGGING_FACE", url = "https://huggingface.co/acme/widget"),
+            row("data", 20, sourceId = "acme/widget", sourceType = "HUGGING_FACE", url = "https://huggingface.co/datasets/acme/widget"),
+            row("space", 30, sourceId = "acme/widget", sourceType = "HUGGING_FACE", url = "https://www.huggingface.co/spaces/acme/widget")
+        )
+        assertEquals(0, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals(3, all().size)
+    }
+
+    @Test
+    fun `two rows of one Hugging Face dataset still merge`() {
+        insert(
+            row("a", 10, sourceId = "acme/widget", sourceType = "HUGGING_FACE", url = "https://huggingface.co/datasets/acme/widget", notes = "a"),
+            row("b", 20, sourceId = "acme/widget", sourceType = "HUGGING_FACE", url = "huggingface.co/datasets/acme/widget/tree/main", notes = "b")
+        )
+        assertEquals(1, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals("a\n\nb", one("a").notes)
+    }
+
+    @Test
+    fun `source ids that differ only by surrounding whitespace are the same source`() {
+        insert(
+            row("a", 10, sourceId = "2401.00001", notes = "a"),
+            row("b", 20, sourceId = " 2401.00001\n", notes = "b")
+        )
+        assertEquals(1, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals("a\n\nb", one("a").notes)
+    }
+
+    @Test
+    fun `rows of different source types with the same id keep their own groups`() {
+        insert(
+            row("a1", 10, sourceId = "S", sourceType = "ARXIV", notes = "a1"),
+            row("a2", 20, sourceId = "S", sourceType = "ARXIV", notes = "a2"),
+            row("d1", 10, sourceId = "S", sourceType = "DOI", notes = "d1"),
+            row("d2", 20, sourceId = "S", sourceType = "DOI", notes = "d2")
+        )
+        assertEquals(2, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals(setOf("a1", "d1"), all().map { it.id }.toSet())
+        assertEquals("a1\n\na2", one("a1").notes)
+        assertEquals("d1\n\nd2", one("d1").notes)
+    }
+
+    @Test
+    fun `a row with no source type groups only with other untyped rows`() {
+        insert(
+            row("typed", 10, sourceId = "S", sourceType = "ARXIV"),
+            row("untyped1", 20, sourceId = "S", sourceType = null),
+            row("untyped2", 30, sourceId = "S", sourceType = null)
+        )
+        assertEquals(1, runBlocking { repo.deduplicateBySource(uid) })
+        assertEquals(setOf("typed", "untyped1"), all().map { it.id }.toSet())
     }
 
     // ── mergeDuplicates (explicit keeper — resolveSource's path) ─────────────

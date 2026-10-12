@@ -223,6 +223,25 @@ class ResolveSourceCurationTest {
     }
 
     @Test
+    fun `a row on another source type with the same id is not a duplicate`() {
+        serveGithubRepo("o/r")
+        insert(
+            entity("model", 10, sourceType = "HUGGING_FACE", sourceId = "o/r", notes = "the model"),
+            entity("dup", 20, text = "look at https://github.com/o/r", notes = "the repo")
+        )
+        viewModel.setUserId(uid)
+        await("both rows observed") { viewModel.rawBookmarks.value.size == 2 }
+
+        viewModel.resolveSource(viewModel.rawBookmarks.value.first { it.id == "dup" })
+        await("source recorded") { row("dup")?.sourceId == "o/r" }
+
+        assertEquals("GITHUB", row("dup")!!.sourceType)
+        assertEquals("the repo", row("dup")!!.notes)
+        assertEquals("the model", row("model")!!.notes)
+        assertEquals(1, row("model")!!.referenceCount)
+    }
+
+    @Test
     fun `an unrelated source row is left alone and the resolved row records its source`() {
         serveGithubRepo("o/new")
         insert(

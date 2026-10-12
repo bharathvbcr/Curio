@@ -55,7 +55,8 @@ interface BookmarkRepository {
      */
     suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark?
     /**
-     * Merges bookmarks sharing a sourceId into one canonical entry, folding the dropped rows'
+     * Merges bookmarks of the same source ([com.example.domain.model.BookmarkMerge.sourceKey]:
+     * type, Hugging Face kind and trimmed id — not the id alone) into one canonical entry, folding the dropped rows'
      * notes, stars, tags, Space and enrichment into it ([com.example.domain.model.BookmarkMerge])
      * and mirroring the result to the cloud. Atomic. Returns the number of rows removed.
      */

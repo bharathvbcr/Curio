@@ -18,6 +18,7 @@ import com.example.data.repo.RateLimitException
 import com.example.data.repo.SyncInProgressException
 import com.example.data.source.SourceResolver
 import com.example.domain.model.Bookmark
+import com.example.domain.model.BookmarkMerge
 import com.example.interop.ChronosReminderChoice
 import com.example.notifications.CurioTask
 import com.example.domain.model.Space
@@ -1036,9 +1037,14 @@ class BookmarkViewModel(
                 val info = sourceResolver.resolve(bookmark.text, bookmark.url)
                 if (info != null) {
                     if (_userId.value == null) return@launch
-                    // Same source = same (type, id): a GitHub repo and a Hugging Face model can share an id.
-                    val existingWithSource = rawBookmarks.value.find {
-                        it.id != bookmark.id && it.sourceType == info.sourceType && it.sourceId == info.sourceId
+                    // Same source = same BookmarkMerge.sourceKey, as in deduplicateBySource: a GitHub repo
+                    // and a Hugging Face model (or dataset) can share an id.
+                    val resolvedKey = BookmarkMerge.sourceKey(info.sourceType.name, info.sourceId, bookmark.url)
+                    val existingWithSource = resolvedKey?.let { key ->
+                        rawBookmarks.value.find {
+                            it.id != bookmark.id &&
+                                BookmarkMerge.sourceKey(it.sourceType?.name, it.sourceId, it.url) == key
+                        }
                     }
 
                     if (existingWithSource != null) {
