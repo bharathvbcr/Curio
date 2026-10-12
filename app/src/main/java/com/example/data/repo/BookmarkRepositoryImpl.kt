@@ -7,11 +7,16 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.BuildConfig
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.SQLITE_IN_CHUNK
+import com.example.data.local.SourceFoldPlan
 import com.example.data.local.SpaceDao
 import com.example.data.local.SpaceEntity
+import com.example.domain.model.BookmarkMerge
 import com.example.domain.model.CategorySpaces
+import com.example.domain.model.SavedAtAssigner
 import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
+import com.example.data.remote.BookmarkCloudMirror
 import com.example.data.remote.BookmarksResponse
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
@@ -41,7 +46,7 @@ class BookmarkRepositoryImpl(
     private val dao: BookmarkDao,
     private val spaceDao: SpaceDao,
     private val tokenStore: TokenStore,
-    private val firebaseSyncManager: com.example.data.remote.FirebaseSyncManager,
+    private val firebaseSyncManager: BookmarkCloudMirror,
     private val authApi: XAuthApi
 ) : BookmarkRepository {
 
@@ -95,6 +100,10 @@ class BookmarkRepositoryImpl(
         private const val MANUAL_BOOKMARK_PREFIX = "manual_"
         // Prefix for IDs generated for user-created Spaces.
         private const val SPACE_ID_PREFIX = "space_"
+        // Synthetic `existingSavedAt` keys carrying the library's stored savedAt extremes into
+        // SavedAtAssigner. X ids are numeric, so these can never collide with a real bookmark id.
+        private const val SAVED_AT_ANCHOR_OLDEST = "anchor:oldest-savedAt"
+        private const val SAVED_AT_ANCHOR_NEWEST = "anchor:newest-savedAt"
         // Maximum characters in the extracted title snippet from URL/text.
         private const val TITLE_SNIPPET_LIMIT = 50
 
@@ -115,13 +124,6 @@ class BookmarkRepositoryImpl(
             "new", "using", "use", "via", "into", "your", "our", "you", "https", "http",
             "com", "www", "about", "what", "when", "will", "can", "has", "have"
         )
-
-        /**
-         * Bind-variable ceiling for `IN (...)` collections. Room expands each list item into a
-         * separate SQL parameter; legacy SQLite builds fail at 999 ("too many SQL variables").
-         * 500 keeps every statement safe on all supported devices with ample headroom.
-         */
-        internal const val SQLITE_IN_CHUNK = 500
 
         /**
          * Recency picks the winner side, but a blank value on the winner must never erase
@@ -190,6 +192,11 @@ class BookmarkRepositoryImpl(
                     sourceExtra = pick(winner.sourceExtra, loser.sourceExtra),
                     entities = pick(winner.entities, loser.entities),
                     deepSummary = pick(winner.deepSummary, loser.deepSummary),
+                    // The pull payload never carries the tweet author or image alt-text, so the
+                    // cloud side is always null here — without this every pull blanked them.
+                    authorName = pick(winner.authorName, loser.authorName),
+                    authorUsername = pick(winner.authorUsername, loser.authorUsername),
+                    imageAltText = pick(winner.imageAltText, loser.imageAltText),
                     isDeepAnalyzed = existing.isDeepAnalyzed || cloud.isDeepAnalyzed,
                     referenceCount = maxOf(existing.referenceCount, cloud.referenceCount),
                     embedding = existing.embedding,
@@ -197,6 +204,9 @@ class BookmarkRepositoryImpl(
                     isSavedForLater = existing.isSavedForLater,
                     spaceId = existing.spaceId,
                     notes = existing.notes,
+                    // A real local date-added is never replaced (not by 0, not by a later cloud
+                    // value); only an unset local savedAt adopts the cloud's (0 when it has none).
+                    savedAt = if (existing.savedAt != 0L) existing.savedAt else cloud.savedAt,
                     updatedAt = maxOf(existing.updatedAt, cloudStamp ?: 0L)
                 )
             }
@@ -254,7 +264,11 @@ class BookmarkRepositoryImpl(
                             sourceTitle = cb.sourceTitle, sourceAuthors = cb.sourceAuthors,
                             sourceAbstract = cb.sourceAbstract, sourceExtra = cb.sourceExtra,
                             referenceCount = cb.referenceCount, entities = cb.entities,
-                            isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary
+                            isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary,
+                            // Only cloud-only rows use these; mergeCloudPull keeps the local values.
+                            isFavorite = cb.isFavorite, isSavedForLater = cb.isSavedForLater,
+                            spaceId = cb.spaceId,
+                            savedAt = cb.savedAt
                         )
                     }
                     val freshIds = freshEntities.map { it.id }
@@ -341,7 +355,24 @@ class BookmarkRepositoryImpl(
                             val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
                                 .flatMap { dao.getBookmarksByIds(it) }
                                 .associateBy { it.id }
-                            val merged = entities.map { fresh ->
+                            // Stamp date-added from X's bookmark order. Pages after the first
+                            // (and "Load Older") slot below the oldest stored savedAt. The
+                            // assigner derives its oldest/newest anchors from `existingSavedAt`,
+                            // but a page's own ids are mostly new — so the library's stored
+                            // extremes ride along under keys no X id can have, otherwise page 2
+                            // would anchor to "now" and land ABOVE page 1.
+                            val anchors = listOfNotNull(
+                                dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
+                                dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
+                            )
+                            val assigned = SavedAtAssigner.assign(
+                                orderedIds = freshIds,
+                                existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
+                                now = System.currentTimeMillis(),
+                                loadingOlder = fetchNextPage || pagesFetched > 0
+                            )
+                            val merged = entities.map { stamped ->
+                                val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
                                 val existing = existingMap[fresh.id]
                                 if (existing != null) {
                                     fresh.copy(
@@ -362,7 +393,8 @@ class BookmarkRepositoryImpl(
                                         isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
                                         embedding = existing.embedding,
                                         isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
-                                        spaceId = existing.spaceId, notes = existing.notes
+                                        spaceId = existing.spaceId, notes = existing.notes,
+                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt
                                     )
                                 } else fresh
                             }
@@ -458,10 +490,12 @@ class BookmarkRepositoryImpl(
         withContext(Dispatchers.IO) {
             try {
                 val urlAndTitle = extractUrlAndTitle(text)
+                val now = System.currentTimeMillis()
                 val entity = BookmarkEntity(
                     id = "$MANUAL_BOOKMARK_PREFIX${java.util.UUID.randomUUID()}",
-                    text = text, createdAt = System.currentTimeMillis(), userId = userId,
-                    title = urlAndTitle.first, url = urlAndTitle.second
+                    text = text, createdAt = now, userId = userId,
+                    title = urlAndTitle.first, url = urlAndTitle.second,
+                    savedAt = now
                 )
                 dao.insertBookmarks(listOf(entity))
                 val domain = entity.toDomain()
@@ -489,8 +523,16 @@ class BookmarkRepositoryImpl(
         // Chunked: Room expands IN(...) into one bind variable per id and unbounded caller
         // lists (bulk selection, dedup sweeps) overflow SQLite's per-statement variable cap.
         ids.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
-        // Fire-and-forget cloud delete for the same reason as addBookmark: never block the local
-        // delete on a slow/unreachable Firestore.
+        mirrorDeleteToCloud(ids)
+        Unit
+    }
+
+    /**
+     * Fire-and-forget cloud delete for the same reason as addBookmark: never block the local
+     * delete on a slow/unreachable Firestore.
+     */
+    private fun mirrorDeleteToCloud(ids: List<String>) {
+        if (ids.isEmpty()) return
         mirrorScope.launch {
             try {
                 firebaseSyncManager.deleteBookmarks(ids)
@@ -499,7 +541,6 @@ class BookmarkRepositoryImpl(
                 Log.e("BookmarkRepo", "Firebase delete error: ${e.message}")
             }
         }
-        Unit
     }
 
     override suspend fun updateCategoryForIds(ids: List<String>, category: String) =
@@ -515,11 +556,11 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
-    override suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) =
+    override suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) =
         withContext(Dispatchers.IO) {
-            // dao.swapCreatedAt is @Transaction — both UPDATEs run inside one SQLite transaction,
+            // dao.swapAddedAt is @Transaction — both UPDATEs run inside one SQLite transaction,
             // eliminating the TOCTOU window where a concurrent reader sees a partial swap.
-            dao.swapCreatedAt(id1, ts1, id2, ts2)
+            dao.swapAddedAt(id1, ts1, id2, ts2)
             mirrorToCloud(id1)
             mirrorToCloud(id2)
             Unit
@@ -539,33 +580,44 @@ class BookmarkRepositoryImpl(
     override suspend fun incrementReferenceCount(sourceId: String, userId: String) =
         withContext(Dispatchers.IO) { dao.incrementReferenceCount(sourceId, userId) }
 
+    /**
+     * Collapses rows that resolved to the same primary source into the oldest one, folding the
+     * dropped rows' curation (notes, stars, tags, Space, …) into it via [BookmarkMerge] — never
+     * discarding it. The merge and the deletes commit in one Room transaction
+     * ([BookmarkDao.foldBySource]); only afterwards is the cloud mirror told: the merged keepers
+     * are re-pushed and the dropped documents deleted (otherwise the next pull would resurrect them).
+     */
     override suspend fun deduplicateBySource(userId: String): Int = withContext(Dispatchers.IO) {
-        val withSource = dao.getBookmarksWithSourceId(userId)
-        val grouped = withSource.groupBy { it.sourceId }
-        // Collect all IDs to delete up front so we can issue a single bulk delete.
-        val allDuplicateIds = mutableListOf<String>()
-        grouped.forEach { (sourceId, group) ->
-            if (sourceId != null && group.size > 1) {
-                val canonical = group.minByOrNull { it.createdAt } ?: return@forEach
-                val duplicateIds = group.filter { it.id != canonical.id }.map { it.id }
-                dao.updateSourceInfo(
-                    id = canonical.id,
-                    sourceType = canonical.sourceType,
-                    sourceId = canonical.sourceId,
-                    sourceTitle = canonical.sourceTitle,
-                    sourceAuthors = canonical.sourceAuthors,
-                    sourceAbstract = canonical.sourceAbstract,
-                    sourceExtra = canonical.sourceExtra,
-                    referenceCount = group.size
+        val plan = dao.foldBySource(userId, ::planSourceFold)
+        plan.keepers.forEach { mirrorToCloud(it.id) }
+        mirrorDeleteToCloud(plan.dropIds)
+        plan.dropIds.size
+    }
+
+    /**
+     * Pure planning step of [deduplicateBySource]. Groups rows by non-blank `sourceId`; per group
+     * of 2+, the keeper is the oldest row (`createdAt`, then `id`, so ties are deterministic) and
+     * the others — in that same order — are folded into it.
+     */
+    private fun planSourceFold(rows: List<BookmarkEntity>): SourceFoldPlan {
+        val keepers = mutableListOf<BookmarkEntity>()
+        val dropIds = mutableListOf<String>()
+        rows.filter { !it.sourceId.isNullOrBlank() }
+            .groupBy { it.sourceId }
+            .forEach { (sourceId, group) ->
+                if (group.size < 2) return@forEach
+                val ordered = group.sortedWith(compareBy({ it.createdAt }, { it.id }))
+                val keeper = ordered.first()
+                val duplicates = ordered.drop(1)
+                val merged = BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity()
+                keepers += merged.copy(
+                    // Embeddings are entity-only (not on the domain model): keep the keeper's, else adopt a duplicate's.
+                    embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
                 )
-                allDuplicateIds += duplicateIds
-                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${canonical.id}, removing $duplicateIds")
+                dropIds += duplicates.map { it.id }
+                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
             }
-        }
-        // Chunked bulk delete — one logical operation instead of N separate deletes, without
-        // overflowing the IN(...) bind-variable cap on large duplicate sweeps.
-        allDuplicateIds.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
-        allDuplicateIds.size
+        return SourceFoldPlan(keepers, dropIds)
     }
 
     // ── Phase 10: Embeddings ────────────────────────────────────────────────
@@ -1004,7 +1056,8 @@ class BookmarkRepositoryImpl(
             isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
             isFavorite = isFavorite, isSavedForLater = isSavedForLater,
             authorName = authorName, authorUsername = authorUsername,
-            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes
+            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes,
+            savedAt = savedAt
         )
     }
 
@@ -1023,7 +1076,8 @@ class BookmarkRepositoryImpl(
         embedding = null,
         isFavorite = isFavorite, isSavedForLater = isSavedForLater,
         authorName = authorName, authorUsername = authorUsername,
-        imageAltText = imageAltText, spaceId = spaceId, notes = notes
+        imageAltText = imageAltText, spaceId = spaceId, notes = notes,
+        savedAt = savedAt
     )
 
     /**

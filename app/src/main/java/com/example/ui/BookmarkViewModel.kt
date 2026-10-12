@@ -1264,7 +1264,7 @@ class BookmarkViewModel(
             if (index > 0) {
                 val upper = list[index - 1]
                 // Single @Transaction call: both UPDATEs are atomic — no TOCTOU window.
-                repository.swapCreatedAt(bookmark.id, bookmark.createdAt, upper.id, upper.createdAt)
+                repository.swapAddedAt(bookmark.id, bookmark.addedAt, upper.id, upper.addedAt)
             }
         }
     }
@@ -1276,7 +1276,7 @@ class BookmarkViewModel(
             if (index != -1 && index < list.size - 1) {
                 val lower = list[index + 1]
                 // Single @Transaction call: both UPDATEs are atomic — no TOCTOU window.
-                repository.swapCreatedAt(bookmark.id, bookmark.createdAt, lower.id, lower.createdAt)
+                repository.swapAddedAt(bookmark.id, bookmark.addedAt, lower.id, lower.addedAt)
             }
         }
     }

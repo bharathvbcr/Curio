@@ -1,6 +1,9 @@
 import Foundation
 
 /// Folds duplicate rows into one keeper. Curation is never dropped.
+///
+/// Android mirrors this rule set in `domain/model/BookmarkMerge.kt` (its KDoc lists the rules) —
+/// change both together.
 enum BookmarkMerge {
     static let noteSeparator = "\n\n"
 
