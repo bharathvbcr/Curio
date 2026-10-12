@@ -60,11 +60,11 @@ class FakeBookmarkRepository : BookmarkRepository {
     override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> =
         Result.success(Unit)
 
-    override suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
+    override suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
         bookmarksFlow.value = bookmarksFlow.value.map {
             when (it.id) {
-                id1 -> it.copy(createdAt = ts2)
-                id2 -> it.copy(createdAt = ts1)
+                id1 -> it.copy(savedAt = ts2)
+                id2 -> it.copy(savedAt = ts1)
                 else -> it
             }
         }

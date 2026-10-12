@@ -8,6 +8,8 @@ import androidx.room.PrimaryKey
     tableName = "bookmarks",
     indices = [
         Index(value = ["userId", "createdAt"]),
+        // Date-added ordering and `savedAt` range lookups (see [BookmarkEntity.savedAt]).
+        Index(value = ["userId", "savedAt"]),
         Index(value = ["userId", "sourceId"]),
         // Speeds up Space membership clears (clearSpace) and category filtering (byCategory).
         Index(value = ["spaceId"]),
@@ -62,7 +64,14 @@ data class BookmarkEntity(
      * callers never set it manually. Compared against the cloud document's `updatedAt` during
      * pull reconciliation to pick the newer side (last-writer-wins for content fields).
      */
-    val updatedAt: Long = 0
+    val updatedAt: Long = 0,
+    /**
+     * When this bookmark was saved on this device (epoch ms) — the "date added" key. `0` means the
+     * row predates migration 13→14 (or arrived from a cloud copy without one); readers then use
+     * `createdAt` via [Bookmark.addedAt][com.example.domain.model.Bookmark.addedAt], so existing
+     * libraries keep a stable order without a data rewrite. Mirrors iOS `Bookmark.savedAt`.
+     */
+    val savedAt: Long = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

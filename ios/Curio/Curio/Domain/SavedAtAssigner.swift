@@ -2,6 +2,8 @@ import Foundation
 
 /// Assigns `savedAt` from X's bookmark order (most recently bookmarked first).
 /// Rows already in the store keep the `savedAt` they have, including `0`.
+///
+/// Android mirrors this line for line in `domain/model/SavedAtAssigner.kt` — change both together.
 enum SavedAtAssigner {
     /// - Parameters:
     ///   - orderedIds: one or more X pages, most recently bookmarked first.
