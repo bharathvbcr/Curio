@@ -8,6 +8,13 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
+ * Bind-variable ceiling for `IN (...)` collections. Room expands each list item into a
+ * separate SQL parameter; legacy SQLite builds fail at 999 ("too many SQL variables").
+ * 500 keeps every statement safe on all supported devices with ample headroom.
+ */
+internal const val SQLITE_IN_CHUNK = 500
+
+/**
  * Library "date added" ordering, newest first: a persisted `savedAt`, else `createdAt` — the SQL
  * twin of [com.example.domain.model.Bookmark.addedAt] (iOS `Bookmark.addedAt`). Used by every list
  * query below so the feed, search and category views agree on one order.
@@ -149,6 +156,22 @@ interface BookmarkDao {
         referenceCount: Int
     )
 
+    /**
+     * Reads a user's source-bearing rows, lets [plan] fold the duplicates, and applies the result
+     * — all in ONE transaction. Atomic by construction: a crash or constraint failure between
+     * the keeper upsert and the duplicate delete rolls both back, so a merge can never lose rows
+     * (the old flow updated the keeper, then deleted, as separate statements). Reading inside the
+     * transaction also means a concurrent edit cannot be overwritten by a stale snapshot.
+     * [plan] runs while the transaction is open: keep it pure and quick.
+     */
+    @Transaction
+    suspend fun foldBySource(userId: String, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(getBookmarksWithSourceId(userId))
+        if (result.keepers.isNotEmpty()) insertBookmarks(result.keepers)
+        result.dropIds.chunked(SQLITE_IN_CHUNK).forEach { deleteBookmarks(it) }
+        return result
+    }
+
     @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
     suspend fun incrementReferenceCount(sourceId: String, userId: String)
 
@@ -231,6 +254,9 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id")
     suspend fun updateNotes(id: String, notes: String?)
 }
+
+/** Outcome of a source fold: the merged [keepers] to upsert and the [dropIds] folded into them. */
+data class SourceFoldPlan(val keepers: List<BookmarkEntity>, val dropIds: List<String>)
 
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)
 

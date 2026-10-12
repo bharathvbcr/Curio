@@ -48,7 +48,11 @@ interface BookmarkRepository {
         referenceCount: Int = 1
     )
     suspend fun incrementReferenceCount(sourceId: String, userId: String)
-    /** Merges bookmarks sharing a sourceId into one canonical entry. Returns the number removed. */
+    /**
+     * Merges bookmarks sharing a sourceId into one canonical entry, folding the dropped rows'
+     * notes, stars, tags, Space and enrichment into it ([com.example.domain.model.BookmarkMerge])
+     * and mirroring the result to the cloud. Atomic. Returns the number of rows removed.
+     */
     suspend fun deduplicateBySource(userId: String): Int
 
     // Phase 10: embeddings

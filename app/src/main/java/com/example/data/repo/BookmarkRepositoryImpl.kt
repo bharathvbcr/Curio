@@ -7,12 +7,16 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.BuildConfig
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.SQLITE_IN_CHUNK
+import com.example.data.local.SourceFoldPlan
 import com.example.data.local.SpaceDao
 import com.example.data.local.SpaceEntity
+import com.example.domain.model.BookmarkMerge
 import com.example.domain.model.CategorySpaces
 import com.example.domain.model.SavedAtAssigner
 import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
+import com.example.data.remote.BookmarkCloudMirror
 import com.example.data.remote.BookmarksResponse
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
@@ -42,7 +46,7 @@ class BookmarkRepositoryImpl(
     private val dao: BookmarkDao,
     private val spaceDao: SpaceDao,
     private val tokenStore: TokenStore,
-    private val firebaseSyncManager: com.example.data.remote.FirebaseSyncManager,
+    private val firebaseSyncManager: BookmarkCloudMirror,
     private val authApi: XAuthApi
 ) : BookmarkRepository {
 
@@ -120,13 +124,6 @@ class BookmarkRepositoryImpl(
             "new", "using", "use", "via", "into", "your", "our", "you", "https", "http",
             "com", "www", "about", "what", "when", "will", "can", "has", "have"
         )
-
-        /**
-         * Bind-variable ceiling for `IN (...)` collections. Room expands each list item into a
-         * separate SQL parameter; legacy SQLite builds fail at 999 ("too many SQL variables").
-         * 500 keeps every statement safe on all supported devices with ample headroom.
-         */
-        internal const val SQLITE_IN_CHUNK = 500
 
         /**
          * Recency picks the winner side, but a blank value on the winner must never erase
@@ -518,8 +515,16 @@ class BookmarkRepositoryImpl(
         // Chunked: Room expands IN(...) into one bind variable per id and unbounded caller
         // lists (bulk selection, dedup sweeps) overflow SQLite's per-statement variable cap.
         ids.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
-        // Fire-and-forget cloud delete for the same reason as addBookmark: never block the local
-        // delete on a slow/unreachable Firestore.
+        mirrorDeleteToCloud(ids)
+        Unit
+    }
+
+    /**
+     * Fire-and-forget cloud delete for the same reason as addBookmark: never block the local
+     * delete on a slow/unreachable Firestore.
+     */
+    private fun mirrorDeleteToCloud(ids: List<String>) {
+        if (ids.isEmpty()) return
         mirrorScope.launch {
             try {
                 firebaseSyncManager.deleteBookmarks(ids)
@@ -528,7 +533,6 @@ class BookmarkRepositoryImpl(
                 Log.e("BookmarkRepo", "Firebase delete error: ${e.message}")
             }
         }
-        Unit
     }
 
     override suspend fun updateCategoryForIds(ids: List<String>, category: String) =
@@ -568,33 +572,44 @@ class BookmarkRepositoryImpl(
     override suspend fun incrementReferenceCount(sourceId: String, userId: String) =
         withContext(Dispatchers.IO) { dao.incrementReferenceCount(sourceId, userId) }
 
+    /**
+     * Collapses rows that resolved to the same primary source into the oldest one, folding the
+     * dropped rows' curation (notes, stars, tags, Space, …) into it via [BookmarkMerge] — never
+     * discarding it. The merge and the deletes commit in one Room transaction
+     * ([BookmarkDao.foldBySource]); only afterwards is the cloud mirror told: the merged keepers
+     * are re-pushed and the dropped documents deleted (otherwise the next pull would resurrect them).
+     */
     override suspend fun deduplicateBySource(userId: String): Int = withContext(Dispatchers.IO) {
-        val withSource = dao.getBookmarksWithSourceId(userId)
-        val grouped = withSource.groupBy { it.sourceId }
-        // Collect all IDs to delete up front so we can issue a single bulk delete.
-        val allDuplicateIds = mutableListOf<String>()
-        grouped.forEach { (sourceId, group) ->
-            if (sourceId != null && group.size > 1) {
-                val canonical = group.minByOrNull { it.createdAt } ?: return@forEach
-                val duplicateIds = group.filter { it.id != canonical.id }.map { it.id }
-                dao.updateSourceInfo(
-                    id = canonical.id,
-                    sourceType = canonical.sourceType,
-                    sourceId = canonical.sourceId,
-                    sourceTitle = canonical.sourceTitle,
-                    sourceAuthors = canonical.sourceAuthors,
-                    sourceAbstract = canonical.sourceAbstract,
-                    sourceExtra = canonical.sourceExtra,
-                    referenceCount = group.size
+        val plan = dao.foldBySource(userId, ::planSourceFold)
+        plan.keepers.forEach { mirrorToCloud(it.id) }
+        mirrorDeleteToCloud(plan.dropIds)
+        plan.dropIds.size
+    }
+
+    /**
+     * Pure planning step of [deduplicateBySource]. Groups rows by non-blank `sourceId`; per group
+     * of 2+, the keeper is the oldest row (`createdAt`, then `id`, so ties are deterministic) and
+     * the others — in that same order — are folded into it.
+     */
+    private fun planSourceFold(rows: List<BookmarkEntity>): SourceFoldPlan {
+        val keepers = mutableListOf<BookmarkEntity>()
+        val dropIds = mutableListOf<String>()
+        rows.filter { !it.sourceId.isNullOrBlank() }
+            .groupBy { it.sourceId }
+            .forEach { (sourceId, group) ->
+                if (group.size < 2) return@forEach
+                val ordered = group.sortedWith(compareBy({ it.createdAt }, { it.id }))
+                val keeper = ordered.first()
+                val duplicates = ordered.drop(1)
+                val merged = BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity()
+                keepers += merged.copy(
+                    // Embeddings are entity-only (not on the domain model): keep the keeper's, else adopt a duplicate's.
+                    embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
                 )
-                allDuplicateIds += duplicateIds
-                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${canonical.id}, removing $duplicateIds")
+                dropIds += duplicates.map { it.id }
+                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
             }
-        }
-        // Chunked bulk delete — one logical operation instead of N separate deletes, without
-        // overflowing the IN(...) bind-variable cap on large duplicate sweeps.
-        allDuplicateIds.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
-        allDuplicateIds.size
+        return SourceFoldPlan(keepers, dropIds)
     }
 
     // ── Phase 10: Embeddings ────────────────────────────────────────────────
