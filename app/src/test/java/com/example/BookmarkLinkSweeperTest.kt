@@ -8,6 +8,8 @@ import com.example.background.SweepCursor
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -23,6 +25,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
@@ -85,15 +89,21 @@ class BookmarkLinkSweeperTest {
 
     private fun ids(): Set<String> = runBlocking { db.bookmarkDao().getAllBookmarksDirect().map { it.id }.toSet() }
 
-    private fun sweeper(isPublicUrl: (HttpUrl) -> Boolean = { true }, maxChecks: Int = 50) = BookmarkLinkSweeper(
+    private fun sweeper(
+        isPublicUrl: (HttpUrl) -> Boolean = { true },
+        maxChecks: Int = 50,
+        callTimeoutMs: Long = BookmarkLinkSweeper.CALL_TIMEOUT_MS,
+        client: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build()
+    ) = BookmarkLinkSweeper(
         dao = db.bookmarkDao(),
-        client = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build(),
+        client = client,
         cursor = cursor,
         deleteFromCloud = { cloudDeleted += it },
         isPublicUrl = isPublicUrl,
         interRequestDelayMs = 0,
-        maxChecksPerCycle = maxChecks
+        maxChecksPerCycle = maxChecks,
+        callTimeoutMs = callTimeoutMs
     )
 
     private fun runCycle(s: BookmarkLinkSweeper = sweeper()) = runBlocking { s.runCycle() }
@@ -185,6 +195,81 @@ class BookmarkLinkSweeperTest {
 
         assertEquals(setOf("5001"), ids())
         assertEquals(listOf("HEAD /5001"), requests.toList())
+    }
+
+    @Test
+    fun redirectIntoANonPublicHostIsRejectedBeforeAnyConnectionIsOpened() {
+        // A network interceptor only runs after the socket is connected, so the guard must decide
+        // from the Location header, before the next hop is dialled.
+        val target = MockWebServer().also { it.start() }
+        try {
+            val dialled = CopyOnWriteArrayList<Int>()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS)
+                .eventListener(object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        dialled += inetSocketAddress.port
+                    }
+                })
+                .build()
+            insert(row("5101"))
+            respond = { MockResponse().setResponseCode(302).setHeader("Location", target.url("/internal").toString()) }
+
+            runCycle(sweeper(client = client, isPublicUrl = { it.port != target.port }))
+
+            assertEquals(setOf("5101"), ids())
+            assertEquals(listOf("HEAD /5101"), requests.toList())
+            assertEquals("no connection may be opened to the redirect target", emptyList<Int>(), dialled.filter { it == target.port })
+            assertEquals(0, target.requestCount)
+        } finally {
+            target.shutdown()
+        }
+    }
+
+    @Test
+    fun redirectToAPublicLocationIsFollowedAndAPermanentlyDeadTargetIsDeleted() {
+        insert(row("5201"))
+        respond = {
+            if (it.path == "/5201") MockResponse().setResponseCode(301).setHeader("Location", "/moved/5201")
+            else dead()
+        }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+        assertEquals(listOf("HEAD /5201", "HEAD /moved/5201", "GET /5201", "GET /moved/5201"), requests.toList())
+    }
+
+    @Test
+    fun aRedirectLoopIsCappedAndKeepsTheRow() {
+        insert(row("5301"))
+        respond = { MockResponse().setResponseCode(302).setHeader("Location", "/5301") }
+
+        runCycle()
+
+        assertEquals(setOf("5301"), ids())
+        assertEquals("one HEAD plus at most 5 followed hops", 6, requests.size)
+    }
+
+    @Test
+    fun aRedirectWithoutALocationKeepsTheRow() {
+        insert(row("5401"))
+        respond = { MockResponse().setResponseCode(302) }
+
+        runCycle()
+
+        assertEquals(setOf("5401"), ids())
+    }
+
+    @Test
+    fun aResponseSlowerThanTheCallTimeoutIsTransientAndKeepsTheRow() {
+        // Each read finishes inside readTimeout (2s) but the whole call does not finish in 300ms.
+        insert(row("5501"))
+        respond = { dead().setHeadersDelay(1, TimeUnit.SECONDS) }
+
+        runCycle(sweeper(callTimeoutMs = 300))
+
+        assertEquals(setOf("5501"), ids())
     }
 
     @Test

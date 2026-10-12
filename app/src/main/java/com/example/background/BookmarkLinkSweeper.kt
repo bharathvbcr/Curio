@@ -11,7 +11,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /** Where the sweep resumes: the id of the last row checked, persisted between cycles. */
 interface SweepCursor {
@@ -26,7 +26,8 @@ interface SweepCursor {
  * - it is not user-curated — manually added (`manual_` id), or carrying notes, a favourite / saved
  *   flag or a Space — such rows are never even probed;
  * - its URL is http(s) on a public host ([PublicHostPolicy]); the check also refuses to follow a
- *   redirect into a non-public host, so a LAN device answering 404 can never condemn a public link;
+ *   redirect into a non-public host (each `Location` is vetted before it is dialled), so a LAN device
+ *   answering 404 can never condemn a public link;
  * - BOTH a HEAD and a confirming GET answer 404/410 (some servers answer 404 to HEAD while serving
  *   GET normally). Any transport error is transient and keeps the row.
  *
@@ -41,15 +42,17 @@ class BookmarkLinkSweeper(
     private val deleteFromCloud: suspend (List<String>) -> Unit,
     private val isPublicUrl: (HttpUrl) -> Boolean = PublicHostPolicy::isPublicHttpUrl,
     private val interRequestDelayMs: Long = INTER_REQUEST_DELAY_MS,
-    private val maxChecksPerCycle: Int = MAX_CHECKS_PER_CYCLE
+    private val maxChecksPerCycle: Int = MAX_CHECKS_PER_CYCLE,
+    callTimeoutMs: Long = CALL_TIMEOUT_MS
 ) {
 
+    // Redirects are followed by hand in [isDead]: OkHttp's own follow-up (and any network
+    // interceptor) only sees a hop after its socket is already connected, which is too late to
+    // keep a request off a LAN host.
     private val client: OkHttpClient = client.newBuilder()
-        .addNetworkInterceptor { chain ->
-            // Network interceptors see every hop of a redirect chain, not only the first request.
-            if (!isPublicUrl(chain.request().url)) throw IOException("redirect target is not a public host")
-            chain.proceed(chain.request())
-        }
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
         .build()
 
     /**
@@ -113,9 +116,27 @@ class BookmarkLinkSweeper(
         isDead(Request.Builder().url(url).head().build()) && isDead(Request.Builder().url(url).get().build())
     }
 
-    private fun isDead(request: Request): Boolean =
+    /**
+     * Sends [first] and follows up to [MAX_REDIRECTS] redirects, resolving each `Location` against
+     * the URL that returned it and requiring it to pass [isPublicUrl] BEFORE it is sent. A redirect
+     * with no usable target, into a non-public host, or beyond the cap is "not dead".
+     */
+    private fun isDead(first: Request): Boolean =
         try {
-            client.newCall(request).execute().use { it.code == 404 || it.code == 410 }
+            var request = first
+            var dead = false
+            for (hop in 0..MAX_REDIRECTS) {
+                val next = client.newCall(request).execute().use { response ->
+                    if (!response.isRedirect) {
+                        dead = response.code == 404 || response.code == 410
+                        return@use null
+                    }
+                    response.header("Location")?.let { response.request.url.resolve(it) }
+                } ?: break
+                if (!isPublicUrl(next)) break
+                request = request.newBuilder().url(next).build()
+            }
+            dead
         } catch (e: Exception) {
             false
         }
@@ -129,5 +150,11 @@ class BookmarkLinkSweeper(
         // Bound work per cycle and pace requests so a large library can't fire a burst of requests.
         const val MAX_CHECKS_PER_CYCLE = 50
         const val INTER_REQUEST_DELAY_MS = 250L
+
+        /** Redirect hops followed after the first request; more than this and the link is "not dead". */
+        const val MAX_REDIRECTS = 5
+
+        /** Wall-clock cap for one request, so a slow-dripping server cannot hold the worker (connect/read are 5s each). */
+        const val CALL_TIMEOUT_MS = 15_000L
     }
 }
