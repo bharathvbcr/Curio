@@ -657,10 +657,18 @@ class BookmarkRepositoryImpl(
         return SourceFoldPlan(listOf(foldInto(keeper, duplicates)), duplicates.map { it.id })
     }
 
-    /** [BookmarkMerge.fold] on entities; embeddings are entity-only, so the keeper's wins, else a duplicate's. */
+    /**
+     * [BookmarkMerge.fold] on entities; embeddings are entity-only, so the keeper's wins, else a duplicate's.
+     *
+     * The fold is a local edit written as a whole row (REPLACE deletes the stored row first), so the
+     * `updatedAt` triggers cannot see the stamp it replaces: an unstamped insert would get the device's
+     * "now", which sorts BEFORE a stored stamp adopted from a cloud clock running ahead. The stamp is
+     * therefore set here, strictly past every row folded in and no earlier than now.
+     */
     private fun foldInto(keeper: BookmarkEntity, duplicates: List<BookmarkEntity>): BookmarkEntity =
         BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity().copy(
-            embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
+            embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding },
+            updatedAt = maxOf(System.currentTimeMillis(), maxOf(keeper.updatedAt, duplicates.maxOfOrNull { it.updatedAt } ?: 0L) + 1)
         )
 
     /**

@@ -173,7 +173,7 @@ class UpdatedAtTriggersTest {
     @Test
     fun `the trigger set is exactly the two stamp triggers`() {
         assertEquals(
-            listOf("bookmarks_stamp_updated_at_insert", "bookmarks_stamp_updated_at_update"),
+            listOf("bookmarks_stamp_unstamped_insert", "bookmarks_stamp_updated_at_update"),
             bookmarkTriggers(freshDb())
         )
     }
@@ -236,11 +236,38 @@ class UpdatedAtTriggersTest {
 
         val repaired = fileDb(name, production = true)
         assertEquals(
-            listOf("bookmarks_stamp_updated_at_insert", "bookmarks_stamp_updated_at_update"),
+            listOf("bookmarks_stamp_unstamped_insert", "bookmarks_stamp_updated_at_update"),
             bookmarkTriggers(repaired)
         )
         runBlocking { repaired.bookmarkDao().insertBookmarks(listOf(entity("x"))) }
         assertTrue(stamp(repaired, "x") > 0L)
+    }
+
+    @Test
+    fun `the earlier unconditional insert trigger is replaced on open`() {
+        val name = "updated-at-unconditional-insert.db"
+        context.getDatabasePath(name).parentFile?.mkdirs()
+        listOf("", "-wal", "-shm", "-journal").forEach { File(context.getDatabasePath(name).absolutePath + it).delete() }
+
+        // The trigger set as the previous build installed it: the insert trigger stamps every insert.
+        val previous = fileDb(name, production = false)
+        val raw = previous.openHelper.writableDatabase
+        raw.execSQL(
+            "CREATE TRIGGER bookmarks_stamp_updated_at_insert AFTER INSERT ON bookmarks BEGIN " +
+                "UPDATE bookmarks SET updatedAt = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) " +
+                "WHERE id = NEW.id; END"
+        )
+        runBlocking { previous.bookmarkDao().insertBookmarks(listOf(entity("a", updatedAt = 777L))) }
+        assertTrue("the premise: the old trigger overwrote the carried stamp", stamp(previous, "a") != 777L)
+        previous.close()
+
+        val repaired = fileDb(name, production = true)
+        assertEquals(
+            listOf("bookmarks_stamp_unstamped_insert", "bookmarks_stamp_updated_at_update"),
+            bookmarkTriggers(repaired)
+        )
+        runBlocking { repaired.bookmarkDao().insertBookmarks(listOf(entity("b", updatedAt = 777L))) }
+        assertEquals(777L, stamp(repaired, "b"))
     }
 
     @Test
@@ -296,10 +323,9 @@ class UpdatedAtTriggersTest {
 
     @Test
     fun `an X sync over an existing row carries its stored stamp`() {
-        // Plain in-memory database (no triggers) so the stored value is observable as written:
-        // the merge itself must not zero it (with triggers present they restamp on top).
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
-            .also { opened += it }
+        // Triggers ON (the production configuration): a trigger-free database would pass this
+        // whatever the merge did, because nothing would ever restamp the row.
+        val db = freshDb()
         val tokenStore = TokenStore(context)
         runBlocking { tokenStore.saveTokens(accessToken = "acc", refreshToken = "ref", userId = "u") }
         val mirror = object : BookmarkCloudMirror {

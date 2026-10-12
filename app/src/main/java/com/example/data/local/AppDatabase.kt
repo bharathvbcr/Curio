@@ -150,6 +150,12 @@ abstract class AppDatabase : RoomDatabase() {
          * only when the statement left `updatedAt` as it was, and its own write always moves it
          * strictly forward (`MAX(now, previous + 1)`), so it fires at most once per write and stamps
          * stay strictly increasing even for two writes in the same millisecond.
+         *
+         * The INSERT trigger stamps only a row inserted unstamped (`updatedAt` 0): that is a creation.
+         * A row inserted WITH a stamp is a sync adoption (cloud pull, X-sync merge carrying the stored
+         * value) and keeps it; stamping it too would overwrite the cloud stamp `mergeCloudPull` adopts
+         * and make every later pull look "local is newer". A local edit that rewrites the whole row
+         * must therefore hand over a zero stamp, or leave it unchanged on an UPDATE (which restamps).
          */
         internal fun installUpdatedAtTriggers(db: SupportSQLiteDatabase) {
             db.execSQL("DROP TRIGGER IF EXISTS bookmarks_touch_updated_at_update")
@@ -165,10 +171,15 @@ abstract class AppDatabase : RoomDatabase() {
                 END
                 """.trimIndent()
             )
+            // The first insert trigger stamped unconditionally, so every INSERT OR REPLACE (the pull
+            // merge, the X-sync merge) overwrote the cloud stamp it was carrying. `IF NOT EXISTS`
+            // would keep that definition on an already-installed database, hence the new name and the drop.
+            db.execSQL("DROP TRIGGER IF EXISTS bookmarks_stamp_updated_at_insert")
             db.execSQL(
                 """
-                CREATE TRIGGER IF NOT EXISTS bookmarks_stamp_updated_at_insert
+                CREATE TRIGGER IF NOT EXISTS bookmarks_stamp_unstamped_insert
                 AFTER INSERT ON bookmarks
+                WHEN NEW.updatedAt IS NULL OR NEW.updatedAt <= 0
                 BEGIN
                     UPDATE bookmarks SET updatedAt = $NOW_MS WHERE id = NEW.id;
                 END
