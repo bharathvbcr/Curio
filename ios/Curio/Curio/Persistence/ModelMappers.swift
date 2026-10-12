@@ -74,7 +74,8 @@ extension BookmarkModel {
             authorUsername: authorUsername,
             imageAltText: imageAltText,
             spaceId: spaceId,
-            notes: notes
+            notes: notes,
+            savedAt: savedAt
         )
     }
 
@@ -113,6 +114,7 @@ extension BookmarkModel {
         imageAltText = b.imageAltText
         spaceId = b.spaceId
         notes = b.notes
+        savedAt = b.savedAt
     }
 
     /// Builds a fresh persistence model from a domain `Bookmark`. Used by upsert when no existing row
@@ -149,7 +151,8 @@ extension BookmarkModel {
             authorUsername: b.authorUsername,
             imageAltText: b.imageAltText,
             spaceId: b.spaceId,
-            notes: b.notes
+            notes: b.notes,
+            savedAt: b.savedAt
         )
     }
 }

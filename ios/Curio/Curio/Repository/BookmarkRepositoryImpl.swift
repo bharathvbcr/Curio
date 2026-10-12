@@ -280,9 +280,16 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         let freshIds = entities.map { $0.id }
                         let existing = await store.getBookmarksByIds(ids: freshIds)
                         let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                        let assigned = SavedAtAssigner.assign(
+                            orderedIds: entities.map(\.id),
+                            existingSavedAt: Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0.savedAt) }),
+                            now: Self.nowMillis(),
+                            loadingOlder: fetchNextPage || pagesFetched > 0
+                        )
+                        let stamped = entities.map { $0.withSavedAt(assigned[$0.id] ?? $0.savedAt) }
                         // X fetch half of the merge-bias asymmetry: fresh wins for media/author, but
-                        // ALL AI-enriched + curation + Space + notes fields keep the LOCAL value.
-                        let merged = entities.map { fresh -> Bookmark in
+                        // ALL AI-enriched + curation + Space + notes + savedAt fields keep the LOCAL value.
+                        let merged = stamped.map { fresh -> Bookmark in
                             guard let existing = existingMap[fresh.id] else { return fresh }
                             return mergeXFetch(fresh: fresh, existing: existing)
                         }
@@ -395,13 +402,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     func addBookmark(userId: String, text: String) async throws -> Bookmark {
         do {
             let urlAndTitle = extractUrlAndTitle(text)
+            let now = Self.nowMillis()
             let bookmark = Bookmark(
                 id: "\(Const.manualBookmarkPrefix)\(UUID().uuidString)",
                 text: text,
-                createdAt: Self.nowMillis(),
+                createdAt: now,
                 userId: userId,
                 title: urlAndTitle.title,
-                url: urlAndTitle.url
+                url: urlAndTitle.url,
+                savedAt: now
             )
             await store.insertBookmarks([bookmark])
             // Mirror fire-and-forget: the local insert already succeeded; a blocking inline push
@@ -1152,7 +1161,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             authorUsername: fresh.authorUsername,
             imageAltText: fresh.imageAltText,
             spaceId: existing.spaceId,
-            notes: existing.notes
+            notes: existing.notes,
+            savedAt: existing.savedAt != 0 ? existing.savedAt : fresh.savedAt
         )
     }
 
@@ -1190,7 +1200,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             authorUsername: fresh.authorUsername ?? existing.authorUsername,
             imageAltText: fresh.imageAltText ?? existing.imageAltText,
             spaceId: existing.spaceId,
-            notes: existing.notes
+            notes: existing.notes,
+            savedAt: existing.savedAt != 0 ? existing.savedAt : fresh.savedAt
         )
     }
 

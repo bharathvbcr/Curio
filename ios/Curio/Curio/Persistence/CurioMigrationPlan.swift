@@ -36,14 +36,19 @@ enum CurioMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
         [
             SchemaV11.self,
-            SchemaV12.self
+            SchemaV12.self,
+            SchemaV13.self
         ]
     }
 
     static var stages: [MigrationStage] {
         [
             // v11 → v12: + semantic_cache table (new on-device response cache model).
-            .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self)
+            .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self),
+            // v12 → v13: bookmarks.savedAt (default 0) + index [userId, savedAt].
+            // SavedAtEpoch exists only so this stage's checksum differs from V12: both
+            // versions otherwise list the same model types, which SwiftData rejects.
+            .lightweight(fromVersion: SchemaV12.self, toVersion: SchemaV13.self)
         ]
     }
 }
@@ -93,10 +98,26 @@ enum SchemaV11: VersionedSchema {
     static var models: [any PersistentModel.Type] { [BookmarkModel.self, SpaceModel.self] }
 }
 
-/// Room v12 (current): adds the on-device semantic response cache (`SemanticCacheEntry`).
+/// Room v12: adds the on-device semantic response cache (`SemanticCacheEntry`).
 enum SchemaV12: VersionedSchema {
     static var versionIdentifier: Schema.Version { Schema.Version(12, 0, 0) }
     static var models: [any PersistentModel.Type] {
         [BookmarkModel.self, SpaceModel.self, SemanticCacheEntry.self]
     }
+}
+
+/// v13: `bookmarks.savedAt` plus the `[userId, savedAt]` index. `SavedAtEpoch` is a checksum
+/// marker so this schema is not identical to V12.
+enum SchemaV13: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(13, 0, 0) }
+    static var models: [any PersistentModel.Type] {
+        [BookmarkModel.self, SpaceModel.self, SemanticCacheEntry.self, SavedAtEpoch.self]
+    }
+}
+
+/// Empty marker model. Its only job is to give SchemaV13 a checksum distinct from SchemaV12.
+@Model
+final class SavedAtEpoch {
+    @Attribute(.unique) var id: String
+    init(id: String = "saved-at") { self.id = id }
 }

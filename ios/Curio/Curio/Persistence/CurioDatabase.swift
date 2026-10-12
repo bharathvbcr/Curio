@@ -38,6 +38,7 @@ final class CurioDatabase: Sendable {
             BookmarkModelSchema.persistentModel,
             SpaceModelSchema.persistentModel,
             SemanticCacheEntrySchema.persistentModel,
+            SavedAtEpoch.self,
         ])
         if Self.isRunningUnderTesting {
             let url = Self.testingStoreURL()

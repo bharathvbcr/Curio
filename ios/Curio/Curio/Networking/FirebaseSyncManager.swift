@@ -86,7 +86,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
             "sourceType": bookmark.sourceType?.rawValue as Any? ?? NSNull(),
             "sourceId": bookmark.sourceId as Any? ?? NSNull(),
             "title": bookmark.title as Any? ?? NSNull(),
-            "url": bookmark.url as Any? ?? NSNull()
+            "url": bookmark.url as Any? ?? NSNull(),
+            "savedAt": bookmark.savedAt
         ]
     }
 
@@ -149,6 +150,7 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
                 guard let id = data["id"] as? String else { return nil }
                 let text = (data["text"] as? String) ?? ""
                 let createdAt = Self.long(data["createdAt"]) ?? Int64(Date().timeIntervalSince1970 * 1000)
+                let savedAt = Self.long(data["savedAt"]) ?? createdAt
 
                 let tagCsv = (data["tags"] as? String) ?? ""
                 let tags = tagCsv
@@ -184,7 +186,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
                     referenceCount: Self.long(data["referenceCount"]).map { Int($0) } ?? 1,
                     entities: data["entities"] as? String,
                     isDeepAnalyzed: (data["isDeepAnalyzed"] as? Bool) ?? false,
-                    deepSummary: data["deepSummary"] as? String
+                    deepSummary: data["deepSummary"] as? String,
+                    savedAt: savedAt
                 )
             }
         } catch {

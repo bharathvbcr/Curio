@@ -81,8 +81,12 @@ final class BookmarkModel {
     /// User's personal note/annotation (`nil` = none). Local-only; not cloud-mirrored.
     var notes: String?
 
+    /// When the bookmark was saved on this device, Unix epoch milliseconds. `0` means unset.
+    var savedAt: Int64 = 0
+
     #Index<BookmarkModel>(
         [\.userId, \.createdAt],
+        [\.userId, \.savedAt],
         [\.userId, \.sourceId],
         [\.spaceId],
         [\.userId, \.category],
@@ -122,7 +126,8 @@ final class BookmarkModel {
         authorUsername: String? = nil,
         imageAltText: String? = nil,
         spaceId: String? = nil,
-        notes: String? = nil
+        notes: String? = nil,
+        savedAt: Int64 = 0
     ) {
         self.id = id
         self.text = text
@@ -155,5 +160,6 @@ final class BookmarkModel {
         self.imageAltText = imageAltText
         self.spaceId = spaceId
         self.notes = notes
+        self.savedAt = savedAt
     }
 }
