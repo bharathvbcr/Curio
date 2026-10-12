@@ -647,6 +647,15 @@ enum MacDeskLibrary {
         return trimmed
     }
 
+    /// `body` with a fetched page title on top. The title is clipped, skipped when the body already
+    /// has it, and dropped when it would push the bookmark past the length cap.
+    static func bodyWithTitle(_ body: String, title: String) -> String {
+        let clipped = String(title.prefix(PageTitleFetcher.maxTitleLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clipped.isEmpty, !body.localizedCaseInsensitiveContains(clipped) else { return body }
+        let combined = clipped + "\n" + body
+        return combined.count <= maxNewBookmarkLength ? combined : body
+    }
+
     /// True when saving `draft` would change the stored note (whitespace-only edits do not count).
     static func notesChanged(draft: String, saved: String?) -> Bool {
         let next = draft.trimmingCharacters(in: .whitespacesAndNewlines)
