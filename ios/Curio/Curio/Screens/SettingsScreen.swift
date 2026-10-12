@@ -147,17 +147,17 @@ struct SettingsView: View {
             }
         }
         .confirmationDialog(
-            "Purge local cache?",
+            "Delete local library?",
             isPresented: $showPurgeConfirm,
             titleVisibility: .visible
         ) {
-            Button("Purge cache", role: .destructive) {
+            Button("Delete library", role: .destructive) {
                 viewModel.clearAllData()
-                CurioNotifier.notify("Local cache cleared")
+                CurioNotifier.notify("Local library deleted")
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Clears cached bookmark lists and OCR records. Your X session and cloud sync are unaffected.")
+            Text("Permanently deletes all of this account's bookmarks on this device, including notes, Space membership, summaries and manually added bookmarks. Bookmarks from X download again on the next sync; manual bookmarks and notes cannot be recovered. Your Spaces themselves, your X session and any cloud copy are unaffected.")
         }
     }
 
@@ -357,13 +357,13 @@ struct SettingsView: View {
                     .foregroundStyle(colors.error.opacity(0.85))
                 Spacer().frame(height: 4)
 
-                // Purge Local Database row + PURGE CACHE pill.
+                // Delete Local Library row + DELETE LIBRARY pill.
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Purge Local Database")
+                        Text("Delete Local Library")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(colors.onSurface)
-                        Text("Clears cached bookmark lists and OCR records safely")
+                        Text("Permanently deletes this account's bookmarks and notes on this device")
                             .font(.system(size: 11, weight: .heavy))
                             .tracking(1.0)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
@@ -376,8 +376,8 @@ struct SettingsView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "trash.slash")    // Icons.Default.DeleteSweep
                                 .font(.system(size: 16))
-                                .accessibilityLabel("Purge DB icon")
-                            Text("PURGE CACHE")
+                                .accessibilityLabel("Delete library icon")
+                            Text("DELETE LIBRARY")
                                 .font(.system(size: 11, weight: .heavy))
                                 .tracking(1.0)
                         }
