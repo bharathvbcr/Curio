@@ -56,6 +56,20 @@ class AuthRepositoryImpl(
                 _authState.value = AuthState.SignedOut
             }
         }
+        // Signed-in follows the stored session: when it disappears (sign-out elsewhere, or the
+        // credentials were found undecryptable and dropped) the user is signed out here too,
+        // instead of staying "signed in" on tokens that no longer exist. Only a session that was
+        // seen and then lost counts, so the initial "nothing stored" emission cannot race a login.
+        scope.launch {
+            var hadSession = false
+            tokenStore.userIdFlow.collect { userId ->
+                val hasSession = !userId.isNullOrBlank()
+                if (hadSession && !hasSession && _authState.value is AuthState.SignedIn) {
+                    _authState.value = AuthState.SignedOut
+                }
+                hadSession = hasSession
+            }
+        }
     }
 
     override fun authState(): Flow<AuthState> = _authState.asStateFlow()

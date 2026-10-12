@@ -41,6 +41,10 @@ import java.util.concurrent.ConcurrentHashMap
 // returned by the X API are seconds-since-epoch, so Long is required.
 class RateLimitException(val resetTimeSeconds: Long) : Exception("X API Rate limit exceeded.")
 
+/** The X session is missing or unreadable, so no request to X can be authenticated. */
+class AuthRequiredException :
+    Exception("Your X session is no longer available. Sign in again to reconnect your X account.")
+
 class BookmarkRepositoryImpl(
     private val api: XBookmarksApi,
     private val dao: BookmarkDao,
@@ -424,7 +428,11 @@ class BookmarkRepositoryImpl(
                         xSyncSuccess = true
                     }
                 } else {
-                    xSyncSuccess = true
+                    // No readable access token is a failed X sync, never a successful one: reporting
+                    // success here told a signed-out (or undecryptable) session that all was well.
+                    val missing = AuthRequiredException()
+                    lastError = missing
+                    xSyncError = missing
                 }
             } catch (e: HttpException) {
                 Log.e("BookmarkRepo", "HTTP ${e.code()} on X API")

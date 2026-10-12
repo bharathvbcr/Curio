@@ -2,10 +2,12 @@ package com.example.data.remote
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -15,9 +17,12 @@ import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -26,16 +31,37 @@ import javax.crypto.spec.SecretKeySpec
 // Preferences extension delegate
 val Context.tokenDataStore: DataStore<Preferences> by preferencesDataStore(name = "curio_tokens")
 
+/** Where [TokenStore] gets its AES key. The Android Keystore in production; a seam for tests. */
+internal interface KeySource {
+    /**
+     * The AES-GCM key, created if absent. Throws [java.security.UnrecoverableKeyException] when a
+     * stored key can no longer be used (definitive loss); any other exception is a transient
+     * Keystore failure.
+     */
+    fun secretKey(): SecretKey
+
+    /** Forgets a key that was lost for good, so the next [secretKey] generates a fresh one. */
+    fun discard()
+}
+
 /**
  * Persists and retrieves OAuth credentials using Keystore-backed AES-GCM encryption
  * over Jetpack Preferences DataStore.
+ *
+ * Unreadable credentials mean signed out. A stored session token that can never be decrypted again
+ * (tampered or truncated envelope, authentication-tag mismatch, or a Keystore key that was
+ * permanently invalidated or is unrecoverable) drops the whole session; a transient Keystore
+ * failure only makes the read return null and leaves the stored credentials untouched.
  */
-class TokenStore(private val context: Context) {
+class TokenStore internal constructor(
+    private val context: Context,
+    private val keySource: KeySource
+) {
+
+    constructor(context: Context) : this(context, AndroidKeySource)
 
     companion object {
         private const val TAG = "TokenStore"
-        private const val KEY_ALIAS = "CurioTokenStoreKey"
-        private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
         private val KEY_ACCESS_TOKEN_SURFACE = stringPreferencesKey("access_token_surface")
@@ -52,14 +78,18 @@ class TokenStore(private val context: Context) {
         private val KEY_THEME_SETTING = stringPreferencesKey("theme_setting")
         private val KEY_GLASS_TIER_OVERRIDE = stringPreferencesKey("glass_tier_override")
 
-        @Volatile private var debugFallbackKey: javax.crypto.SecretKey? = null
-
         /** Upper bound on a legitimate envelope IV length (AES-GCM uses 12; allow headroom). */
         private const val MAX_IV_BYTES = 64
     }
 
     init {
-        getOrCreateSecretKey()
+        // Warm the key up front, but a Keystore hiccup must never fail construction (it is built
+        // on the DI path at app start): the first read or write reports it instead.
+        try {
+            keySource.secretKey()
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore key not ready at startup: ${e.message}")
+        }
     }
 
     /**
@@ -136,27 +166,54 @@ class TokenStore(private val context: Context) {
         context.tokenDataStore.data.first()[KEY_USER_ID]
 
     /**
-     * Checks if we have cached credentials.
+     * Whether a usable session exists: a stored access token that decrypts. A blob that is merely
+     * present does not count, and one that can never be decrypted again drops the session (see
+     * [getAccessToken]).
      */
-    suspend fun hasTokens(): Boolean {
-        val prefs = context.tokenDataStore.data.first()
-        return !prefs[KEY_ACCESS_TOKEN_SURFACE].isNullOrEmpty()
+    suspend fun hasTokens(): Boolean = getAccessToken() != null
+
+    /**
+     * Resolves plain-text decrypted Access Token. Null when there is none, when the Keystore is
+     * transiently unavailable (credentials stay stored), or when the stored one can never be
+     * decrypted again (the session is signed out).
+     */
+    suspend fun getAccessToken(): String? = readSessionSlot(KEY_ACCESS_TOKEN_SURFACE)
+
+    /**
+     * Resolves plain-text decrypted Refresh Token; same contract as [getAccessToken].
+     */
+    suspend fun getRefreshToken(): String? = readSessionSlot(KEY_REFRESH_TOKEN_SURFACE)
+
+    private suspend fun readSessionSlot(slot: Preferences.Key<String>): String? {
+        val encrypted = context.tokenDataStore.data.first()[slot]?.takeIf { it.isNotEmpty() } ?: return null
+        return when (val outcome = decrypt(encrypted)) {
+            is Decrypted.Value -> outcome.text
+            Decrypted.Unavailable -> null
+            Decrypted.Undecryptable -> {
+                Log.w(TAG, "Stored credential is undecryptable; signing out")
+                dropSessionIfStillStored(slot, encrypted)
+                null
+            }
+        }
     }
 
     /**
-     * Resolves plain-text decrypted Access Token
+     * Removes the session, but only if [slot] still holds [blob]: a fresh login or rotation that
+     * landed since the read must not be wiped by the verdict on the blob it replaced.
      */
-    suspend fun getAccessToken(): String? {
-        val encryptedBase64 = context.tokenDataStore.data.first()[KEY_ACCESS_TOKEN_SURFACE] ?: return null
-        return decrypt(encryptedBase64)
+    private suspend fun dropSessionIfStillStored(slot: Preferences.Key<String>, blob: String) {
+        context.tokenDataStore.edit { preferences ->
+            if (preferences[slot] == blob) preferences.removeSession()
+        }
     }
 
-    /**
-     * Resolves plain-text decrypted Refresh Token
-     */
-    suspend fun getRefreshToken(): String? {
-        val encryptedBase64 = context.tokenDataStore.data.first()[KEY_REFRESH_TOKEN_SURFACE] ?: return null
-        return decrypt(encryptedBase64)
+    private fun MutablePreferences.removeSession() {
+        remove(KEY_ACCESS_TOKEN_SURFACE)
+        remove(KEY_REFRESH_TOKEN_SURFACE)
+        remove(KEY_USER_ID)
+        remove(KEY_USERNAME)
+        remove(KEY_NAME)
+        remove(KEY_PROFILE_IMAGE_URL)
     }
 
     /**
@@ -174,11 +231,12 @@ class TokenStore(private val context: Context) {
         require(accessToken.isNotBlank()) { "access token must not be blank" }
         require(userId.isNotBlank()) { "user id must not be blank" }
         val encryptedAccess = encrypt(accessToken)
-        val encryptedRefresh = refreshToken?.let { encrypt(it) } ?: ""
+        val encryptedRefresh = refreshToken?.takeIf { it.isNotBlank() }?.let { encrypt(it) }
 
         context.tokenDataStore.edit { preferences ->
             preferences[KEY_ACCESS_TOKEN_SURFACE] = encryptedAccess
-            preferences[KEY_REFRESH_TOKEN_SURFACE] = encryptedRefresh
+            if (encryptedRefresh != null) preferences[KEY_REFRESH_TOKEN_SURFACE] = encryptedRefresh
+            else preferences.remove(KEY_REFRESH_TOKEN_SURFACE)
             preferences[KEY_USER_ID] = userId
             // Null means "not provided by this caller", NOT "remove": the background token
             // refresh saves rotated tokens without profile fields, and removing here made the
@@ -207,7 +265,8 @@ class TokenStore(private val context: Context) {
         val encryptedRefresh = encrypt(newRefresh)
         var rotated = false
         context.tokenDataStore.edit { preferences ->
-            val stored = preferences[KEY_REFRESH_TOKEN_SURFACE]?.let { decrypt(it) } ?: return@edit
+            val stored = preferences[KEY_REFRESH_TOKEN_SURFACE]?.let { (decrypt(it) as? Decrypted.Value)?.text }
+                ?: return@edit
             val matches = java.security.MessageDigest.isEqual(
                 stored.toByteArray(Charsets.UTF_8), consumedRefresh.toByteArray(Charsets.UTF_8)
             )
@@ -225,7 +284,7 @@ class TokenStore(private val context: Context) {
      */
     suspend fun getHuggingFaceToken(): String? {
         val encryptedBase64 = context.tokenDataStore.data.first()[KEY_HF_TOKEN] ?: return null
-        return decrypt(encryptedBase64)
+        return (decrypt(encryptedBase64) as? Decrypted.Value)?.text
     }
 
     /** Persists the Hugging Face token under Keystore-backed AES-GCM encryption. */
@@ -242,7 +301,7 @@ class TokenStore(private val context: Context) {
      */
     suspend fun getXaiKey(): String? {
         val encryptedBase64 = context.tokenDataStore.data.first()[KEY_XAI_KEY] ?: return null
-        return decrypt(encryptedBase64)
+        return (decrypt(encryptedBase64) as? Decrypted.Value)?.text
     }
 
     /** Persists (or clears, with a blank value) the xAI API key under AES-GCM encryption. */
@@ -322,72 +381,27 @@ class TokenStore(private val context: Context) {
      * Purges all locally cached session elements completely.
      */
     suspend fun clear() {
-        context.tokenDataStore.edit { preferences ->
-            preferences.remove(KEY_ACCESS_TOKEN_SURFACE)
-            preferences.remove(KEY_REFRESH_TOKEN_SURFACE)
-            preferences.remove(KEY_USER_ID)
-            preferences.remove(KEY_USERNAME)
-            preferences.remove(KEY_NAME)
-            preferences.remove(KEY_PROFILE_IMAGE_URL)
-        }
+        context.tokenDataStore.edit { preferences -> preferences.removeSession() }
     }
 
     // --- CRYPTO LOGIC ---
 
-    /**
-     * Synchronous credential purge used by the KeyStore failure path in release builds.
-     * Runs on whatever thread calls [getOrCreateSecretKey], which is fine — DataStore
-     * write operations are serialized internally.
-     */
-    private fun clearAll() {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            try { clear() } catch (e: Exception) { /* best-effort */ }
-        }
+    /** Outcome of reading one encrypted blob. */
+    private sealed interface Decrypted {
+        data class Value(val text: String) : Decrypted
+
+        /** The blob can never be decrypted again: corrupt envelope, failed authentication, or a lost key. */
+        object Undecryptable : Decrypted
+
+        /** A transient Keystore failure: the same blob may decrypt later, so nothing is dropped. */
+        object Unavailable : Decrypted
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
-            keyStore.getKey(KEY_ALIAS, null)?.let { return it as SecretKey }
-
-            val keyGenerator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES,
-                ANDROID_KEY_STORE
-            )
-
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-
-            keyGenerator.init(spec)
-            return keyGenerator.generateKey()
-        } catch (e: Exception) {
-            // Software fallback only in debug builds (JVM unit / screenshot tests where
-            // AndroidKeyStore provider is absent). In release builds we clear credentials and
-            // surface an exception so the caller can handle the failure explicitly.
-            if (BuildConfig.DEBUG) {
-                return debugFallbackKey ?: synchronized(this) {
-                    debugFallbackKey ?: javax.crypto.spec.SecretKeySpec(
-                        ByteArray(16) { 0x55.toByte() }, // 128-bit stable fallback test key
-                        "AES"
-                    ).also { debugFallbackKey = it }
-                }
-            } else {
-                clearAll()
-                throw SecurityException("AndroidKeyStore unavailable; credentials cleared", e)
-            }
-        }
-    }
+    private fun isKeyLoss(e: Exception): Boolean =
+        e is KeyPermanentlyInvalidatedException || e is UnrecoverableKeyException
 
     private fun encrypt(plainText: String): String {
-        val key = getOrCreateSecretKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-            init(Cipher.ENCRYPT_MODE, key)
-        }
+        val cipher = encryptingCipher()
         val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val iv = cipher.iv
 
@@ -404,38 +418,122 @@ class TokenStore(private val context: Context) {
         return Base64.encodeToString(combined, Base64.DEFAULT)
     }
 
-    private fun decrypt(encryptedBase64: String): String? {
-        return try {
-            val combined = Base64.decode(encryptedBase64, Base64.DEFAULT)
-            if (combined.size < 4) return null
-
-            val ivSize = ((combined[0].toInt() and 0xFF) shl 24) or
-                    ((combined[1].toInt() and 0xFF) shl 16) or
-                    ((combined[2].toInt() and 0xFF) shl 8) or
-                    (combined[3].toInt() and 0xFF)
-
-            // Harden the envelope header against corruption/hostility before allocating:
-            // a huge or negative length used to slip past the size check via Int overflow
-            // (4 + ivSize wraps negative), then ByteArray(huge) threw OutOfMemoryError —
-            // an Error the catch below cannot intercept. Real GCM IVs are 12 bytes.
-            if (ivSize <= 0 || ivSize > MAX_IV_BYTES || combined.size < 4 + ivSize) return null
-
-            val iv = ByteArray(ivSize)
-            System.arraycopy(combined, 4, iv, 0, ivSize)
-
-            val cipherTextSize = combined.size - 4 - ivSize
-            val cipherText = ByteArray(cipherTextSize)
-            System.arraycopy(combined, 4 + ivSize, cipherText, 0, cipherTextSize)
-
-            val key = getOrCreateSecretKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            }
-            val decryptedBytes = cipher.doFinal(cipherText)
-            String(decryptedBytes, Charsets.UTF_8)
+    /**
+     * A cipher initialised for encryption. A key that was lost for good is discarded and replaced
+     * once (what it protected is unreadable anyway and is dropped when next read); a transient
+     * Keystore failure propagates to the caller — encrypting under a stale or fallback key would
+     * store something that cannot be decrypted later.
+     */
+    private fun encryptingCipher(): Cipher {
+        try {
+            return Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, keySource.secretKey()) }
         } catch (e: Exception) {
-            Log.w(TAG, "Decryption/KeyStore error", e)
-            null
+            if (!isKeyLoss(e)) throw e
+            Log.w(TAG, "Keystore key lost; generating a new one", e)
+            keySource.discard()
+            return Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, keySource.secretKey()) }
+        }
+    }
+
+    private fun decrypt(encryptedBase64: String): Decrypted {
+        val combined = try {
+            Base64.decode(encryptedBase64, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            return Decrypted.Undecryptable
+        }
+        if (combined.size < 4) return Decrypted.Undecryptable
+
+        val ivSize = ((combined[0].toInt() and 0xFF) shl 24) or
+                ((combined[1].toInt() and 0xFF) shl 16) or
+                ((combined[2].toInt() and 0xFF) shl 8) or
+                (combined[3].toInt() and 0xFF)
+
+        // Harden the envelope header against corruption/hostility before allocating:
+        // a huge or negative length used to slip past the size check via Int overflow
+        // (4 + ivSize wraps negative), then ByteArray(huge) threw OutOfMemoryError —
+        // an Error the catch below cannot intercept. Real GCM IVs are 12 bytes.
+        if (ivSize <= 0 || ivSize > MAX_IV_BYTES || combined.size < 4 + ivSize) return Decrypted.Undecryptable
+
+        val iv = ByteArray(ivSize)
+        System.arraycopy(combined, 4, iv, 0, ivSize)
+
+        val cipherTextSize = combined.size - 4 - ivSize
+        val cipherText = ByteArray(cipherTextSize)
+        System.arraycopy(combined, 4 + ivSize, cipherText, 0, cipherTextSize)
+
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, keySource.secretKey(), GCMParameterSpec(128, iv))
+            }
+            Decrypted.Value(String(cipher.doFinal(cipherText), Charsets.UTF_8))
+        } catch (e: Exception) {
+            when {
+                isKeyLoss(e) -> {
+                    Log.w(TAG, "Keystore key lost for good", e)
+                    keySource.discard()
+                    Decrypted.Undecryptable
+                }
+                // A healthy key that rejects this blob: tampered or truncated ciphertext, bad IV.
+                e is BadPaddingException || e is IllegalBlockSizeException ||
+                    e is InvalidAlgorithmParameterException -> {
+                    Log.w(TAG, "Stored envelope failed authentication", e)
+                    Decrypted.Undecryptable
+                }
+                else -> {
+                    Log.w(TAG, "Keystore unavailable while decrypting", e)
+                    Decrypted.Unavailable
+                }
+            }
         }
     }
 }
+
+/** The production [KeySource]: an AES-GCM key held by the Android Keystore under [KEY_ALIAS]. */
+internal object AndroidKeySource : KeySource {
+    private const val KEY_ALIAS = "CurioTokenStoreKey"
+    private const val ANDROID_KEY_STORE = "AndroidKeyStore"
+
+    @Volatile private var debugFallbackKey: SecretKey? = null
+
+    override fun secretKey(): SecretKey {
+        try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
+            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey()
+        } catch (e: UnrecoverableKeyException) {
+            throw e // definitive key loss: the caller decides (it is not a reason for a fallback key)
+        } catch (e: Exception) {
+            // Software fallback only in debug builds (JVM unit / screenshot tests where the
+            // AndroidKeyStore provider is absent). A release build reports the failure to the caller;
+            // it never clears credentials over what may be a transient Keystore error.
+            if (BuildConfig.DEBUG) {
+                return debugFallbackKey ?: synchronized(this) {
+                    debugFallbackKey ?: SecretKeySpec(
+                        ByteArray(16) { 0x55.toByte() }, // 128-bit stable fallback test key
+                        "AES"
+                    ).also { debugFallbackKey = it }
+                }
+            }
+            throw SecurityException("AndroidKeyStore unavailable", e)
+        }
+    }
+
+    override fun discard() {
+        try {
+            KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }.deleteEntry(KEY_ALIAS)
+        } catch (e: Exception) {
+            Log.w("TokenStore", "Could not delete the lost Keystore key: ${e.message}")
+        }
+    }
+}
+
