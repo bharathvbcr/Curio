@@ -435,7 +435,7 @@ internal fun CurioPostCard(
                             when {
                                 handle != null -> append("@$handle")
                                 !bookmark.category.isNullOrBlank() -> append("@${bookmark.category.lowercase().replace(' ', '_')}")
-                                else -> append("saved · ${formatEpoch(bookmark.createdAt)}")
+                                else -> append("saved · ${formatEpoch(bookmark.addedAt)}")
                             }
                             readingTime(bookmark.text)?.let { append("  ·  $it") }
                         },

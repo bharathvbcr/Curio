@@ -10,6 +10,7 @@ import com.example.data.local.BookmarkEntity
 import com.example.data.local.SpaceDao
 import com.example.data.local.SpaceEntity
 import com.example.domain.model.CategorySpaces
+import com.example.domain.model.SavedAtAssigner
 import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
 import com.example.data.remote.BookmarksResponse
@@ -95,6 +96,10 @@ class BookmarkRepositoryImpl(
         private const val MANUAL_BOOKMARK_PREFIX = "manual_"
         // Prefix for IDs generated for user-created Spaces.
         private const val SPACE_ID_PREFIX = "space_"
+        // Synthetic `existingSavedAt` keys carrying the library's stored savedAt extremes into
+        // SavedAtAssigner. X ids are numeric, so these can never collide with a real bookmark id.
+        private const val SAVED_AT_ANCHOR_OLDEST = "anchor:oldest-savedAt"
+        private const val SAVED_AT_ANCHOR_NEWEST = "anchor:newest-savedAt"
         // Maximum characters in the extracted title snippet from URL/text.
         private const val TITLE_SNIPPET_LIMIT = 50
 
@@ -197,6 +202,9 @@ class BookmarkRepositoryImpl(
                     isSavedForLater = existing.isSavedForLater,
                     spaceId = existing.spaceId,
                     notes = existing.notes,
+                    // A real local date-added is never replaced (not by 0, not by a later cloud
+                    // value); only an unset local savedAt adopts the cloud's (0 when it has none).
+                    savedAt = if (existing.savedAt != 0L) existing.savedAt else cloud.savedAt,
                     updatedAt = maxOf(existing.updatedAt, cloudStamp ?: 0L)
                 )
             }
@@ -254,7 +262,8 @@ class BookmarkRepositoryImpl(
                             sourceTitle = cb.sourceTitle, sourceAuthors = cb.sourceAuthors,
                             sourceAbstract = cb.sourceAbstract, sourceExtra = cb.sourceExtra,
                             referenceCount = cb.referenceCount, entities = cb.entities,
-                            isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary
+                            isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary,
+                            savedAt = cb.savedAt
                         )
                     }
                     val freshIds = freshEntities.map { it.id }
@@ -341,7 +350,24 @@ class BookmarkRepositoryImpl(
                             val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
                                 .flatMap { dao.getBookmarksByIds(it) }
                                 .associateBy { it.id }
-                            val merged = entities.map { fresh ->
+                            // Stamp date-added from X's bookmark order. Pages after the first
+                            // (and "Load Older") slot below the oldest stored savedAt. The
+                            // assigner derives its oldest/newest anchors from `existingSavedAt`,
+                            // but a page's own ids are mostly new — so the library's stored
+                            // extremes ride along under keys no X id can have, otherwise page 2
+                            // would anchor to "now" and land ABOVE page 1.
+                            val anchors = listOfNotNull(
+                                dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
+                                dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
+                            )
+                            val assigned = SavedAtAssigner.assign(
+                                orderedIds = freshIds,
+                                existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
+                                now = System.currentTimeMillis(),
+                                loadingOlder = fetchNextPage || pagesFetched > 0
+                            )
+                            val merged = entities.map { stamped ->
+                                val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
                                 val existing = existingMap[fresh.id]
                                 if (existing != null) {
                                     fresh.copy(
@@ -362,7 +388,8 @@ class BookmarkRepositoryImpl(
                                         isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
                                         embedding = existing.embedding,
                                         isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
-                                        spaceId = existing.spaceId, notes = existing.notes
+                                        spaceId = existing.spaceId, notes = existing.notes,
+                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt
                                     )
                                 } else fresh
                             }
@@ -458,10 +485,12 @@ class BookmarkRepositoryImpl(
         withContext(Dispatchers.IO) {
             try {
                 val urlAndTitle = extractUrlAndTitle(text)
+                val now = System.currentTimeMillis()
                 val entity = BookmarkEntity(
                     id = "$MANUAL_BOOKMARK_PREFIX${java.util.UUID.randomUUID()}",
-                    text = text, createdAt = System.currentTimeMillis(), userId = userId,
-                    title = urlAndTitle.first, url = urlAndTitle.second
+                    text = text, createdAt = now, userId = userId,
+                    title = urlAndTitle.first, url = urlAndTitle.second,
+                    savedAt = now
                 )
                 dao.insertBookmarks(listOf(entity))
                 val domain = entity.toDomain()
@@ -515,11 +544,11 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
-    override suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) =
+    override suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) =
         withContext(Dispatchers.IO) {
-            // dao.swapCreatedAt is @Transaction — both UPDATEs run inside one SQLite transaction,
+            // dao.swapAddedAt is @Transaction — both UPDATEs run inside one SQLite transaction,
             // eliminating the TOCTOU window where a concurrent reader sees a partial swap.
-            dao.swapCreatedAt(id1, ts1, id2, ts2)
+            dao.swapAddedAt(id1, ts1, id2, ts2)
             mirrorToCloud(id1)
             mirrorToCloud(id2)
             Unit
@@ -1004,7 +1033,8 @@ class BookmarkRepositoryImpl(
             isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
             isFavorite = isFavorite, isSavedForLater = isSavedForLater,
             authorName = authorName, authorUsername = authorUsername,
-            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes
+            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes,
+            savedAt = savedAt
         )
     }
 
@@ -1023,7 +1053,8 @@ class BookmarkRepositoryImpl(
         embedding = null,
         isFavorite = isFavorite, isSavedForLater = isSavedForLater,
         authorName = authorName, authorUsername = authorUsername,
-        imageAltText = imageAltText, spaceId = spaceId, notes = notes
+        imageAltText = imageAltText, spaceId = spaceId, notes = notes,
+        savedAt = savedAt
     )
 
     /**

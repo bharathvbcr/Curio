@@ -168,4 +168,51 @@ class CloudPullMergeHardeningTest {
         ).single { it.id == "fav1" }
         assertEquals(false, merged.isFavorite)
     }
+
+    // ── savedAt (date added): missing/0 remote stays 0; a real local value never moves ──
+
+    private fun merge(local: BookmarkEntity?, cloud: BookmarkEntity, cloudStamp: Long? = null): BookmarkEntity =
+        BookmarkRepositoryImpl.mergeCloudPull(
+            existingById = listOfNotNull(local).associateBy { it.id },
+            fresh = listOf(cloud),
+            cloudUpdatedAtById = cloudStamp?.let { mapOf(cloud.id to it) } ?: emptyMap()
+        ).single()
+
+    private fun withSaved(id: String, savedAt: Long, updatedAt: Long = 0) = BookmarkEntity(
+        id = id, text = "body", createdAt = 1_000L, userId = "u1", savedAt = savedAt, updatedAt = updatedAt
+    )
+
+    @Test
+    fun `non-zero local savedAt is never replaced by zero cloud`() {
+        assertEquals(500L, merge(withSaved("s1", 500), withSaved("s1", 0)).savedAt)
+    }
+
+    @Test
+    fun `non-zero local savedAt is never replaced by a later cloud value`() {
+        assertEquals(500L, merge(withSaved("s2", 500), withSaved("s2", 900)).savedAt)
+    }
+
+    @Test
+    fun `non-zero local savedAt is never replaced by an earlier cloud value either`() {
+        // "Local wins" is the single rule — no min/max reconciliation that could reorder a library.
+        assertEquals(500L, merge(withSaved("s3", 500), withSaved("s3", 100), cloudStamp = 9_999L).savedAt)
+    }
+
+    @Test
+    fun `unset local savedAt adopts the cloud value`() {
+        assertEquals(900L, merge(withSaved("s4", 0), withSaved("s4", 900)).savedAt)
+    }
+
+    @Test
+    fun `unset on both sides stays unset - no createdAt back-fill`() {
+        val merged = merge(withSaved("s5", 0), withSaved("s5", 0))
+        assertEquals(0L, merged.savedAt)
+        assertEquals(1_000L, merged.createdAt)
+    }
+
+    @Test
+    fun `cloud-only row keeps the cloud savedAt, zero when the doc had none`() {
+        assertEquals(321L, merge(null, withSaved("s6", 321)).savedAt)
+        assertEquals(0L, merge(null, withSaved("s7", 0)).savedAt)
+    }
 }

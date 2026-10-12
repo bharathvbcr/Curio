@@ -30,8 +30,11 @@ interface BookmarkRepository {
     suspend fun restoreBookmarks(bookmarks: List<Bookmark>)
     suspend fun updateCategoryForIds(ids: List<String>, category: String)
     suspend fun updateCreatedAt(id: String, createdAt: Long)
-    /** Atomically swaps the ordering timestamps of two bookmarks inside a single DB transaction. */
-    suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long)
+    /**
+     * Atomically swaps the library (date-added) position of two bookmarks inside a single DB
+     * transaction. [ts1]/[ts2] are the bookmarks' current [Bookmark.addedAt]; `createdAt` is untouched.
+     */
+    suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long)
 
     // Phase 8: source resolution
     suspend fun updateSourceInfo(
