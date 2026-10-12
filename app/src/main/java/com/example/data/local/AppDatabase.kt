@@ -10,7 +10,7 @@ import com.example.BuildConfig
 
 @Database(
     entities = [BookmarkEntity::class, SpaceEntity::class, SemanticCacheEntity::class],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -156,6 +156,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 → v14: adds the date-added column `savedAt` and its `(userId, savedAt)` index (name
+         * matches Room's generated convention so the post-migration schema hash validates).
+         * Existing rows start at 0 ("predates the column") and readers fall back to `createdAt`,
+         * so no library is reordered by the upgrade. Mirrors the iOS v12→v13 stage.
+         */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE bookmarks ADD COLUMN savedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_userId_savedAt ON bookmarks (userId, savedAt)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -165,7 +178,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
+                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14
                     )
                     .apply {
                         // Destructive fallback wipes the user's entire library on any schema

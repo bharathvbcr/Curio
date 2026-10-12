@@ -1,0 +1,260 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.background.BookmarkLinkSweeper
+import com.example.background.SweepCursor
+import com.example.data.local.AppDatabase
+import com.example.data.local.BookmarkEntity
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+
+/**
+ * The stale-link sweeper deletes irreversibly, so these pin down WHEN it may: only an uncurated,
+ * non-manual row whose link answers 404/410 to BOTH a HEAD and a confirming GET, on a public host,
+ * with the sweep rotating through the whole library instead of re-checking the same first rows.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BookmarkLinkSweeperTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var db: AppDatabase
+
+    /** "METHOD /path" for every request the server saw, in arrival order. */
+    private val requests = CopyOnWriteArrayList<String>()
+    private val cloudDeleted = CopyOnWriteArrayList<String>()
+    private var respond: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(200) }
+
+    private class MemoryCursor : SweepCursor {
+        private var value: String? = null
+        override fun get(): String? = value
+        override fun set(id: String) { value = id }
+    }
+
+    private val cursor = MemoryCursor()
+
+    @Before
+    fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        server = MockWebServer().also {
+            it.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += "${request.method} ${request.path}"
+                    return respond(request)
+                }
+            }
+            it.start()
+        }
+    }
+
+    @After
+    fun teardown() {
+        server.shutdown()
+        db.close()
+    }
+
+    private fun row(id: String, path: String? = "/$id", url: String? = path?.let { server.url(it).toString() },
+                    notes: String? = null, isFavorite: Boolean = false, isSavedForLater: Boolean = false,
+                    spaceId: String? = null) =
+        BookmarkEntity(
+            id = id, text = "text $id", createdAt = 1_700_000_000_000, userId = "u1", url = url,
+            notes = notes, isFavorite = isFavorite, isSavedForLater = isSavedForLater, spaceId = spaceId
+        )
+
+    private fun insert(vararg rows: BookmarkEntity) = runBlocking { db.bookmarkDao().insertBookmarks(rows.toList()) }
+
+    private fun ids(): Set<String> = runBlocking { db.bookmarkDao().getAllBookmarksDirect().map { it.id }.toSet() }
+
+    private fun sweeper(isPublicUrl: (HttpUrl) -> Boolean = { true }, maxChecks: Int = 50) = BookmarkLinkSweeper(
+        dao = db.bookmarkDao(),
+        client = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build(),
+        cursor = cursor,
+        deleteFromCloud = { cloudDeleted += it },
+        isPublicUrl = isPublicUrl,
+        interRequestDelayMs = 0,
+        maxChecksPerCycle = maxChecks
+    )
+
+    private fun runCycle(s: BookmarkLinkSweeper = sweeper()) = runBlocking { s.runCycle() }
+
+    private fun dead() = MockResponse().setResponseCode(404)
+
+    @Test
+    fun headFalsePositiveKeepsRow() {
+        insert(row("1001"))
+        respond = { if (it.method == "HEAD") dead() else MockResponse().setResponseCode(200) }
+
+        runCycle()
+
+        assertEquals(setOf("1001"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertEquals(listOf("HEAD /1001", "GET /1001"), requests.toList())
+    }
+
+    @Test
+    fun confirmedDeadUncuratedXRowIsDeletedAndMirrored() {
+        insert(row("1002"))
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+        assertEquals(listOf("1002"), cloudDeleted.toList())
+    }
+
+    @Test
+    fun goneStatusOn410AlsoDeletes() {
+        insert(row("1003"))
+        respond = { MockResponse().setResponseCode(410) }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+    }
+
+    @Test
+    fun curatedAndManualRowsAreNeverDeletedOrEvenRequested() {
+        insert(
+            row("manual_abc"),
+            row("2001", notes = "remember this"),
+            row("2002", isFavorite = true),
+            row("2003", isSavedForLater = true),
+            row("2004", spaceId = "space_1")
+        )
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(setOf("manual_abc", "2001", "2002", "2003", "2004"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertTrue("curated rows must not be probed: $requests", requests.isEmpty())
+    }
+
+    @Test
+    fun blankNoteAndBlankSpaceDoNotCountAsCurated() {
+        insert(row("3001", notes = "   "), row("3002", spaceId = ""))
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+    }
+
+    @Test
+    fun loopbackHostIsNeverRequested() {
+        // The MockWebServer itself listens on loopback, so the DEFAULT host policy must refuse it.
+        insert(row("4001"), row("4002", url = "http://localhost:${server.port}/4002"))
+        respond = { dead() }
+
+        runCycle(sweeper(isPublicUrl = com.example.data.net.PublicHostPolicy::isPublicHttpUrl))
+
+        assertEquals(setOf("4001", "4002"), ids())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun redirectIntoANonPublicHostIsNotFollowed() {
+        insert(row("5001"))
+        respond = {
+            if (it.path == "/5001") MockResponse().setResponseCode(302).setHeader("Location", "/private")
+            else dead()
+        }
+
+        runCycle(sweeper(isPublicUrl = { it.encodedPath != "/private" }))
+
+        assertEquals(setOf("5001"), ids())
+        assertEquals(listOf("HEAD /5001"), requests.toList())
+    }
+
+    @Test
+    fun transportFailureKeepsRow() {
+        insert(row("6001"))
+        respond = { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) }
+
+        runCycle()
+
+        assertEquals(setOf("6001"), ids())
+    }
+
+    @Test
+    fun malformedAndMissingUrlsAreSkippedWithoutStoppingTheSweep() {
+        insert(
+            row("7001", url = "not a url"),
+            row("7002", url = "http://[bad"),
+            row("7003", url = null),
+            row("7004", url = "   "),
+            row("7005")
+        )
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(setOf("7001", "7002", "7003", "7004"), ids())
+    }
+
+    @Test
+    fun emptyLibraryIsANoOp() {
+        runCycle()
+
+        assertTrue(requests.isEmpty())
+        assertEquals(null, cursor.get())
+    }
+
+    @Test
+    fun rotationCoversTheWholeLibraryAcrossCycles() {
+        val all = (0 until 120).map { "9%03d".format(it) }
+        insert(*all.map { row(it) }.toTypedArray())
+        val s = sweeper(maxChecks = 50)
+
+        fun cycle(): Set<String> {
+            requests.clear()
+            runCycle(s)
+            return requests.map { it.substringAfterLast('/') }.toSet()
+        }
+
+        val first = cycle()
+        val second = cycle()
+        val third = cycle()
+
+        assertEquals(50, first.size)
+        assertEquals(50, second.size)
+        assertTrue("cycle 2 must move on from cycle 1", first.intersect(second).isEmpty())
+        assertEquals("three cycles must have visited every row", all.toSet(), first + second + third)
+        assertEquals("all rows are alive and untouched", all.toSet(), ids())
+    }
+
+    @Test
+    fun rotationSurvivesTheCursorRowBeingDeleted() {
+        insert(row("8001"), row("8002"), row("8003"))
+        respond = { if (it.path == "/8002") dead() else MockResponse().setResponseCode(200) }
+        val s = sweeper(maxChecks = 2)
+
+        runCycle(s) // checks 8001, 8002 (deleted); cursor now points at the deleted row
+        requests.clear()
+        runCycle(s)
+
+        assertEquals(setOf("8001", "8003"), ids())
+        assertEquals("resumes after the deleted row, then wraps", listOf("HEAD /8003", "HEAD /8001"), requests.toList())
+    }
+}

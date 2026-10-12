@@ -558,7 +558,7 @@ internal fun SettingsScreen(
             }
         }
 
-        // Active Session Check & Clear Local Cache Card
+        // Active Session Check & Delete Local Library Card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -657,11 +657,11 @@ internal fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Purge Local Database",
+                            text = "Delete Local Library",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "Clears cached bookmark lists and OCR records safely",
+                            text = "Permanently deletes this account's bookmarks and notes on this device",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
@@ -676,9 +676,9 @@ internal fun SettingsScreen(
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = "Purge DB icon", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Default.DeleteSweep, contentDescription = "Delete library icon", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                             Text(
-                                text = "PURGE CACHE",
+                                text = "DELETE LIBRARY",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.error
@@ -693,10 +693,10 @@ internal fun SettingsScreen(
         if (showPurgeConfirm) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showPurgeConfirm = false },
-                title = { Text("Purge local cache?") },
+                title = { Text("Delete local library?") },
                 text = {
                     Text(
-                        "Clears cached bookmark lists and OCR records. Your X session and cloud sync are unaffected.",
+                        "Permanently deletes all of this account's bookmarks on this device, including notes, Space membership, summaries and manually added bookmarks. Bookmarks from X download again on the next sync; manual bookmarks and notes cannot be recovered. Your Spaces themselves and your X session are unaffected.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 },
@@ -704,9 +704,9 @@ internal fun SettingsScreen(
                     TextButton(onClick = {
                         showPurgeConfirm = false
                         viewModel.clearAllData()
-                        CurioNotifier.notify(context, "Local cache cleared")
+                        CurioNotifier.notify(context, "Local library deleted")
                     }) {
-                        Text("Purge cache", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        Text("Delete library", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {

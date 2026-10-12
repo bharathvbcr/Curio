@@ -517,7 +517,7 @@ private fun RediscoverCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${sourceDisplayName(b)} · saved ${relativeTime(b.createdAt)}",
+                            text = "${sourceDisplayName(b)} · saved ${relativeTime(b.addedAt)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

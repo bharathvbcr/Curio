@@ -357,7 +357,7 @@ final class MacDeskModel {
         }
         var body = text
         if let url = firstURL(in: text), url.hasPrefix("https://"), let title = await hooks.title(url) {
-            if !body.localizedCaseInsensitiveContains(title) { body = title + "\n" + body }
+            body = MacDeskLibrary.bodyWithTitle(body, title: title)
         }
         do {
             let saved = try await repository.addBookmark(userId: signedInId, text: body)

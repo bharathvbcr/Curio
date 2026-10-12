@@ -3,16 +3,25 @@
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
    The OAuth/HF token DataStore is excluded from both: the access/refresh tokens are
    encrypted with a non-exportable AndroidKeyStore key (useless if restored elsewhere),
-   and it also holds the X userId/username in cleartext. The Room research index
-   (curio_database) is intentionally left backed up so users keep their library.
+   and it also holds the X userId/username in cleartext. The Room database (curio_database)
+   is excluded from both too, on purpose (privacy, commit 0e15273): it holds the user's
+   private library - notes, OCR text, AI summaries, Space membership - which must not leave the
+   device through Google Drive backup or a device transfer. Its SQLite write-ahead-log
+   sidecars (-wal, -shm) are excluded alongside it so a partial copy of the database can
+   never be restored. The library is rebuilt from X on the next sync; manual bookmarks and
+   notes exist only on the device.
 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="datastore/curio_tokens.preferences_pb"/>
         <exclude domain="database" path="curio_database"/>
+        <exclude domain="database" path="curio_database-wal"/>
+        <exclude domain="database" path="curio_database-shm"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/curio_tokens.preferences_pb"/>
         <exclude domain="database" path="curio_database"/>
+        <exclude domain="database" path="curio_database-wal"/>
+        <exclude domain="database" path="curio_database-shm"/>
     </device-transfer>
 </data-extraction-rules>

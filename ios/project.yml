@@ -161,6 +161,8 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: CurioShareExtension
+      # The queue's cap/ordering rules are shared with the main app so writer and reader can't drift.
+      - path: Curio/Curio/Platform/PendingShareQueue.swift
     info:
       path: CurioShareExtension/Info.plist
       properties:

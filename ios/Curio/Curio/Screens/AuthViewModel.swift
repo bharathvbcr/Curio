@@ -31,9 +31,8 @@
 //    `code`/`state`/`error`, validate the CSRF `state` against the stored challenge, then exchange).
 //    CSRF validation therefore stays in the presentation layer (Auth cross-cutting requirement).
 //
-//  The Android `AuthViewModel.Factory` (manual `ViewModelProvider.Factory`) has no iOS analogue — the
-//  VM is built by `AppEnvironment.makeAuthViewModel()` (CONVENTIONS §2 DI), so it is intentionally
-//  dropped.
+//  Android builds its VM through Koin (handing it a `SavedStateHandle`); iOS has no analogue — the VM
+//  is built by `AppEnvironment.makeAuthViewModel()` (CONVENTIONS §2 DI).
 //
 
 import Foundation
@@ -72,10 +71,20 @@ final class AuthViewModel {
     /// `state` (CSRF) and supplies the `codeVerifier` for the token exchange. Port of
     /// `private var activeChallenge: AuthChallenge?`.
     ///
-    /// (The Android TODO sec-5 about persisting this to `SavedStateHandle` to survive process death
-    /// is carried over conceptually: on iOS the same caveat applies — a cold relaunch mid-flow loses
-    /// the in-memory challenge and the user re-initiates login. No persistence is added here, matching
-    /// the Android behaviour exactly.)
+    /// **Deliberately in memory only (sec-5, decision: restart after process death).** Android
+    /// persists the verifier and state because the redirect re-enters the app as a fresh intent.
+    /// Here the callback is delivered only to `ASWebAuthenticationSession`'s completion handler,
+    /// inside this process (`WebAuthSession.authenticate`). If the process dies the session and its
+    /// handler die with it, and nothing in the app consumes a `curio-oauth://` URL on relaunch (no
+    /// `onOpenURL` / open-URL handler; see `CurioApp`), so a persisted verifier could never be
+    /// redeemed — it would only lengthen the life of a secret. The user simply signs in again.
+    /// This file is also compiled into the Mac target, where the browser is external and the scheme
+    /// is registered (`macos/CurioMac/Info.plist`), so Launch Services could relaunch the app with
+    /// the callback; nothing under `macos/` handles that URL either, so the same decision holds.
+    /// If a handler for the scheme is ever added, this decision must be revisited together with it.
+    ///
+    /// The challenge is single-use: `handleRedirect` consumes it before the exchange, and
+    /// `performLogin` drops it when the flow ends by any route (success, failure, cancel, timeout).
     @ObservationIgnored private var activeChallenge: AuthChallenge?
     @ObservationIgnored private var signingInFlight = false
 
@@ -156,7 +165,10 @@ final class AuthViewModel {
             return
         }
         signingInFlight = true
-        defer { signingInFlight = false }
+        defer {
+            signingInFlight = false
+            activeChallenge = nil
+        }
 
         loginError = nil
         let challenge: AuthChallenge
@@ -225,6 +237,9 @@ final class AuthViewModel {
             fail(AuthError.stateMismatch, onResult: onResult)
             return
         }
+
+        // Redeem once: an authorization code is single-use, and the verifier must not outlive it.
+        activeChallenge = nil
 
         do {
             try await loginUseCase.completeLogin(code: code, codeVerifier: challenge.codeVerifier)

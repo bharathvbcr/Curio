@@ -7,13 +7,27 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Bind-variable ceiling for `IN (...)` collections. Room expands each list item into a
+ * separate SQL parameter; legacy SQLite builds fail at 999 ("too many SQL variables").
+ * 500 keeps every statement safe on all supported devices with ample headroom.
+ */
+internal const val SQLITE_IN_CHUNK = 500
+
+/**
+ * Library "date added" ordering, newest first: a persisted `savedAt`, else `createdAt` — the SQL
+ * twin of [com.example.domain.model.Bookmark.addedAt] (iOS `Bookmark.addedAt`). Used by every list
+ * query below so the feed, search and category views agree on one order.
+ */
+internal const val ADDED_AT_DESC = "CASE WHEN savedAt != 0 THEN savedAt ELSE createdAt END DESC"
+
 @Dao
 interface BookmarkDao {
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY $ADDED_AT_DESC")
     fun getBookmarks(userId: String): Flow<List<BookmarkEntity>>
 
     /** All bookmarks across users, newest first. */
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks ORDER BY $ADDED_AT_DESC")
     fun observeAll(): Flow<List<BookmarkEntity>>
 
     /**
@@ -32,13 +46,13 @@ interface BookmarkDao {
             summary LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\' OR
             title LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\'
         )
-        ORDER BY createdAt DESC
+        ORDER BY $ADDED_AT_DESC
         """
     )
     fun search(userId: String, query: String): Flow<List<BookmarkEntity>>
 
     /** Bookmarks in a given category. */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND category = :category ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND category = :category ORDER BY $ADDED_AT_DESC")
     fun byCategory(userId: String, category: String): Flow<List<BookmarkEntity>>
 
     /** Distinct non-null categories present for a user. */
@@ -87,16 +101,29 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET createdAt = :createdAt WHERE id = :id")
     suspend fun updateCreatedAt(id: String, createdAt: Long)
 
+    /** Smallest persisted (non-zero) `savedAt` for a user, or null when none is stamped yet. */
+    @Query("SELECT MIN(savedAt) FROM bookmarks WHERE userId = :userId AND savedAt != 0")
+    suspend fun oldestSavedAt(userId: String): Long?
+
+    /** Largest persisted (non-zero) `savedAt` for a user, or null when none is stamped yet. */
+    @Query("SELECT MAX(savedAt) FROM bookmarks WHERE userId = :userId AND savedAt != 0")
+    suspend fun newestSavedAt(userId: String): Long?
+
+    @Query("UPDATE bookmarks SET savedAt = :savedAt WHERE id = :id")
+    suspend fun updateSavedAt(id: String, savedAt: Long)
+
     /**
-     * Atomically swaps the [createdAt] timestamps of two bookmarks so that ordering changes are
-     * never visible as a partial state. Without [@Transaction] the two UPDATEs run in separate
-     * SQLite statements and a concurrent reader could observe the intermediate state where both
-     * items temporarily share the same timestamp (TOCTOU).
+     * Atomically swaps the date-added position ([ADDED_AT_DESC]) of two bookmarks so that
+     * ordering changes are never visible as a partial state. Without [@Transaction] the two
+     * UPDATEs run in separate SQLite statements and a concurrent reader could observe the
+     * intermediate state where both items temporarily share the same timestamp (TOCTOU).
+     * [ts1]/[ts2] are the callers' current `addedAt` values; the swap writes them into `savedAt`
+     * (never `createdAt`, which is the post time exported to citations).
      */
     @Transaction
-    suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
-        updateCreatedAt(id1, ts2)
-        updateCreatedAt(id2, ts1)
+    suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
+        updateSavedAt(id1, ts2)
+        updateSavedAt(id2, ts1)
     }
 
     /** Every bookmark on the device, across users — only for the device-wide background sweep. */
@@ -104,7 +131,7 @@ interface BookmarkDao {
     suspend fun getAllBookmarksDirect(): List<BookmarkEntity>
 
     /** One user's bookmarks (filter pushed into SQL instead of loading every row into memory). */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY $ADDED_AT_DESC")
     suspend fun getBookmarksByUserDirect(userId: String): List<BookmarkEntity>
 
     @Query("""
@@ -128,6 +155,22 @@ interface BookmarkDao {
         sourceExtra: String?,
         referenceCount: Int
     )
+
+    /**
+     * Reads a user's source-bearing rows, lets [plan] fold the duplicates, and applies the result
+     * — all in ONE transaction. Atomic by construction: a crash or constraint failure between
+     * the keeper upsert and the duplicate delete rolls both back, so a merge can never lose rows
+     * (the old flow updated the keeper, then deleted, as separate statements). Reading inside the
+     * transaction also means a concurrent edit cannot be overwritten by a stale snapshot.
+     * [plan] runs while the transaction is open: keep it pure and quick.
+     */
+    @Transaction
+    suspend fun foldBySource(userId: String, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(getBookmarksWithSourceId(userId))
+        if (result.keepers.isNotEmpty()) insertBookmarks(result.keepers)
+        result.dropIds.chunked(SQLITE_IN_CHUNK).forEach { deleteBookmarks(it) }
+        return result
+    }
 
     @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
     suspend fun incrementReferenceCount(sourceId: String, userId: String)
@@ -186,7 +229,7 @@ interface BookmarkDao {
      * the whole library rather than an arbitrary first-N window. Ordered newest-first for stable,
      * user-meaningful progress.
      */
-    @Query("SELECT * FROM bookmarks WHERE embedding IS NULL AND userId = :userId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE embedding IS NULL AND userId = :userId ORDER BY $ADDED_AT_DESC")
     suspend fun getAllUnembedded(userId: String): List<BookmarkEntity>
 
     @Query("SELECT * FROM bookmarks WHERE id IN (:ids)")
@@ -211,6 +254,9 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id")
     suspend fun updateNotes(id: String, notes: String?)
 }
+
+/** Outcome of a source fold: the merged [keepers] to upsert and the [dropIds] folded into them. */
+data class SourceFoldPlan(val keepers: List<BookmarkEntity>, val dropIds: List<String>)
 
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)
 

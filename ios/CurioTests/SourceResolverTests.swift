@@ -40,6 +40,33 @@ struct SourceExtractionTests {
         #expect(arxivId("see ar5iv.org/abs/2305.12345 for the rendered version") == "2305.12345")
     }
 
+    /// The id capture is `\d{4}\.\d{4,5}(?:v\d+)?` (Kotlin `ARXIV_ID_REGEX`): a sentence-ending dot
+    /// or a `.pdf` extension must never be swallowed into the id.
+    @Test("arxiv id never captures a trailing dot or the .pdf extension")
+    func arxivIdExcludesTrailingDot() {
+        #expect(arxivId("https://arxiv.org/abs/2401.00001") == "2401.00001")
+        #expect(arxivId("https://arxiv.org/abs/2401.00001v3") == "2401.00001v3")
+        #expect(arxivId("https://arxiv.org/pdf/2401.00001.pdf") == "2401.00001")
+        #expect(arxivId("https://arxiv.org/pdf/2401.00001v2.pdf") == "2401.00001v2")
+        #expect(arxivId("see https://arxiv.org/abs/2401.00001.") == "2401.00001")
+        #expect(arxivId("see https://arxiv.org/abs/2401.00001v3.") == "2401.00001v3")
+        #expect(arxivId("https://ar5iv.org/abs/2305.12345.") == "2305.12345")
+    }
+
+    /// Old-style ids (`hep-th/9901001`) and malformed digit runs do not match, exactly as in Kotlin
+    /// (`\d{4}\.\d{4,5}` anchors on the modern scheme).
+    @Test("arxiv id regex only matches the modern YYMM.NNNNN scheme")
+    func arxivIdModernSchemeOnly() {
+        #expect(arxivId("https://arxiv.org/abs/hep-th/9901001") == nil)
+        #expect(arxivId("https://arxiv.org/abs/123.4567") == nil)
+        #expect(arxivId("https://arxiv.org/abs/12345.67890") == nil)
+        #expect(arxivId("https://arxiv.org/abs/2401.123") == nil)
+        #expect(arxivId("https://arxiv.org/abs/2401.") == nil)
+        #expect(arxivId("https://arxiv.org/abs/.") == nil)
+        #expect(arxivId("https://arxiv.org/abs/") == nil)
+        #expect(arxivId("https://arxiv.org/abs/2401.1234567") == "2401.12345")
+    }
+
     /// Kotlin: `arxiv id regex ignores non-arxiv urls`.
     @Test("arxiv id regex ignores non-arxiv urls")
     func arxivIdRegexIgnoresNonArxivUrls() {
