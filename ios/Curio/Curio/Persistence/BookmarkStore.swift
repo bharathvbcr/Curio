@@ -260,24 +260,73 @@ actor BookmarkStore {
         }
     }
 
-    /// Upserts the folded `merged` row and deletes the rows it absorbed under ONE `save()`, so a
-    /// failure leaves the pre-merge state intact instead of a half-folded library.
-    func applyMerge(_ merged: Bookmark, deleting ids: [String]) throws {
-        try atomically {
-            if let existing = try firstModel(id: merged.id) {
-                existing.apply(merged)
-            } else {
-                modelContext.insert(BookmarkModel.from(merged))
-            }
-            if !ids.isEmpty {
-                let idSet = Set(ids)
-                let descriptor = FetchDescriptor<BookmarkModel>(
-                    predicate: #Predicate { idSet.contains($0.id) }
-                )
-                for row in try fetchRows(descriptor) { modelContext.delete(row) }
-            }
-            try commit()
+    /// Read the user's source-bearing rows, plan the fold, write the keepers and delete the absorbed
+    /// rows in ONE actor turn and ONE `save()` (Android `BookmarkDao.foldBySource`). A read that
+    /// happens in an earlier turn would fold a stale copy over an edit that landed in the gap and
+    /// delete the rows that edit belonged to. `plan` is synchronous so the actor is never released
+    /// between the read and the write; a failure rolls everything back. Returns the plan applied.
+    @discardableResult
+    func foldBySource(
+        userId: String,
+        plan: @Sendable ([Bookmark]) -> BookmarkFoldPlan
+    ) async throws -> BookmarkFoldPlan {
+        #if DEBUG
+        if let hook = interleaveHook { await hook() }
+        #endif
+        return try atomically {
+            let descriptor = FetchDescriptor<BookmarkModel>(
+                predicate: #Predicate { $0.userId == userId && $0.sourceId != nil }
+            )
+            let rows = try fetchRows(descriptor).map { $0.toDomain() }
+            return try applyFold(plan(rows))
         }
+    }
+
+    /// Single-keeper `foldBySource`: reads `keeperId` and `duplicateIds` (rows in that order, the
+    /// keeper first) and plans over them in one actor turn (Android `BookmarkDao.foldByIds`).
+    @discardableResult
+    func foldByIds(
+        keeperId: String,
+        duplicateIds: [String],
+        plan: @Sendable ([Bookmark]) -> BookmarkFoldPlan
+    ) async throws -> BookmarkFoldPlan {
+        #if DEBUG
+        if let hook = interleaveHook { await hook() }
+        #endif
+        return try atomically {
+            var ordered = [keeperId]
+            for id in duplicateIds where !ordered.contains(id) { ordered.append(id) }
+            let idSet = Set(ordered)
+            let descriptor = FetchDescriptor<BookmarkModel>(
+                predicate: #Predicate { idSet.contains($0.id) }
+            )
+            let byId = Dictionary(
+                try fetchRows(descriptor).map { ($0.id, $0.toDomain()) }, uniquingKeysWith: { first, _ in first }
+            )
+            return try applyFold(plan(ordered.compactMap { byId[$0] }))
+        }
+    }
+
+    /// Writes a fold plan's keepers and deletes its dropped rows under one commit. Does nothing (no
+    /// save) for an empty plan.
+    private func applyFold(_ plan: BookmarkFoldPlan) throws -> BookmarkFoldPlan {
+        guard !plan.keepers.isEmpty || !plan.dropIds.isEmpty else { return plan }
+        for keeper in plan.keepers {
+            if let existing = try firstModel(id: keeper.id) {
+                existing.apply(keeper)
+            } else {
+                modelContext.insert(BookmarkModel.from(keeper))
+            }
+        }
+        if !plan.dropIds.isEmpty {
+            let idSet = Set(plan.dropIds)
+            let descriptor = FetchDescriptor<BookmarkModel>(
+                predicate: #Predicate { idSet.contains($0.id) }
+            )
+            for row in try fetchRows(descriptor) { modelContext.delete(row) }
+        }
+        try commit()
+        return plan
     }
 
     /// `DELETE FROM bookmarks WHERE userId = ?`.

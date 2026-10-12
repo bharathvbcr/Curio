@@ -595,49 +595,54 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(userId: userId)
     }
 
-    /// Collapses duplicate bookmarks that resolved to the same primary source: keeps the oldest
-    /// (`min createdAt`) as canonical with `referenceCount = group.size`, bulk-deletes the rest.
+    /// Collapses duplicate bookmarks that resolved to the same primary source into the oldest one
+    /// (`createdAt`, then `id`), folding the dropped rows' curation into it via `BookmarkMerge`.
+    /// Read, fold and delete are ONE store turn and one save (`BookmarkStore.foldBySource`), so an
+    /// edit made while the library is being folded is never overwritten by a stale copy. Rows with a
+    /// blank `sourceId` have no source and are skipped. Port of Android `deduplicateBySource`.
     func deduplicateBySource(userId: String) async {
-        let withSource = await store.getBookmarksWithSourceId(userId: userId)
-        var grouped: [String?: [Bookmark]] = [:]
-        for b in withSource { grouped[b.sourceId, default: []].append(b) }
-
-        for (sourceId, group) in grouped {
-            guard let sourceId, group.count > 1 else { continue }
-            guard let canonical = group.min(by: { $0.createdAt < $1.createdAt }) else { continue }
-            let duplicateIds = group.filter { $0.id != canonical.id }.map(\.id)
-            _ = await mergeDuplicates(keeperId: canonical.id, duplicateIds: duplicateIds)
-            Self.logger.debug("Deduped \(sourceId): kept \(canonical.id), merging \(duplicateIds.count) duplicate(s)")
+        var applied = BookmarkFoldPlan.empty
+        guard await persist("deduplicateBySource", {
+            applied = try await store.foldBySource(userId: userId, plan: BookmarkMerge.planSourceFold)
+        }) else { return }
+        mirrorFold(applied)
+        if !applied.keepers.isEmpty {
+            Self.logger.debug("Deduped \(applied.keepers.count) source group(s), dropped \(applied.dropIds.count) row(s)")
+            notifyChange(userId: userId)
         }
-        notifyChange(userId: userId)
     }
 
+    /// `keeperId` absorbs `duplicateIds` (rows of another user are never folded). Read, fold and
+    /// delete are ONE store turn and one save (`BookmarkStore.foldByIds`): a failure between two
+    /// saves would leave the folded curation on the keeper AND the duplicates alive, and a retry
+    /// would fold the same notes in twice; rows read in an earlier turn would lose an interleaved edit.
     func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
-        let others = Array(Set(duplicateIds.filter { $0 != keeperId }))
-        guard let keeper = await store.getBookmarkById(id: keeperId) else { return nil }
-        if others.isEmpty { return keeper }
-        var duplicates: [Bookmark] = []
-        duplicates.reserveCapacity(others.count)
-        for id in others {
-            if let row = await store.getBookmarkById(id: id) { duplicates.append(row) }
-        }
-        guard !duplicates.isEmpty else { return keeper }
-        let merged = BookmarkMerge.fold(keeper: keeper, duplicates: duplicates)
-        let droppedIds = duplicates.map(\.id)
-        // One save for fold + delete: a failure between two saves would leave the folded curation
-        // on the keeper AND the duplicates alive, and a retry would fold the same notes in twice.
+        let others = duplicateIds.filter { $0 != keeperId }
+        guard !others.isEmpty else { return await store.getBookmarkById(id: keeperId) }
+        var applied = BookmarkFoldPlan.empty
         guard await persist("mergeDuplicates", {
-            try await store.applyMerge(merged, deleting: droppedIds)
+            applied = try await store.foldByIds(
+                keeperId: keeperId, duplicateIds: others,
+                plan: { BookmarkMerge.planPairFold(keeperId: keeperId, rows: $0) }
+            )
         }) else { return nil }
-        // The cloud must follow the local fold, or the next pull resurrects the dropped rows and
-        // overwrites the keeper's merged curation. Same fire-and-forget mechanism as
-        // `deleteBookmarks` / `mirrorToCloud`: never block the local merge on Firestore.
-        spawnBackground { [firebaseSyncManager] in
-            await firebaseSyncManager.deleteBookmarks(ids: droppedIds)
-        }
-        mirrorToCloud(merged.id)
-        notifyChange(userId: keeper.userId)
+        mirrorFold(applied)
+        guard let merged = applied.keepers.first else { return await store.getBookmarkById(id: keeperId) }
+        notifyChange(userId: merged.userId)
         return merged
+    }
+
+    /// Tells the cloud mirror what a committed fold did, or the next pull resurrects the dropped
+    /// rows and overwrites the keepers' merged curation: keepers re-pushed, dropped documents
+    /// deleted. Same fire-and-forget mechanism as `deleteBookmarks` / `mirrorToCloud`: never block
+    /// the local merge on Firestore.
+    private func mirrorFold(_ plan: BookmarkFoldPlan) {
+        guard !plan.dropIds.isEmpty else { return }
+        let dropped = plan.dropIds
+        spawnBackground { [firebaseSyncManager] in
+            await firebaseSyncManager.deleteBookmarks(ids: dropped)
+        }
+        for keeper in plan.keepers { mirrorToCloud(keeper.id) }
     }
 
     func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
