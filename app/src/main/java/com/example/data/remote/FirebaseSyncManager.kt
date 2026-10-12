@@ -22,6 +22,71 @@ class FirebaseSyncManager(private val context: Context) : BookmarkCloudMirror {
         /** Firestore WriteBatch limit is 500; page size matches for symmetry. */
         private const val PULL_PAGE_SIZE = 500L
         private const val MAX_PULL_PAGES = 20
+
+        /**
+         * Pure document → [Bookmark] mapping (no Firestore types, so it is unit-testable); null
+         * when the fields lack an `id` or the document belongs to a different X account.
+         *
+         * Ownership: the subtree is keyed by the anonymous Firebase uid, which survives an X
+         * sign-out, so a second X account on the same device would otherwise import the first
+         * one's documents. A `userId` field that is present (non-blank) and differs from [userId]
+         * drops the doc — a non-string value counts as "present and different" (fail closed). A
+         * missing/blank field is accepted: every shipped Android and iOS build writes `userId`
+         * on push, so only a hand-edited or foreign doc lacks it.
+         *
+         * `savedAt` missing-field rule (identical on iOS, `FirebaseSyncManager.bookmark(from:userId:)`):
+         * an absent field reads as `0` — the local "unset" sentinel — and is NEVER back-filled from
+         * `createdAt`. Readers already resolve date-added as `savedAt != 0 ? savedAt : createdAt`
+         * ([Bookmark.addedAt]), so display is identical, whereas a fabricated non-zero value would
+         * (a) stick, because pull reconciliation keeps any non-zero local `savedAt`, blocking a real
+         * date from another copy, and (b) pollute [com.example.domain.model.SavedAtAssigner]'s
+         * oldest/newest anchors with ancient tweet-post times.
+         */
+        internal fun bookmarkFromFields(userId: String, data: Map<String, Any?>): Bookmark? {
+            fun string(key: String) = data[key] as? String
+            fun long(key: String) = (data[key] as? Number)?.toLong()
+            fun bool(key: String) = data[key] as? Boolean
+
+            val id = string("id") ?: return null
+            val owner = data["userId"]
+            val ownerPresent = owner != null && !(owner is String && owner.isBlank())
+            if (ownerPresent && owner != userId) return null
+
+            val srcType = string("sourceType")?.let {
+                runCatching { com.example.domain.model.SourceType.valueOf(it) }.getOrNull()
+            }
+            return Bookmark(
+                id = id,
+                text = string("text") ?: "",
+                createdAt = long("createdAt") ?: System.currentTimeMillis(),
+                userId = userId,
+                title = string("title"),
+                url = string("url"),
+                summary = string("summary"),
+                // TagCodec handles both the legacy CSV rows and current JSON-array writes.
+                tags = com.example.data.local.TagCodec.decode(string("tags")),
+                category = string("category"),
+                imageUrl = string("imageUrl"),
+                ocrText = string("ocrText"),
+                isOcrScheduled = bool("isOcrScheduled") ?: false,
+                isAnalyzed = bool("isAnalyzed") ?: false,
+                sourceType = srcType,
+                sourceId = string("sourceId"),
+                sourceTitle = string("sourceTitle"),
+                sourceAuthors = string("sourceAuthors"),
+                sourceAbstract = string("sourceAbstract"),
+                sourceExtra = string("sourceExtra"),
+                referenceCount = long("referenceCount")?.toInt() ?: 1,
+                entities = string("entities"),
+                isDeepAnalyzed = bool("isDeepAnalyzed") ?: false,
+                deepSummary = string("deepSummary"),
+                // Written by buildMinimalMap; read back so a cloud-only row (fresh install) keeps them.
+                isFavorite = bool("isFavorite") ?: false,
+                isSavedForLater = bool("isSavedForLater") ?: false,
+                spaceId = string("spaceId"),
+                savedAt = long("savedAt") ?: 0L
+            )
+        }
     }
 
     private var firestoreInstance: FirebaseFirestore? = null
@@ -211,53 +276,13 @@ class FirebaseSyncManager(private val context: Context) : BookmarkCloudMirror {
         }
     }
 
-    /**
-     * Maps one Firestore document to a domain Bookmark; null when the doc lacks an id.
-     *
-     * `savedAt` missing-field rule (identical on iOS, `FirebaseSyncManager.bookmark(from:userId:)`):
-     * an absent field reads as `0` — the local "unset" sentinel — and is NEVER back-filled from
-     * `createdAt`. Readers already resolve date-added as `savedAt != 0 ? savedAt : createdAt`
-     * ([Bookmark.addedAt]), so display is identical, whereas a fabricated non-zero value would
-     * (a) stick, because pull reconciliation keeps any non-zero local `savedAt`, blocking a real
-     * date from another copy, and (b) pollute [com.example.domain.model.SavedAtAssigner]'s
-     * oldest/newest anchors with ancient tweet-post times.
-     */
+    /** Maps one Firestore document for [userId]; null when it is malformed or owned by someone else. */
     private fun mapDocument(userId: String, doc: com.google.firebase.firestore.DocumentSnapshot): Bookmark? {
-        val id = doc.getString("id") ?: return null
-        val text = doc.getString("text") ?: ""
-        val createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis()
-        val title = doc.getString("title")
-        val url = doc.getString("url")
-        val summary = doc.getString("summary")
-        // TagCodec handles both the legacy CSV rows and current JSON-array writes.
-        val tags = com.example.data.local.TagCodec.decode(doc.getString("tags"))
-        val category = doc.getString("category")
-        val imageUrl = doc.getString("imageUrl")
-        val ocrText = doc.getString("ocrText")
-        val isOcrScheduled = doc.getBoolean("isOcrScheduled") ?: false
-        val isAnalyzed = doc.getBoolean("isAnalyzed") ?: false
-
-        val srcTypeName = doc.getString("sourceType")
-        val srcType = srcTypeName?.let {
-            runCatching { com.example.domain.model.SourceType.valueOf(it) }.getOrNull()
+        val bookmark = bookmarkFromFields(userId, doc.data ?: return null)
+        if (bookmark == null && doc.getString("id") != null) {
+            Log.w("FirebaseSyncManager", "Skipping cloud doc ${doc.id} owned by another X account")
         }
-        return Bookmark(
-            id = id, text = text, createdAt = createdAt, userId = userId,
-            title = title, url = url, summary = summary, tags = tags,
-            category = category, imageUrl = imageUrl, ocrText = ocrText,
-            isOcrScheduled = isOcrScheduled, isAnalyzed = isAnalyzed,
-            sourceType = srcType,
-            sourceId = doc.getString("sourceId"),
-            sourceTitle = doc.getString("sourceTitle"),
-            sourceAuthors = doc.getString("sourceAuthors"),
-            sourceAbstract = doc.getString("sourceAbstract"),
-            sourceExtra = doc.getString("sourceExtra"),
-            referenceCount = doc.getLong("referenceCount")?.toInt() ?: 1,
-            entities = doc.getString("entities"),
-            isDeepAnalyzed = doc.getBoolean("isDeepAnalyzed") ?: false,
-            deepSummary = doc.getString("deepSummary"),
-            savedAt = doc.getLong("savedAt") ?: 0L
-        )
+        return bookmark
     }
 
     /**
