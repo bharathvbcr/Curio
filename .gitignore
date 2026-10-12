@@ -61,6 +61,7 @@ CURIO_FEATURE_CHECKLIST.md
 
 # DevCouncil local state
 .devcouncil/*
+.devcouncil-skills.json
 !.devcouncil/
 !.devcouncil/config.yaml
 !.devcouncil/graphify.yaml
