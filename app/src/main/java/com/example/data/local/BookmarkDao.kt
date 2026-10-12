@@ -172,8 +172,19 @@ interface BookmarkDao {
         return result
     }
 
-    @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
-    suspend fun incrementReferenceCount(sourceId: String, userId: String)
+    /**
+     * [foldBySource] for an explicit set of rows: reads [ids], lets [plan] fold them, and applies the
+     * result in ONE transaction — the keeper upsert and the duplicate deletes commit together or
+     * not at all. Backs the single-pair merge (`resolveSource` collapsing a freshly resolved row
+     * into the one that already holds its source).
+     */
+    @Transaction
+    suspend fun foldByIds(ids: List<String>, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        if (result.keepers.isNotEmpty()) insertBookmarks(result.keepers)
+        result.dropIds.chunked(SQLITE_IN_CHUNK).forEach { deleteBookmarks(it) }
+        return result
+    }
 
     @Query("UPDATE bookmarks SET embedding = :embedding WHERE id = :id")
     suspend fun updateEmbedding(id: String, embedding: ByteArray?)

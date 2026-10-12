@@ -141,7 +141,8 @@ class FakeBookmarkRepository : BookmarkRepository {
         referenceCount: Int
     ) {}
 
-    override suspend fun incrementReferenceCount(sourceId: String, userId: String) {}
+    override suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark? =
+        bookmarksFlow.value.find { it.id == keeperId }
     override suspend fun deduplicateBySource(userId: String): Int = 0
     override suspend fun updateEmbedding(id: String, embedding: ByteArray) {}
     override suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) {}

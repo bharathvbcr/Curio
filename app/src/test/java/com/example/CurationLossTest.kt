@@ -509,4 +509,52 @@ class CurationLossTest {
         assertEquals("kept", one().notes)
         assertEquals(1, all().size)
     }
+
+    // ── mergeDuplicates (explicit keeper — resolveSource's path) ─────────────
+
+    @Test
+    fun `mergeDuplicates keeps the named keeper even when it is the newer row`() {
+        insert(row("old", 10, notes = "o"), row("named", 90, notes = "n", favorite = true))
+        val merged = runBlocking { repo.mergeDuplicates("named", listOf("old")) }
+        assertEquals("named", merged?.id)
+        assertEquals(listOf("named"), all().map { it.id })
+        assertEquals("n\n\no", one("named").notes)
+        assertTrue(one("named").isFavorite)
+        awaitMirror("keeper push and delete") { mirror.pushed.any { it.id == "named" } && mirror.deleted == listOf("old") }
+    }
+
+    @Test
+    fun `mergeDuplicates ignores the keeper listed among its duplicates, repeats and unknown ids`() {
+        insert(row("keep", 10, notes = "k"), row("drop", 20, notes = "d"))
+        val merged = runBlocking { repo.mergeDuplicates("keep", listOf("keep", "drop", "drop", "ghost")) }
+        assertEquals(listOf("keep"), all().map { it.id })
+        assertEquals("k\n\nd", merged?.notes)
+        assertEquals(2, one().referenceCount)
+    }
+
+    @Test
+    fun `mergeDuplicates never folds or deletes another users row`() {
+        insert(row("keep", 10), row("theirs", 20, user = "other", notes = "private", favorite = true))
+        val merged = runBlocking { repo.mergeDuplicates("keep", listOf("theirs")) }
+        assertEquals("keep", merged?.id)
+        assertNull(one().notes)
+        assertEquals("private", one("theirs").notes)
+        assertEquals(1, all("other").size)
+    }
+
+    @Test
+    fun `mergeDuplicates on a missing keeper changes nothing`() {
+        insert(row("d", 10, notes = "x"))
+        assertNull(runBlocking { repo.mergeDuplicates("ghost", listOf("d")) })
+        assertEquals("x", one("d").notes)
+        Thread.sleep(200)
+        assertTrue(mirror.deleted.isEmpty())
+    }
+
+    @Test
+    fun `mergeDuplicates with no duplicates returns the keeper untouched`() {
+        insert(row("keep", 10, notes = "k"))
+        assertEquals("k", runBlocking { repo.mergeDuplicates("keep", emptyList()) }?.notes)
+        assertEquals(1, one().referenceCount)
+    }
 }

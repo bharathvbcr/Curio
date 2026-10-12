@@ -1031,16 +1031,16 @@ class BookmarkViewModel(
             try {
                 val info = sourceResolver.resolve(bookmark.text, bookmark.url)
                 if (info != null) {
-                    val uid = _userId.value ?: return@launch
-                    val existingWithSource = if (info.sourceId != null) {
-                        rawBookmarks.value.find {
-                            it.id != bookmark.id && it.sourceId == info.sourceId
-                        }
-                    } else null
+                    if (_userId.value == null) return@launch
+                    // Same source = same (type, id): a GitHub repo and a Hugging Face model can share an id.
+                    val existingWithSource = rawBookmarks.value.find {
+                        it.id != bookmark.id && it.sourceType == info.sourceType && it.sourceId == info.sourceId
+                    }
 
                     if (existingWithSource != null) {
-                        repository.incrementReferenceCount(info.sourceId!!, uid)
-                        repository.deleteBookmarks(listOf(bookmark.id))
+                        // Fold, never delete: the duplicate's notes, stars, tags and Space move to the
+                        // row that already holds the source (iOS `mergeDuplicates`).
+                        repository.mergeDuplicates(keeperId = existingWithSource.id, duplicateIds = listOf(bookmark.id))
                     } else {
                         repository.updateSourceInfo(
                             id = bookmark.id,

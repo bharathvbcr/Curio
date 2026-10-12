@@ -582,9 +582,6 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
-    override suspend fun incrementReferenceCount(sourceId: String, userId: String) =
-        withContext(Dispatchers.IO) { dao.incrementReferenceCount(sourceId, userId) }
-
     /**
      * Collapses rows that resolved to the same primary source into the oldest one, folding the
      * dropped rows' curation (notes, stars, tags, Space, …) into it via [BookmarkMerge] — never
@@ -594,10 +591,46 @@ class BookmarkRepositoryImpl(
      */
     override suspend fun deduplicateBySource(userId: String): Int = withContext(Dispatchers.IO) {
         val plan = dao.foldBySource(userId, ::planSourceFold)
-        plan.keepers.forEach { mirrorToCloud(it.id) }
-        mirrorDeleteToCloud(plan.dropIds)
+        mirrorFold(plan)
         plan.dropIds.size
     }
+
+    /**
+     * Single-pair [deduplicateBySource]: [keeperId] stays and absorbs [duplicateIds] in one
+     * transaction ([BookmarkDao.foldByIds]), then the cloud mirror is brought in line. Port of
+     * iOS `mergeDuplicates`.
+     */
+    override suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark? =
+        withContext(Dispatchers.IO) {
+            val others = duplicateIds.filter { it != keeperId }.distinct()
+            if (others.isEmpty()) return@withContext dao.getBookmarkById(keeperId)?.toDomain()
+            val plan = dao.foldByIds(listOf(keeperId) + others) { rows -> planPairFold(keeperId, rows) }
+            mirrorFold(plan)
+            plan.keepers.singleOrNull()?.toDomain() ?: dao.getBookmarkById(keeperId)?.toDomain()
+        }
+
+    /** Tells the cloud mirror what a committed fold did: keepers re-pushed, dropped documents deleted. */
+    private fun mirrorFold(plan: SourceFoldPlan) {
+        plan.keepers.forEach { mirrorToCloud(it.id) }
+        mirrorDeleteToCloud(plan.dropIds)
+    }
+
+    /**
+     * Pure planning step of [mergeDuplicates]. Rows of another user than the keeper's are never
+     * folded (or deleted); a missing keeper or an empty duplicate set plans nothing.
+     */
+    private fun planPairFold(keeperId: String, rows: List<BookmarkEntity>): SourceFoldPlan {
+        val keeper = rows.firstOrNull { it.id == keeperId } ?: return SourceFoldPlan(emptyList(), emptyList())
+        val duplicates = rows.filter { it.id != keeperId && it.userId == keeper.userId }
+        if (duplicates.isEmpty()) return SourceFoldPlan(emptyList(), emptyList())
+        return SourceFoldPlan(listOf(foldInto(keeper, duplicates)), duplicates.map { it.id })
+    }
+
+    /** [BookmarkMerge.fold] on entities; embeddings are entity-only, so the keeper's wins, else a duplicate's. */
+    private fun foldInto(keeper: BookmarkEntity, duplicates: List<BookmarkEntity>): BookmarkEntity =
+        BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity().copy(
+            embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
+        )
 
     /**
      * Pure planning step of [deduplicateBySource]. Groups rows by non-blank `sourceId`; per group
@@ -614,11 +647,7 @@ class BookmarkRepositoryImpl(
                 val ordered = group.sortedWith(compareBy({ it.createdAt }, { it.id }))
                 val keeper = ordered.first()
                 val duplicates = ordered.drop(1)
-                val merged = BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity()
-                keepers += merged.copy(
-                    // Embeddings are entity-only (not on the domain model): keep the keeper's, else adopt a duplicate's.
-                    embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
-                )
+                keepers += foldInto(keeper, duplicates)
                 dropIds += duplicates.map { it.id }
                 Log.d("BookmarkRepo", "Deduped $sourceId: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
             }
