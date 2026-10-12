@@ -83,6 +83,32 @@ struct PublicHostPolicyTests {
         ("http://[::127.0.0.1]/", false),
         ("http://[64:ff9b::7f00:1]/", false),
         ("http://[2002:7f00:1::]/", false),
+        // Private-network suffixes (RFC 8375 home.arpa, .internal, and the .lan convention).
+        ("http://printer.home.arpa/", false),
+        ("http://nas.internal/", false),
+        ("http://router.lan/", false),
+        ("http://ROUTER.LAN./", false),
+        // Spellings that decode to a private host or to a host with illegal characters.
+        ("https://127.0.0.1./", false),
+        ("http://[0:0:0:0:0:0:0:1]/", false),
+        ("http://[64:ff9b::a00:1]/", false),
+        ("https://[fe80::1%25en0]/", false),
+        ("http://127.0.0.1%00.example.com/", false),
+        ("http://127.0.0.1%2F.example.com/", false),
+        ("http://127.0.0.1%20.example.com/", false),
+        ("http://127.0.0.1%09.example.com/", false),
+        ("http://127.0.0.1%5C.example.com/", false),
+        ("http://%31%32%37.0.0.1/", false),
+        ("http://%6c%6f%63%61%6c%68%6f%73%74/", false),
+        ("http://\\\\127.0.0.1/", false),
+        ("http://\u{FF11}\u{FF12}\u{FF17}.\u{FF10}.\u{FF10}.\u{FF11}/", false),
+        ("http://127\u{3002}0\u{3002}0\u{3002}1/", false),
+        // Public hosts spelled with escapes or as IDNs (punycode).
+        ("http://exa%6dple.com/", true),
+        ("https://xn--bcher-kva.example/", true),
+        ("https://b\u{FC}cher.example/", true),
+        // Longer than a DNS name can be (253).
+        ("http://" + String(repeating: "a.", count: 126) + "com/", false),
         // Unusable input.
         ("", false),
         ("not a url", false),
@@ -123,6 +149,31 @@ struct PublicHostPolicyTests {
         ("4294967295", false),
         ("1.16777215", true),
         ("1.16777216", false),
+        // Only [a-z0-9.-] (hostnames) or hex digits, ':' and '.' (IPv6) are hosts at all.
+        ("127.0.0.1\u{0}.example.com", false),
+        ("127.0.0.1/.example.com", false),
+        ("127.0.0.1 .example.com", false),
+        ("127.0.0.1\t.example.com", false),
+        ("127.0.0.1\\.example.com", false),
+        ("exa_mple.com", false),
+        ("exa mple.com", false),
+        ("b\u{FC}cher.example", false),
+        ("xn--bcher-kva.example", true),
+        ("\u{FF11}\u{FF12}\u{FF17}.0.0.1", false),
+        ("fe80::1%25en0", false),
+        ("\u{FF11}:2::3", false),
+        ("0:0:0:0:0:0:0:1", false),
+        ("64:ff9b::a00:1", false),
+        ("::ffff:a00:1", false),
+        // Private-network suffixes.
+        ("printer.home.arpa", false),
+        ("nas.internal", false),
+        ("router.lan", false),
+        ("ROUTER.LAN.", false),
+        ("lan.example.com", true),
+        // The 253-character DNS limit.
+        (String(repeating: "a.", count: 125) + "com", true),
+        (String(repeating: "a.", count: 126) + "com", false),
     ]
 
     @Test("URL golden vectors")
