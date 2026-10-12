@@ -246,7 +246,7 @@ actor BookmarkStore {
     // MARK: - Targeted column updates
 
     /// `UPDATE … SET summary, tags, category, isAnalyzed, entities WHERE id = ?`.
-    /// `tags` here is the CSV string exactly as Room stores it (callers pass the joined CSV).
+    /// `tags` here is the encoded column value (`TagCodec.encode`), passed through verbatim.
     func updateAnalysis(
         id: String,
         summary: String?,

@@ -93,8 +93,6 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         static let manualBookmarkPrefix = "manual_"
         /// Prefix for IDs of user-created Spaces.
         static let spaceIdPrefix = "space_"
-        /// CSV delimiter for the tag column.
-        static let tagDelimiter = ","
         /// Maximum characters in the extracted title snippet.
         static let titleSnippetLimit = 50
     }
@@ -385,10 +383,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         tags: [String],
         entities: String?
     ) async {
-        let csv = tags.isEmpty ? nil : tags.joined(separator: Const.tagDelimiter)
+        let encodedTags = TagCodec.encode(tags)
         guard await persist("updateAnalysis", {
             try await store.updateAnalysis(
-                id: id, summary: summary, tags: csv, category: category,
+                id: id, summary: summary, tags: encodedTags, category: category,
                 isAnalyzed: true, entities: entities
             )
         }) else { return }
