@@ -58,7 +58,8 @@ actor ArxivClient {
             } catch let apiError as APIError {
                 if apiError.statusCode == 503 {
                     Self.logger.warning("arXiv HTTP 503 (attempt \(attempt + 1))")
-                    try? await Task.sleep(for: .milliseconds(2000 * (attempt + 1)))
+                    // A cancelled caller stops here; the sleep must not swallow the cancellation.
+                    do { try await Task.sleep(for: .milliseconds(2000 * (attempt + 1))) } catch { return nil }
                     continue
                 }
                 // Any other non-success status → give up immediately (matches `!isSuccessful`).
@@ -68,7 +69,7 @@ actor ArxivClient {
                 return nil
             } catch {
                 if attempt == 2 { return nil }
-                try? await Task.sleep(for: .milliseconds(1000 * (attempt + 1)))
+                do { try await Task.sleep(for: .milliseconds(1000 * (attempt + 1))) } catch { return nil }
             }
         }
         return nil

@@ -18,57 +18,95 @@ struct SourceInfo: Sendable, Equatable {
 ///   arXiv > HuggingFace papers page > GitHub > HuggingFace model/dataset > bare-arXiv-in-text >
 ///   DOI-in-url > DOI-in-text.
 ///
-/// `withRetry` mirrors the Kotlin retry/backoff: a `429`/`503` honours `Retry-After` (else `2^attempt`
-/// seconds); a `4xx` client error → `nil` (no retry); any other error backs off `delayMs * 2^attempt`
-/// and gives up on the last attempt; `CancellationError` is rethrown. The underlying networking
-/// clients are already resilient (log + return `nil`) so the retry shape is preserved for the rare
-/// case a block surfaces an `APIError`.
+/// `withRetry` is an exact port of the Kotlin loop (`SourceResolver.kt`): a `429`/`503` sleeps the
+/// server's `Retry-After` seconds (else `2^attempt`) clamped to `0...retryAfterCeilingMs`; any other
+/// `4xx` → `nil` (no retry); any other HTTP status backs off `retryDelayBaseMs * 2^attempt` (capped at
+/// the ceiling) and gives up on the last attempt; transport/decoding failures back off the same way;
+/// `CancellationError` is rethrown, never swallowed. The GitHub / Hugging Face clients throw
+/// `APIError` so these arms actually run; the arXiv and Crossref clients keep their own internal
+/// retry and answer `nil`, exactly as their Kotlin twins do.
 struct SourceResolver: Sendable {
 
     private let arxivClient: ArxivClient
     private let githubApi: GithubApiClient
     private let huggingFaceApi: HuggingFaceApiClient
     private let crossrefClient: CrossrefClient
+    /// Ceiling for server-supplied `Retry-After` delays; a hostile header must not park the caller.
+    private let retryAfterCeilingMs: Int64
+    private let retryDelayBaseMs: Int64
     private static let logger = Logger(subsystem: "com.curio.app", category: "SourceResolver")
 
     init(
         arxivClient: ArxivClient,
         githubApi: GithubApiClient,
         huggingFaceApi: HuggingFaceApiClient,
-        crossrefClient: CrossrefClient
+        crossrefClient: CrossrefClient,
+        retryAfterCeilingMs: Int64 = 30_000,
+        retryDelayBaseMs: Int64 = 1_000
     ) {
         self.arxivClient = arxivClient
         self.githubApi = githubApi
         self.huggingFaceApi = huggingFaceApi
         self.crossrefClient = crossrefClient
+        self.retryAfterCeilingMs = retryAfterCeilingMs
+        self.retryDelayBaseMs = retryDelayBaseMs
     }
 
     // MARK: - Retry
 
-    /// Port of `private suspend fun <T> withRetry(maxAttempts, delayMs, block)`.
+    /// Milliseconds to wait before retrying a `429`/`503`: the numeric `Retry-After` seconds if
+    /// present and parseable (else `2^attempt`), times 1000 SATURATING (a hostile `Retry-After:
+    /// 9223372036854775807` must not trap), clamped to `0...ceilingMs`. An HTTP-date or garbage
+    /// value falls back to the exponential default, as `toLongOrNull()` does in Kotlin.
+    static func retryAfterDelayMs(headers: [String: String], attempt: Int, ceilingMs: Int64) -> Int64 {
+        let seconds = headers["retry-after"]
+            .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+            ?? (Int64(1) << Int64(min(attempt, 62)))
+        let (product, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+        let ms = overflow ? (seconds < 0 ? Int64.min : Int64.max) : product
+        return min(max(ms, 0), ceilingMs)
+    }
+
+    /// `delayMs * 2^attempt` without overflow, for the generic backoff arms.
+    private static func backoffMs(base: Int64, attempt: Int) -> Int64 {
+        let (product, overflow) = base.multipliedReportingOverflow(by: Int64(1) << Int64(min(attempt, 62)))
+        return overflow ? Int64.max : product
+    }
+
+    /// Port of `private suspend fun <T> withRetry(maxAttempts, delayMs, block)`. Throws only
+    /// `CancellationError`; every other failure ends as a `nil` result.
     private func withRetry<T: Sendable>(
         maxAttempts: Int = 3,
-        delayMs: Int = 1000,
         _ block: () async throws -> T?
-    ) async -> T? {
+    ) async throws -> T? {
         for attempt in 0..<maxAttempts {
             do {
                 return try await block()
-            } catch let apiError as APIError {
-                if let code = apiError.statusCode, code == 429 || code == 503 {
-                    let retryAfter = apiError.headers["retry-after"].flatMap { Int64($0) } ?? (Int64(1) << attempt)
-                    let retryAfterMs = retryAfter * 1000
-                    try? await Task.sleep(for: .milliseconds(retryAfterMs))
-                } else if let code = apiError.statusCode, (400..<500).contains(code) {
-                    return nil  // client errors: don't retry
-                }
-                // Other status codes fall through to the next attempt.
             } catch is CancellationError {
-                // Rethrow-cancel parity: stop retrying (callers treat a nil as "unresolved").
-                return nil
+                throw CancellationError()
+            } catch let apiError as APIError {
+                switch apiError.statusCode {
+                case 429?, 503?:
+                    // Honour Retry-After but cap it — the value is server-controlled.
+                    try await Task.sleep(for: .milliseconds(
+                        Self.retryAfterDelayMs(headers: apiError.headers, attempt: attempt, ceilingMs: retryAfterCeilingMs)
+                    ))
+                case let code? where (400..<500).contains(code):
+                    return nil  // client errors: don't retry
+                case .some:
+                    // Other 5xx (500/502/504): back off instead of hammering a struggling endpoint.
+                    if attempt == maxAttempts - 1 { return nil }
+                    try await Task.sleep(for: .milliseconds(
+                        min(Self.backoffMs(base: retryDelayBaseMs, attempt: attempt), retryAfterCeilingMs)
+                    ))
+                case nil:
+                    // Transport / decoding failure.
+                    if attempt == maxAttempts - 1 { return nil }
+                    try await Task.sleep(for: .milliseconds(Self.backoffMs(base: retryDelayBaseMs, attempt: attempt)))
+                }
             } catch {
                 if attempt == maxAttempts - 1 { return nil }
-                try? await Task.sleep(for: .milliseconds(Int64(delayMs) * (Int64(1) << attempt)))
+                try await Task.sleep(for: .milliseconds(Self.backoffMs(base: retryDelayBaseMs, attempt: attempt)))
             }
         }
         return nil
@@ -77,47 +115,57 @@ struct SourceResolver: Sendable {
     // MARK: - Resolve
 
     /// Port of `suspend fun resolve(text, url)`. Tries each resolver in fixed priority order over all
-    /// extracted URLs, then the bare-arXiv and DOI text fallbacks.
+    /// extracted URLs, then the bare-arXiv and DOI text fallbacks. `nil` means "no source found",
+    /// including after every retry failed. A cancelled caller also gets `nil` promptly (the retry
+    /// sleeps are cancellable), so check `Task.isCancelled` before treating `nil` as a verdict.
     func resolve(text: String, url: String?) async -> SourceInfo? {
+        do {
+            return try await resolveThrowing(text: text, url: url)
+        } catch {
+            return nil
+        }
+    }
+
+    private func resolveThrowing(text: String, url: String?) async throws -> SourceInfo? {
         var allUrls = extractAllUrls(text)
         if let url { allUrls.append(url) }
 
         // Priority: arXiv > HuggingFace papers page > GitHub > HuggingFace model/dataset > DOI
         for u in allUrls {
-            if let info = await resolveArxiv(u) { return info }
+            if let info = try await resolveArxiv(u) { return info }
         }
         for u in allUrls {
-            if let info = await resolveHfPaper(u) { return info }
+            if let info = try await resolveHfPaper(u) { return info }
         }
         for u in allUrls {
-            if let info = await resolveGithub(u) { return info }
+            if let info = try await resolveGithub(u) { return info }
         }
         for u in allUrls {
-            if let info = await resolveHuggingFace(u) { return info }
+            if let info = try await resolveHuggingFace(u) { return info }
         }
         // Fallback: bare arXiv IDs mentioned in text without a URL (e.g. "2312.00752").
         if let match = text.firstMatch(of: ArxivClient.arxivBareRegex) {
             let bareId = String(match.1)
-            if let info = await resolveArxiv("https://arxiv.org/abs/\(bareId)") { return info }
+            if let info = try await resolveArxiv("https://arxiv.org/abs/\(bareId)") { return info }
         }
         // Fallback: a DOI in a doi.org URL or bare "10.xxxx/..." token anywhere in the text.
         for u in allUrls {
             if let match = u.firstMatch(of: CrossrefClient.doiRegex) {
                 let doi = String(match.1)
-                if let info = await resolveDoi(doi) { return info }
+                if let info = try await resolveDoi(doi) { return info }
             }
         }
         if let match = text.firstMatch(of: CrossrefClient.doiRegex) {
             let doi = String(match.1)
-            if let info = await resolveDoi(doi) { return info }
+            if let info = try await resolveDoi(doi) { return info }
         }
         return nil
     }
 
     // MARK: - DOI (Crossref)
 
-    private func resolveDoi(_ doi: String) async -> SourceInfo? {
-        let meta = await withRetry { await crossrefClient.fetchWork(doi) }
+    private func resolveDoi(_ doi: String) async throws -> SourceInfo? {
+        let meta = try await withRetry { await crossrefClient.fetchWork(doi) }
         guard let meta else { return nil }
         // arXiv DOIs (10.48550/arXiv.*) are better served by the arXiv resolver; skip them here.
         if meta.doi.range(of: "arxiv", options: .caseInsensitive) != nil { return nil }
@@ -159,11 +207,11 @@ struct SourceResolver: Sendable {
 
     // MARK: - arXiv
 
-    private func resolveArxiv(_ url: String) async -> SourceInfo? {
+    private func resolveArxiv(_ url: String) async throws -> SourceInfo? {
         guard let match = url.firstMatch(of: ArxivClient.arxivIdRegex) else { return nil }
         let id = String(match.1).replacing(Self.versionSuffixRegex, with: "")
 
-        let meta = await withRetry { await arxivClient.fetchPaper(id) }
+        let meta = try await withRetry { await arxivClient.fetchPaper(id) }
         guard let meta else { return nil }
         let extra = buildExtraJson([
             ("published", meta.published),
@@ -180,22 +228,22 @@ struct SourceResolver: Sendable {
     }
 
     /// HuggingFace papers links embed arXiv IDs. Port of `resolveHfPaper(url)`.
-    private func resolveHfPaper(_ url: String) async -> SourceInfo? {
+    private func resolveHfPaper(_ url: String) async throws -> SourceInfo? {
         guard let match = url.firstMatch(of: Self.hfPaperRegex) else { return nil }
         let id = String(match.1)
-        return await resolveArxiv("https://arxiv.org/abs/\(id)")
+        return try await resolveArxiv("https://arxiv.org/abs/\(id)")
     }
 
     // MARK: - GitHub
 
-    private func resolveGithub(_ url: String) async -> SourceInfo? {
+    private func resolveGithub(_ url: String) async throws -> SourceInfo? {
         guard let match = url.firstMatch(of: Self.githubRegex) else { return nil }
         let owner = String(match.1)
         var repo = String(match.2)
         if repo.hasSuffix(".git") { repo.removeLast(4) }
         if owner.isBlank || repo.isBlank { return nil }
 
-        let r = await withRetry { await githubApi.getRepo(owner: owner, repo: repo) }
+        let r = try await withRetry { try await githubApi.getRepo(owner: owner, repo: repo) }
         guard let r else { return nil }
         let extra = buildExtraJson([
             ("stars", r.stars),
@@ -215,22 +263,22 @@ struct SourceResolver: Sendable {
 
     // MARK: - HuggingFace
 
-    private func resolveHuggingFace(_ url: String) async -> SourceInfo? {
+    private func resolveHuggingFace(_ url: String) async throws -> SourceInfo? {
         // Exclude known non-model paths.
         if url.contains("/spaces/") || url.contains("/papers/") || url.contains("/docs/") {
             return nil
         }
         if let datasetMatch = url.firstMatch(of: Self.hfDatasetRegex) {
-            return await resolveHfDataset(String(datasetMatch.1))
+            return try await resolveHfDataset(String(datasetMatch.1))
         }
         if let modelMatch = url.firstMatch(of: Self.hfModelRegex) {
-            return await resolveHfModel(String(modelMatch.1))
+            return try await resolveHfModel(String(modelMatch.1))
         }
         return nil
     }
 
-    private func resolveHfModel(_ id: String) async -> SourceInfo? {
-        let r = await withRetry { await huggingFaceApi.getModel(id) }
+    private func resolveHfModel(_ id: String) async throws -> SourceInfo? {
+        let r = try await withRetry { try await huggingFaceApi.getModel(id) }
         guard let r else { return nil }
         let modelId = r.modelId ?? r.id ?? id
         let extra = buildExtraJson([
@@ -249,8 +297,8 @@ struct SourceResolver: Sendable {
         )
     }
 
-    private func resolveHfDataset(_ id: String) async -> SourceInfo? {
-        let r = await withRetry { await huggingFaceApi.getDataset(id) }
+    private func resolveHfDataset(_ id: String) async throws -> SourceInfo? {
+        let r = try await withRetry { try await huggingFaceApi.getDataset(id) }
         guard let r else { return nil }
         let datasetId = r.id ?? id
         let extra = buildExtraJson([
