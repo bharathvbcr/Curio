@@ -84,7 +84,7 @@ struct CloudPullCurationLwwKnownIssueTests {
     @Test("KNOWN ISSUE ft-7e89: an un-star made later on another device is not adopted")
     func newerUnstarIsNotAdopted() async throws {
         let merged = try await pull(cloud: deviceBEditedCloudRow())
-        withKnownIssue("ft-7e89: cloud pull OR-merges isFavorite, so a later un-star never lands") {
+        withKnownIssue("ft-7e89: cloud pull keeps the local isFavorite unconditionally (local wins), so a later cloud un-star never lands") {
             #expect(merged.isFavorite == false, "the un-star made later on device B must be adopted")
         }
     }
