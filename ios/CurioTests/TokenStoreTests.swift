@@ -123,6 +123,7 @@ struct TokenStoreTests {
         #expect(published.withLock { $0.last } == "uid-keep")
     }
 
+#if os(macOS)
     @Test("a file keychain is readable only when the search list names it")
     func searchListIsRequiredToReadBack() throws {
         let keychain = try TemporaryTestKeychain()
@@ -240,8 +241,10 @@ struct TokenStoreTests {
         #expect(try String(contentsOf: stranger, encoding: .utf8) == "leave this")
         #expect(TokenStore.readAccount("hf_token_surface") == "migrated-hf")
     }
+#endif
 }
 
+#if os(macOS)
 private struct TemporaryTestKeychain {
     let ref: SecKeychain
 
@@ -263,3 +266,4 @@ private struct TemporaryTestKeychain {
         ref = created
     }
 }
+#endif
