@@ -39,6 +39,29 @@ final class CurioDatabase: Sendable {
             SpaceModelSchema.persistentModel,
             SemanticCacheEntrySchema.persistentModel,
         ])
+        if Self.isRunningUnderTesting {
+            let url = Self.testingStoreURL()
+            let configuration = ModelConfiguration(url: url)
+            do {
+                self.container = try ModelContainer(
+                    for: schema,
+                    migrationPlan: CurioMigrationPlan.self,
+                    configurations: [configuration]
+                )
+            } catch {
+                Self.deleteStore(at: url)
+                do {
+                    self.container = try ModelContainer(
+                        for: schema,
+                        migrationPlan: CurioMigrationPlan.self,
+                        configurations: [configuration]
+                    )
+                } catch {
+                    fatalError("Failed to open the temporary test store: \(error)")
+                }
+            }
+            return
+        }
         let storeURL = Self.storeURL()
         let configuration = ModelConfiguration(url: storeURL)
 
@@ -74,6 +97,23 @@ final class CurioDatabase: Sendable {
         }
     }
 
+    /// True when this process is an XCTest host. The library must not open Application Support.
+    static var isRunningUnderTesting: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil { return true }
+        return ProcessInfo.processInfo.arguments.contains { argument in
+            argument.contains("XCTest") || argument.contains("xctest")
+        }
+    }
+
+    /// A throwaway file under the temp directory, one folder per test process.
+    private static func testingStoreURL() -> URL {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("curio-test-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent(storeName)
+    }
+
     /// Resolves the on-disk store URL: `<Application Support>/curio_database`. Creates the Application
     /// Support directory if it does not yet exist (it is not guaranteed to exist on first launch).
     private static func storeURL() -> URL {
@@ -99,6 +139,12 @@ final class CurioDatabase: Sendable {
     /// Deletes the SwiftData store and its sidecar files (`-wal`, `-shm`) for the destructive
     /// DEBUG fallback. Best-effort — missing files are ignored.
     private static func deleteStore(at url: URL) {
+        let target = url.standardizedFileURL.path
+        let temp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        if isRunningUnderTesting && !target.hasPrefix(temp) {
+            logger.error("Refusing to delete a non-temporary store during tests: \(target, privacy: .public)")
+            return
+        }
         let fm = FileManager.default
         let sidecars = [url, url.appendingPathExtension("wal"), url.appendingPathExtension("shm")]
         for file in sidecars {
