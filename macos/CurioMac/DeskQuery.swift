@@ -167,19 +167,20 @@ struct DeskQuery: Equatable, Sendable {
 
     /// Start of `YYYY-MM-DD` in milliseconds, UTC. Nil when the text is not a real calendar day.
     static func day(_ text: String) -> Int64? {
-        let parts = text.split(separator: "-")
-        guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else {
             return nil
         }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
         var components = DateComponents()
-        components.calendar = Calendar(identifier: .gregorian)
-        components.timeZone = TimeZone(identifier: "UTC")
         components.year = year
         components.month = month
         components.day = day
-        guard let date = components.date, components.calendar?.dateComponents([.year, .month, .day], from: date).day == day else {
-            return nil
-        }
+        guard let date = calendar.date(from: components) else { return nil }
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        guard back.year == year, back.month == month, back.day == day else { return nil }
         return Int64(date.timeIntervalSince1970 * 1000)
     }
 }
