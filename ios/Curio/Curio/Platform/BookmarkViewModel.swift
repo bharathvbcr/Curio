@@ -879,7 +879,7 @@ final class BookmarkViewModel {
             if Task.isCancelled { return }
             await self.repository.backfillCategorySpaces(userId: userId)
             if Task.isCancelled { return }
-            self.organizeByEmbedding(announce: false)
+            self.runLibraryPipeline(limit: 25)
         }
 
         syncBookmarks(fetchNextPage: false)
@@ -1124,9 +1124,10 @@ final class BookmarkViewModel {
                         $0.id != bookmark.id && $0.sourceId == info.sourceId
                     }
 
-                    if existingWithSource != nil {
-                        await self.repository.incrementReferenceCount(sourceId: info.sourceId, userId: uid)
-                        await self.repository.deleteBookmarks(ids: [bookmark.id])
+                    if let existingWithSource {
+                        _ = await self.repository.mergeDuplicates(
+                            keeperId: existingWithSource.id, duplicateIds: [bookmark.id]
+                        )
                     } else {
                         await self.repository.updateSourceInfo(
                             id: bookmark.id,
@@ -1147,30 +1148,35 @@ final class BookmarkViewModel {
         }
     }
 
-    /// Resolves primary sources for up to 10 still-unresolved bookmarks with a URL. Per-bookmark
-    /// failures are non-fatal (logged, not aborting the batch). Port of `resolveNewSources`.
+    /// Resolves sources, embeds, applies rules, organizes, and exact-merges. The old
+    /// per-step bodies live in `LibraryPipeline`.
     func resolveNewSources() {
+        runLibraryPipeline(limit: 10)
+    }
+
+    func runLibraryPipeline(limit: Int = 25) {
+        guard let uid = userId else { return }
         launch { [weak self] in
             guard let self else { return }
-            let unresolved = self.rawBookmarks.filter { $0.sourceType == nil && $0.url != nil }
-            for bookmark in unresolved.prefix(10) {
-                do {
-                    try Task.checkCancellation()
-                    // Heavy resolution work runs in the actor-isolated SourceResolver (off the main
-                    // actor); the Kotlin `withContext(Dispatchers.IO)` hop is implicit here.
-                    let info = await self.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
-                    if let info {
-                        await self.repository.updateSourceInfo(
-                            id: bookmark.id, sourceType: info.sourceType, sourceId: info.sourceId,
-                            sourceTitle: info.sourceTitle, sourceAuthors: info.sourceAuthors,
-                            sourceAbstract: info.sourceAbstract, sourceExtra: info.sourceExtra
-                        )
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    Self.logger.warning("Source resolution failed for \(bookmark.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
+            let report = await LibraryPipeline.run(
+                userId: uid,
+                repository: self.repository,
+                bookmarks: self.rawBookmarks,
+                resolve: { bookmark in
+                    await self.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
+                },
+                embed: { bookmark in
+                    await self.embeddingService.embedDocument(bookmark)
+                },
+                modelReady: self.embeddingService.isOnDevice(),
+                cloudKeySet: self.xaiKeyConfigured,
+                limit: limit
+            )
+            if report.cancelled { return }
+            if report.failures > 0, let detail = self.embeddingService.lastError, report.embedded == 0, report.resolved == 0 {
+                self.syncState = .error(detail)
+            } else if report.embedded > 0 || report.resolved > 0 || report.filed > 0 {
+                self.syncState = .success(report.subtitle)
             }
         }
     }
@@ -1221,52 +1227,13 @@ final class BookmarkViewModel {
         }
     }
 
-    /// Embeds all unembedded bookmarks and auto-organises afterward. Port of `embedAllBookmarks`.
+    /// Embeds missing bookmarks through `LibraryPipeline` (on-device first, xAI only when a key is set).
     func embedAllBookmarks() {
-        launch { [weak self] in
-            guard let self else { return }
-            guard let uid = self.userId else {
-                self.syncState = .error("Sign in to embed bookmarks")
-                return
-            }
-            let batch = await self.repository.getAllUnembedded(userId: uid)
-            if batch.isEmpty {
-                self.syncState = .success("Nothing to embed — all bookmarks already have vectors")
-                return
-            }
-            let engine = self.embeddingService.isOnDevice() ? "on-device" : "xAI"
-            var succeeded = 0
-            var failed = 0
-            for (index, bookmark) in batch.enumerated() {
-                self.syncState = .loading("Embedding (\(engine))… \(index + 1)/\(batch.count)")
-                do {
-                    try Task.checkCancellation()
-                    guard let embedding = await self.embeddingService.embedDocument(bookmark) else {
-                        failed += 1
-                        continue
-                    }
-                    await self.repository.updateEmbedding(
-                        id: bookmark.id,
-                        embedding: VectorSearch.floatArrayToData(embedding)
-                    )
-                    succeeded += 1
-                } catch is CancellationError {
-                    return
-                } catch {
-                    failed += 1
-                    Self.logger.warning("Embedding generation failed for \(bookmark.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            if succeeded == 0 && failed > 0 {
-                let detail = self.embeddingService.lastError
-                    ?? "Embedding unavailable — generated 0 of \(failed) items"
-                self.syncState = .error(detail)
-            } else {
-                let suffix = failed > 0 ? " (\(failed) skipped)" : ""
-                self.syncState = .success("Embeddings generated for \(succeeded) items\(suffix)")
-                if succeeded > 0 { self.organizeByEmbedding(announce: true) }
-            }
+        guard userId != nil else {
+            syncState = .error("Sign in to embed bookmarks")
+            return
         }
+        runLibraryPipeline(limit: 500)
     }
 
     // MARK: - Citation export (BibTeX / RIS / CSL-JSON / Markdown)

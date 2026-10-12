@@ -432,16 +432,38 @@ actor BookmarkStore {
 
     /// `UPDATE … SET isFavorite WHERE id = ?`.
     func updateFavorite(id: String, isFavorite: Bool) {
-        guard let row = firstModel(id: id) else { return }
-        row.isFavorite = isFavorite
-        try? modelContext.save()
+        updateFavorite(ids: [id], isFavorite: isFavorite)
+    }
+
+    /// One save for a bulk star or unstar.
+    func updateFavorite(ids: [String], isFavorite: Bool) {
+        var changed = false
+        for id in ids {
+            guard let row = firstModel(id: id), row.isFavorite != isFavorite else { continue }
+            row.isFavorite = isFavorite
+            changed = true
+        }
+        if changed { try? modelContext.save() }
     }
 
     /// `UPDATE … SET isSavedForLater WHERE id = ?`.
     func updateSavedForLater(id: String, isSavedForLater: Bool) {
-        guard let row = firstModel(id: id) else { return }
-        row.isSavedForLater = isSavedForLater
-        try? modelContext.save()
+        updateSavedForLater(ids: [id], isSavedForLater: isSavedForLater)
+    }
+
+    /// One save for a bulk read-later change.
+    func updateSavedForLater(ids: [String], isSavedForLater: Bool) {
+        var changed = false
+        for id in ids {
+            guard let row = firstModel(id: id), row.isSavedForLater != isSavedForLater else { continue }
+            row.isSavedForLater = isSavedForLater
+            changed = true
+        }
+        if changed { try? modelContext.save() }
+    }
+
+    func embedding(id: String) -> Data? {
+        firstModel(id: id)?.embedding
     }
 
     /// `UPDATE … SET notes WHERE id = ?` (local-only; nil/blank clears at the repository boundary).

@@ -106,6 +106,23 @@ protocol BookmarkRepository: Sendable {
 
     func setSavedForLater(id: String, isSavedForLater: Bool) async
 
+    /// One write and one change notification for a bulk star or unstar.
+    func setFavorite(ids: [String], isFavorite: Bool) async
+
+    /// One write and one change notification for a bulk read-later change.
+    func setSavedForLater(ids: [String], isSavedForLater: Bool) async
+
+    /// Re-inserts bookmarks a delete removed, including embeddings so a restored
+    /// analyzed row is not treated as unembedded.
+    func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async
+
+    /// Folds `duplicateIds` into `keeperId` in one pass, then deletes the duplicates.
+    /// Returns the merged keeper, or nil when the keeper is missing.
+    func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark?
+
+    /// Stored embedding for one bookmark, used to snapshot undo of a delete.
+    func embedding(for id: String) async -> Data?
+
     /// Sets (or clears, when `notes` is nil/blank) the user's personal note. Local-only (never
     /// mirrored to cloud — CONVENTIONS Repository cross-cutting).
     func updateNotes(id: String, notes: String?) async
@@ -140,6 +157,9 @@ protocol BookmarkRepository: Sendable {
 
     /// Pins (or unpins) a Space so it floats to the top of the list.
     func setSpacePinned(id: String, pinned: Bool) async
+
+    /// Writes `sortIndex` from the order of `ids`. Pinned and unpinned groups are reordered separately.
+    func reorderSpaces(ids: [String]) async
 
     /// Files (or unfiles, when `spaceId` is nil) the given bookmarks into a Space.
     func assignToSpace(ids: [String], spaceId: String?) async

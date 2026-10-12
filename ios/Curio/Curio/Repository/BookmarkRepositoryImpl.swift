@@ -508,32 +508,50 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// (`min createdAt`) as canonical with `referenceCount = group.size`, bulk-deletes the rest.
     func deduplicateBySource(userId: String) async {
         let withSource = await store.getBookmarksWithSourceId(userId: userId)
-        // Group by sourceId (nil keys are possible if the store returns rows with sourceId == nil —
-        // but the store already filters `sourceId != nil`; we still mirror the Kotlin nil-guard).
         var grouped: [String?: [Bookmark]] = [:]
         for b in withSource { grouped[b.sourceId, default: []].append(b) }
 
-        var allDuplicateIds: [String] = []
         for (sourceId, group) in grouped {
             guard let sourceId, group.count > 1 else { continue }
             guard let canonical = group.min(by: { $0.createdAt < $1.createdAt }) else { continue }
-            let duplicateIds = group.filter { $0.id != canonical.id }.map { $0.id }
-            await store.updateSourceInfo(
-                id: canonical.id,
-                sourceType: canonical.sourceType?.rawValue,
-                sourceId: canonical.sourceId,
-                sourceTitle: canonical.sourceTitle,
-                sourceAuthors: canonical.sourceAuthors,
-                sourceAbstract: canonical.sourceAbstract,
-                sourceExtra: canonical.sourceExtra,
-                referenceCount: group.count
-            )
-            allDuplicateIds.append(contentsOf: duplicateIds)
-            Self.logger.debug("Deduped \(sourceId): kept \(canonical.id), removing \(duplicateIds.count) duplicate(s)")
+            let duplicateIds = group.filter { $0.id != canonical.id }.map(\.id)
+            _ = await mergeDuplicates(keeperId: canonical.id, duplicateIds: duplicateIds)
+            Self.logger.debug("Deduped \(sourceId): kept \(canonical.id), merging \(duplicateIds.count) duplicate(s)")
         }
-        // Single bulk delete — one DB op instead of N separate deletes in the loop.
-        if !allDuplicateIds.isEmpty { await store.deleteBookmarks(ids: allDuplicateIds) }
         notifyChange(userId: userId)
+    }
+
+    func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
+        let others = Array(Set(duplicateIds.filter { $0 != keeperId }))
+        guard let keeper = await store.getBookmarkById(id: keeperId) else { return nil }
+        if others.isEmpty { return keeper }
+        var duplicates: [Bookmark] = []
+        duplicates.reserveCapacity(others.count)
+        for id in others {
+            if let row = await store.getBookmarkById(id: id) { duplicates.append(row) }
+        }
+        guard !duplicates.isEmpty else { return keeper }
+        let merged = BookmarkMerge.fold(keeper: keeper, duplicates: duplicates)
+        await store.insertBookmarks([merged])
+        await store.deleteBookmarks(ids: duplicates.map(\.id))
+        notifyChange(userId: keeper.userId)
+        return merged
+    }
+
+    func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
+        guard !bookmarks.isEmpty else { return }
+        await store.insertBookmarks(bookmarks)
+        let updates = embeddings.map { ($0.key, $0.value) }
+        if !updates.isEmpty { await store.updateEmbeddings(updates: updates) }
+        var users = Set(bookmarks.map(\.userId))
+        for id in embeddings.keys {
+            if let row = await store.getBookmarkById(id: id) { users.insert(row.userId) }
+        }
+        for user in users { notifyChange(userId: user) }
+    }
+
+    func embedding(for id: String) async -> Data? {
+        await store.embedding(id: id)
     }
 
     // MARK: - Phase 10 — embeddings
@@ -579,15 +597,27 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     // MARK: - Phase 12 — personal curation
 
     func setFavorite(id: String, isFavorite: Bool) async {
-        await store.updateFavorite(id: id, isFavorite: isFavorite)
-        mirrorToCloud(id)
-        notifyChange(forBookmarkId: id)
+        await setFavorite(ids: [id], isFavorite: isFavorite)
     }
 
     func setSavedForLater(id: String, isSavedForLater: Bool) async {
-        await store.updateSavedForLater(id: id, isSavedForLater: isSavedForLater)
-        mirrorToCloud(id)
-        notifyChange(forBookmarkId: id)
+        await setSavedForLater(ids: [id], isSavedForLater: isSavedForLater)
+    }
+
+    func setFavorite(ids: [String], isFavorite: Bool) async {
+        let targets = Array(Set(ids))
+        guard !targets.isEmpty else { return }
+        await store.updateFavorite(ids: targets, isFavorite: isFavorite)
+        for id in targets { mirrorToCloud(id) }
+        notifyChange(forBookmarkIds: targets)
+    }
+
+    func setSavedForLater(ids: [String], isSavedForLater: Bool) async {
+        let targets = Array(Set(ids))
+        guard !targets.isEmpty else { return }
+        await store.updateSavedForLater(ids: targets, isSavedForLater: isSavedForLater)
+        for id in targets { mirrorToCloud(id) }
+        notifyChange(forBookmarkIds: targets)
     }
 
     /// Sets (or clears, when nil/blank) the user's personal note. Local-only — intentionally NOT
@@ -657,6 +687,23 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         )
         await spaceStore.upsertSpace(updated)
         notifySpaceChange(userId: existing.userId)
+    }
+
+    func reorderSpaces(ids: [String]) async {
+        let unique = ids.reduce(into: [String]()) { list, id in
+            if !list.contains(id) { list.append(id) }
+        }
+        guard !unique.isEmpty else { return }
+        var touchedUsers = Set<String>()
+        var pairs: [(String, Int)] = []
+        for (index, id) in unique.enumerated() {
+            if let space = await spaceStore.getSpaceById(id: id) {
+                touchedUsers.insert(space.userId)
+                pairs.append((id, index))
+            }
+        }
+        await spaceStore.setSortIndexes(pairs)
+        for user in touchedUsers { notifySpaceChange(userId: user) }
     }
 
     /// Deletes a Space. NO FK cascade — membership is manually nulled first so no bookmark points at

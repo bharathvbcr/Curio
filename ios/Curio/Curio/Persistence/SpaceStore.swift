@@ -85,6 +85,17 @@ actor SpaceStore {
         try? modelContext.save()
     }
 
+    /// Writes several sort indexes and saves once.
+    func setSortIndexes(_ pairs: [(String, Int)]) {
+        var changed = false
+        for (id, sortIndex) in pairs {
+            guard let row = firstModel(id: id), row.sortIndex != sortIndex else { continue }
+            row.sortIndex = sortIndex
+            changed = true
+        }
+        if changed { try? modelContext.save() }
+    }
+
     // MARK: - Private
 
     private func firstModel(id: String) -> SpaceModel? {
