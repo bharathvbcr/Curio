@@ -33,16 +33,28 @@ class DeleteLibraryCopyTest {
     }
 
     @Test
+    fun doesNotImplyACloudSyncToggleOrPromiseTheTypedTextIsAbsent() {
+        // Mirroring runs whenever anonymous Firebase auth succeeds; there is no setting to turn on.
+        // And a link-less manual bookmark stores a title that is a prefix of the typed text.
+        assertFalse(android, android.contains("when it is on"))
+        assertFalse(android, android.contains("not the text you typed"))
+    }
+
+    @Test
     fun doesNotClaimManualBookmarksAreUnrecoverable() {
         assertFalse(android, android.contains("manual bookmarks and notes cannot be recovered"))
     }
 
     @Test
-    fun saysManualBookmarksReturnFromCloudSyncWithoutTheirTextAndThatNotesAreLocalOnly() {
+    fun saysManualBookmarksReturnFromCloudSyncIfSyncedWithLinkAndTitleOnlyAndThatNotesAreLocalOnly() {
         assertTrue(android, android.contains("Bookmarks from X download again on the next sync."))
-        assertTrue(android, android.contains("Bookmarks you added yourself come back from cloud sync when it is on"))
-        assertTrue(android, android.contains("not the text you typed"))
-        assertTrue(android, android.contains("notes are stored only on this device and cannot be recovered"))
+        assertTrue(
+            android,
+            android.contains(
+                "Bookmarks you added yourself come back from cloud sync if they were synced, " +
+                    "with their link and title only; notes are stored only on this device and cannot be recovered."
+            )
+        )
         assertTrue(android, android.contains("Your Spaces themselves and your X session are unaffected."))
     }
 }
