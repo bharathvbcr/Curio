@@ -276,18 +276,54 @@ internal fun shareBookmark(context: android.content.Context, text: String, notif
     }
 }
 
+/**
+ * Escapes [raw] for use inside a JSON string literal per RFC 8259: `"` and `\` get a backslash,
+ * the control characters U+0000-U+001F use the short forms (`\b \t \n \f \r`) or `\u00xx`, and an
+ * unpaired surrogate (not representable in UTF-8) becomes `\udxxx`. Everything else, including
+ * `/`, U+007F and astral characters, passes through unchanged. The iOS twin
+ * (`CurioFormat.escapeJsonString`) emits identical output; the shared golden vectors pin both.
+ */
+internal fun escapeJsonString(raw: String): String {
+    val out = java.lang.StringBuilder(raw.length + 8)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        when {
+            c == '"' -> out.append("\\\"")
+            c == '\\' -> out.append("\\\\")
+            c == '\b' -> out.append("\\b")
+            c == '\u000C' -> out.append("\\f")
+            c == '\n' -> out.append("\\n")
+            c == '\r' -> out.append("\\r")
+            c == '\t' -> out.append("\\t")
+            c < ' ' -> out.append("\\u%04x".format(c.code))
+            Character.isHighSurrogate(c) && i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1]) -> {
+                out.append(c).append(raw[i + 1])
+                i++
+            }
+            Character.isSurrogate(c) -> out.append("\\u%04x".format(c.code))
+            else -> out.append(c)
+        }
+        i++
+    }
+    return out.toString()
+}
+
+/** The backup format folds a line feed in free text to a space, then escapes (see [escapeJsonString]). */
+private fun backupJsonText(raw: String): String = escapeJsonString(raw.replace("\n", " "))
+
 internal fun exportBackupJson(bookmarks: List<Bookmark>): String {
     val s = java.lang.StringBuilder()
     s.append("[\n")
     bookmarks.forEachIndexed { i, b ->
-        val cleanText = b.text.replace("\"", "\\\"").replace("\n", " ")
-        val cleanOcr = (b.ocrText ?: "").replace("\"", "\\\"").replace("\n", " ")
-        val cleanSummary = (b.summary ?: "").replace("\"", "\\\"").replace("\n", " ")
-        val cleanCategory = b.category ?: ""
-        val tagsJoined = b.tags.joinToString(",") { "\"$it\"" }
+        val cleanText = backupJsonText(b.text)
+        val cleanOcr = backupJsonText(b.ocrText ?: "")
+        val cleanSummary = backupJsonText(b.summary ?: "")
+        val cleanCategory = escapeJsonString(b.category ?: "")
+        val tagsJoined = b.tags.joinToString(",") { "\"${escapeJsonString(it)}\"" }
 
         s.append("  {\n")
-        s.append("    \"id\": \"${b.id}\",\n")
+        s.append("    \"id\": \"${escapeJsonString(b.id)}\",\n")
         s.append("    \"text\": \"$cleanText\",\n")
         s.append("    \"createdAt\": ${b.createdAt},\n")
         s.append("    \"ocrText\": \"$cleanOcr\",\n")

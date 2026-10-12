@@ -318,27 +318,59 @@ enum CurioFormat {
 
     // MARK: - Backup exports (byte-faithful)
 
+    /// Escapes `raw` for use inside a JSON string literal per RFC 8259: `"` and `\` get a backslash,
+    /// U+0000-U+001F use the short forms (`\b \t \n \f \r`) or `\u00xx`; everything else, including
+    /// `/`, U+007F and astral characters, passes through unchanged. The Android twin
+    /// (`escapeJsonString`) emits identical output.
+    static func escapeJsonString(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.utf8.count + 8)
+        for scalar in raw.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\u{08}": out += "\\b"
+            case "\u{0C}": out += "\\f"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Free text in the backup folds a line feed to a space, then escapes.
+    private static func backupJsonText(_ raw: String) -> String {
+        escapeJsonString(raw.replacingOccurrences(of: "\n", with: " "))
+    }
+
     /// Exports the library as a hand-rolled JSON array. **Byte-faithful** port of
     /// `exportBackupJson(bookmarks)` (CONVENTIONS §10 export byte-fidelity).
     ///
-    /// The escaping is exactly the Kotlin's: `"` → `\"`, newlines → space, for text/ocr/summary;
-    /// `category` is emitted raw (empty string when nil); tags are quoted and comma-joined. The
-    /// whitespace/indentation/trailing-comma layout is preserved character-for-character.
+    /// Every string is escaped per RFC 8259 (``escapeJsonString``), so the file parses for any
+    /// library content. Line feeds in text/ocr/summary are still folded to a space (the long-standing
+    /// backup format); `category` is empty when nil; tags are quoted and comma-joined. The
+    /// whitespace/indentation/trailing-comma layout is preserved character-for-character, so inputs
+    /// that were already valid export byte-identically. Twin: Android `exportBackupJson`; the shared
+    /// golden vectors in `BackupJsonExportTests` / `BackupJsonExportTest` pin both.
     static func exportBackupJson(_ bookmarks: [Bookmark]) -> String {
         var s = ""
         s.append("[\n")
         for (i, b) in bookmarks.enumerated() {
-            let cleanText = b.text.replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanOcr = (b.ocrText ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanSummary = (b.summary ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanCategory = b.category ?? ""
-            let tagsJoined = b.tags.map { "\"\($0)\"" }.joined(separator: ",")
+            let cleanText = backupJsonText(b.text)
+            let cleanOcr = backupJsonText(b.ocrText ?? "")
+            let cleanSummary = backupJsonText(b.summary ?? "")
+            let cleanCategory = escapeJsonString(b.category ?? "")
+            let tagsJoined = b.tags.map { "\"\(escapeJsonString($0))\"" }.joined(separator: ",")
 
             s.append("  {\n")
-            s.append("    \"id\": \"\(b.id)\",\n")
+            s.append("    \"id\": \"\(escapeJsonString(b.id))\",\n")
             s.append("    \"text\": \"\(cleanText)\",\n")
             s.append("    \"createdAt\": \(b.createdAt),\n")
             s.append("    \"ocrText\": \"\(cleanOcr)\",\n")
