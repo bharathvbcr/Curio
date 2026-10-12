@@ -151,7 +151,7 @@ struct CurioApp: App {
         // Assemble the on-device-only embedding backfill + link sweep from container nodes. The
         // indexer takes the **on-device-only** provider (never the cloud selector) so the background
         // backfill can't fall back to cloud (CONVENTIONS §9 PRIVACY RULE). The sweeper reads the
-        // device-wide store directly and mirrors deletions to Firestore.
+        // device-wide store directly and deletes through the repository (local + cloud + notify).
         let indexer = EmbeddingIndexer(
             onDeviceEmbeddingProvider: environment.onDeviceEmbeddingProvider,
             bookmarkRepository: repository,
@@ -159,7 +159,7 @@ struct CurioApp: App {
         )
         let sweeper = LinkSweeper(
             store: environment.bookmarkStore,
-            cloudMirror: FirestoreDeleteMirror(mirror: environment.firebaseSyncManager)
+            deleter: RepositoryDeleter(repository: repository)
         )
         // The coordinator surfaces sweep/index runs in the ONE unified Live Activity shared with the
         // rest of the graph (sync/digest feed the same manager from the ViewModel).
