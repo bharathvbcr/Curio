@@ -19,7 +19,8 @@ import FirebaseAuth
 ///   backend).
 /// - Minimal push map (id/userId/createdAt/updatedAt/flags/spaceId/sourceType/sourceId/title/url)
 ///   vs richer pull (full mapping with safe defaults) — the asymmetry keeps PII/content on-device.
-/// - `serverTimestamp()` on push; CSV `tags` split + `SourceType(rawValue:)`-guarded on pull.
+/// - `serverTimestamp()` on push; on pull the pure `CloudBookmarkMapping` owner-filters, decodes
+///   `tags` through `TagCodec` and guards `SourceType(rawValue:)`.
 /// - 500-doc chunking for batch push/delete.
 /// - Resilient: every op is wrapped in do/catch that logs and swallows (never throws). The 15s
 ///   bound is applied by the Repository's `withTimeout` wrapper around these calls.
@@ -144,8 +145,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
 
     // MARK: - Pull
 
-    /// Port of `pullBookmarks`. Full mapping with safe defaults; CSV `tags` split; `SourceType`
-    /// guarded; resilient → `[]`.
+    /// Port of `pullBookmarks`. Full mapping with safe defaults via `CloudBookmarkMapping` (owner
+    /// filter, `TagCodec` tags, `SourceType`-guarded); resilient → `[]`.
     func pullBookmarks(userId: String) async -> [Bookmark] {
         guard let authUid = await ensureAuthenticated() else {
             Self.logger.warning("Skipping Firestore op: not authenticated")
@@ -154,68 +155,11 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
         guard let db = firestoreInstance else { return [] }
         do {
             let snapshot = try await userBookmarks(db, authUid).getDocuments()
-            return snapshot.documents.compactMap { Self.bookmark(from: $0.data(), userId: userId) }
+            return snapshot.documents.compactMap { CloudBookmarkMapping.bookmark(fromFields: $0.data(), userId: userId) }
         } catch {
             Self.logger.error("Error pulling user \(userId) bookmarks from Firestore")
             return []
         }
-    }
-
-    /// Maps one Firestore document's fields to a `Bookmark`; `nil` when the doc has no `id`.
-    /// Port of the Kotlin `mapDocument`. Static and Firestore-free so the mapping is unit-testable.
-    ///
-    /// `savedAt` missing-field rule (identical on Android, `FirebaseSyncManager.mapDocument`): an
-    /// absent field reads as `0` — the local "unset" sentinel — and is never back-filled from
-    /// `createdAt`. Readers already resolve date-added as `savedAt != 0 ? savedAt : createdAt`
-    /// (`Bookmark.addedAt`), so display is identical, whereas a fabricated non-zero value would
-    /// stick (pull reconciliation keeps any non-zero local `savedAt`, blocking a real date from
-    /// another copy) and pollute `SavedAtAssigner`'s oldest/newest anchors with old tweet times.
-    static func bookmark(from data: [String: Any], userId: String) -> Bookmark? {
-        guard let id = data["id"] as? String else { return nil }
-        let text = (data["text"] as? String) ?? ""
-        let createdAt = Self.long(data["createdAt"]) ?? Int64(Date().timeIntervalSince1970 * 1000)
-        let savedAt = Self.long(data["savedAt"]) ?? 0
-
-        let tagCsv = (data["tags"] as? String) ?? ""
-        let tags = tagCsv
-            .split(separator: ",", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let isOcrScheduled = (data["isOcrScheduled"] as? Bool) ?? false
-        let isAnalyzed = (data["isAnalyzed"] as? Bool) ?? false
-
-        let srcType = (data["sourceType"] as? String).flatMap { SourceType(rawValue: $0) }
-
-        return Bookmark(
-            id: id,
-            text: text,
-            createdAt: createdAt,
-            userId: userId,
-            title: data["title"] as? String,
-            url: data["url"] as? String,
-            summary: data["summary"] as? String,
-            tags: tags,
-            category: data["category"] as? String,
-            imageUrl: data["imageUrl"] as? String,
-            ocrText: data["ocrText"] as? String,
-            isOcrScheduled: isOcrScheduled,
-            isAnalyzed: isAnalyzed,
-            sourceType: srcType,
-            sourceId: data["sourceId"] as? String,
-            sourceTitle: data["sourceTitle"] as? String,
-            sourceAuthors: data["sourceAuthors"] as? String,
-            sourceAbstract: data["sourceAbstract"] as? String,
-            sourceExtra: data["sourceExtra"] as? String,
-            referenceCount: Self.long(data["referenceCount"]).map { Int($0) } ?? 1,
-            entities: data["entities"] as? String,
-            isDeepAnalyzed: (data["isDeepAnalyzed"] as? Bool) ?? false,
-            deepSummary: data["deepSummary"] as? String,
-            isFavorite: (data["isFavorite"] as? Bool) ?? false,
-            isSavedForLater: (data["isSavedForLater"] as? Bool) ?? false,
-            spaceId: data["spaceId"] as? String,
-            savedAt: savedAt
-        )
     }
 
     // MARK: - Delete
@@ -241,20 +185,6 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
             }
         } catch {
             Self.logger.error("Failed to batch-delete bookmarks from Firestore")
-        }
-    }
-
-    // MARK: - Helpers
-
-    /// Mirrors Firestore `getLong(...)` tolerance — coerces `NSNumber`/`Int64`/`Int`/`Double` to
-    /// `Int64`, else nil.
-    private static func long(_ value: Any?) -> Int64? {
-        switch value {
-        case let number as NSNumber: return number.int64Value
-        case let value as Int64: return value
-        case let value as Int: return Int64(value)
-        case let value as Double: return Int64(value)
-        default: return nil
         }
     }
 }
