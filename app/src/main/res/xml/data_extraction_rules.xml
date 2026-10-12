@@ -6,10 +6,13 @@
    and it also holds the X userId/username in cleartext. The Room database (curio_database)
    is excluded from both too, on purpose (privacy, commit 0e15273): it holds the user's
    private library - notes, OCR text, AI summaries, Space membership - which must not leave the
-   device through Google Drive backup or a device transfer. Its SQLite write-ahead-log
-   sidecars (-wal, -shm) are excluded alongside it so a partial copy of the database can
-   never be restored. The library is rebuilt from X on the next sync; manual bookmarks and
-   notes exist only on the device.
+   device through Google Drive backup or a device transfer. Its SQLite sidecars (-wal, -shm,
+   and the -journal Room uses in TRUNCATE mode on low-RAM devices) are excluded alongside it so
+   a partial copy of the database can never be restored. The library is rebuilt from X on the
+   next sync. Manual bookmarks are mirrored to Firestore (link, title and flags, never the typed
+   text or notes) whenever anonymous Firebase auth succeeds - there is no cloud-sync setting -
+   and come back on the next cloud pull if they were synced; notes are never mirrored, so they
+   exist only on the device. A link-less manual bookmark's title is a prefix of its typed text.
 -->
 <data-extraction-rules>
     <cloud-backup>
@@ -17,11 +20,13 @@
         <exclude domain="database" path="curio_database"/>
         <exclude domain="database" path="curio_database-wal"/>
         <exclude domain="database" path="curio_database-shm"/>
+        <exclude domain="database" path="curio_database-journal"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/curio_tokens.preferences_pb"/>
         <exclude domain="database" path="curio_database"/>
         <exclude domain="database" path="curio_database-wal"/>
         <exclude domain="database" path="curio_database-shm"/>
+        <exclude domain="database" path="curio_database-journal"/>
     </device-transfer>
 </data-extraction-rules>

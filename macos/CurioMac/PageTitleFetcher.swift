@@ -50,10 +50,11 @@ enum PageTitleFetcher {
         }
     }
 
-    /// The same test for the first request and for every redirect hop.
+    /// The same test for the first request and for every redirect hop: https, on a public host, so a
+    /// pasted or redirected link can never make the desk probe loopback or the user's LAN.
     static func isFetchable(_ url: URL?) -> Bool {
         guard let url, url.scheme?.lowercased() == "https" else { return false }
-        return true
+        return PublicHostPolicy.isPublicHTTPURL(url)
     }
 
     /// Declines a redirect the fetcher would not have started, so the 3xx itself is the answer.

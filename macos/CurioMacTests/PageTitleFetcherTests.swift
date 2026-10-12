@@ -173,6 +173,30 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(TitleStubProtocol.hits("downgraded.example") == 0)
     }
 
+    @Test func loopbackAndPrivateNetworkHostsAreNeverRequested() async {
+        let targets: [(url: String, host: String)] = [
+            ("https://127.0.0.1/", "127.0.0.1"),
+            ("https://192.168.1.1/", "192.168.1.1"),
+            ("https://[::1]/", "::1"),
+            ("https://printer.local/", "printer.local"),
+        ]
+        for target in targets {
+            TitleStubProtocol.serve(target.host, .page(status: 200, body: html("Secret")))
+            let title = await PageTitleFetcher.title(for: target.url, session: stubSession())
+            #expect(title == nil, "\(target.url) was fetched")
+            #expect(TitleStubProtocol.hits(target.host) == 0, "\(target.url) reached the network")
+        }
+    }
+
+    @Test func aRedirectIntoAPrivateHostIsRefusedBeforeItIsRequested() async {
+        TitleStubProtocol.serve("lan-hop.example", .redirect(to: "https://10.0.0.1/admin"))
+        TitleStubProtocol.serve("10.0.0.1", .page(status: 200, body: html("Router")))
+        let title = await PageTitleFetcher.title(for: "https://lan-hop.example/", session: stubSession())
+        #expect(title == nil)
+        #expect(TitleStubProtocol.hits("lan-hop.example") == 1)
+        #expect(TitleStubProtocol.hits("10.0.0.1") == 0)
+    }
+
     @Test func aSlowDripIsCutOffByTheResourceDeadline() async {
         TitleStubProtocol.serve("drip.example", .drip)
         let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 1)

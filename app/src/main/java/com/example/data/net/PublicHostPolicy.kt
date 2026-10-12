@@ -11,9 +11,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  *
  * A URL is public only when ALL of these hold (anything that cannot be parsed is rejected):
  * - the scheme is `http` or `https`;
- * - the host is non-empty (a trailing dot is ignored, case is ignored);
- * - the host is NOT `localhost`, `*.localhost` or `*.local`, and has at least one dot (a
- *   single-label name such as `nas` only ever resolves on a private network);
+ * - the host is non-empty and at most 253 characters (a trailing dot is ignored, case is ignored);
+ * - the host uses only `[a-z0-9.-]` after lowercasing (IPv6 literals: hex digits, `:` and the
+ *   `.` of an embedded IPv4 tail) — so a host that was percent-decoded or mapped into NUL, `/`,
+ *   space, tab, `\`, `%`, `_` or non-ASCII characters is refused, never interpreted;
+ * - the host is NOT `localhost`, `*.localhost`, `*.local`, `*.home.arpa`, `*.internal` or `*.lan`,
+ *   and has at least one dot (a single-label name such as `nas` only ever resolves on a private
+ *   network); IDN hosts are expected in their punycode form, which is what URL parsers return;
  * - an IPv4 literal is NOT in 0.0.0.0/8, 10/8, 100.64/10 (carrier-grade NAT), 127/8,
  *   169.254/16 (link-local), 172.16/12, 192.168/16, or 224.0.0.0/4 and above (multicast,
  *   reserved, broadcast);
@@ -46,13 +50,18 @@ object PublicHostPolicy {
         var host = rawHost.lowercase()
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length - 1)
         host = host.trimEnd('.')
-        if (host.isEmpty()) return false
+        if (host.isEmpty() || host.length > MAX_HOST_LENGTH) return false
 
-        if (host.contains(':')) {
+        // A URL parser may hand over a host that was percent-decoded (`%00`, `%2F`, `%20`, `%5C`) or
+        // IDNA-mapped; anything beyond plain ASCII hostname / IPv6 characters is not a host to trust.
+        val isIPv6 = host.contains(':')
+        if (!host.all { if (isIPv6) it.isIPv6Char() else it.isHostnameChar() }) return false
+
+        if (isIPv6) {
             val bytes = parseIPv6(host) ?: return false
             return isPublicIPv6(bytes)
         }
-        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false
+        if (host == "localhost" || NON_PUBLIC_SUFFIXES.any { host.endsWith(it) }) return false
 
         val lastLabel = host.substringAfterLast('.')
         if (isNumericLabel(lastLabel)) {
@@ -61,6 +70,16 @@ object PublicHostPolicy {
         }
         return host.contains('.')
     }
+
+    /** Longest DNS name (without the trailing dot). */
+    private const val MAX_HOST_LENGTH = 253
+
+    /** Names that only ever resolve on a private network: `localhost`, mDNS, RFC 8375, RFC 6761-style and LAN conventions. */
+    private val NON_PUBLIC_SUFFIXES = listOf(".localhost", ".local", ".home.arpa", ".internal", ".lan")
+
+    private fun Char.isHostnameChar(): Boolean = this in 'a'..'z' || this in '0'..'9' || this == '.' || this == '-'
+
+    private fun Char.isIPv6Char(): Boolean = this in '0'..'9' || this in 'a'..'f' || this == ':' || this == '.'
 
     // ── IPv4 ────────────────────────────────────────────────────────────────
 

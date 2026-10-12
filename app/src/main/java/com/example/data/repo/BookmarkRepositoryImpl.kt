@@ -7,6 +7,7 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.BuildConfig
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.MANUAL_BOOKMARK_ID_PREFIX
 import com.example.data.local.SQLITE_IN_CHUNK
 import com.example.data.local.SourceFoldPlan
 import com.example.data.local.SpaceDao
@@ -97,7 +98,7 @@ class BookmarkRepositoryImpl(
         // the X sync (the cause of "synchronizing loads continuously").
         private const val FIREBASE_TIMEOUT_MS = 15_000L
         // Prefix for IDs generated for bookmarks added manually (not from the X API).
-        private const val MANUAL_BOOKMARK_PREFIX = "manual_"
+        private const val MANUAL_BOOKMARK_PREFIX = MANUAL_BOOKMARK_ID_PREFIX
         // Prefix for IDs generated for user-created Spaces.
         private const val SPACE_ID_PREFIX = "space_"
         // Synthetic `existingSavedAt` keys carrying the library's stored savedAt extremes into

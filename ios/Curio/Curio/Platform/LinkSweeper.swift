@@ -24,6 +24,8 @@ import os
 ///   confirming GET**. Any thrown error / connection failure / other status leaves the bookmark
 ///   intact — a transient offline blip must never silently delete the user's data (CONVENTIONS §9
 ///   "Definitive-vs-transient deletion"). A redirect into a non-public host is not followed;
+/// - re-reads the row right before deleting and skips it if it became curated or its URL changed
+///   while the cycle was running;
 /// - deletes through the injected `Deleter` — in production the repository, so the local delete,
 ///   the best-effort cloud delete and the change notification all happen in one place.
 ///
@@ -113,7 +115,7 @@ actor LinkSweeper {
             onProgress(index, total)
             lastChecked = entry.bookmark.id
 
-            if await checkUrlIsBroken(entry.url) {
+            if await checkUrlIsBroken(entry.url), await isStillSweepable(entry) {
                 Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
                 await deleter.deleteBookmarks(ids: [entry.bookmark.id])
 
@@ -139,6 +141,15 @@ actor LinkSweeper {
         let start = defaults.string(forKey: Self.cursorKey)
             .flatMap { cursor in sweepable.firstIndex { $0.bookmark.id > cursor } } ?? 0
         return (0..<min(maxChecksPerCycle, sweepable.count)).map { sweepable[(start + $0) % sweepable.count] }
+    }
+
+    /// The batch is chosen minutes before its rows are deleted, so a row the user starred, noted,
+    /// filed or re-pointed meanwhile must be re-read and re-checked immediately before the delete.
+    /// (The check and the deleter's own delete are two store hops, not one transaction — the window
+    /// is milliseconds, not the minutes of a cycle.)
+    private func isStillSweepable(_ entry: (bookmark: Bookmark, url: URL)) async -> Bool {
+        guard let current = await store.getBookmarkById(id: entry.bookmark.id) else { return false }
+        return Self.sweepableURL(current) == entry.url
     }
 
     /// The row's URL when the sweeper may check (and so possibly delete) it, else nil.
