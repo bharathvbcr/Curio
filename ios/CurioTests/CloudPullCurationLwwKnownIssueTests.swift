@@ -70,8 +70,12 @@ struct CloudPullCurationLwwKnownIssueTests {
     @Test("KNOWN ISSUE ft-7e89: a newer note and Space from another device are not adopted")
     func newerNoteAndSpaceAreNotAdopted() async throws {
         let merged = try await pull(cloud: deviceBEditedCloudRow())
-        withKnownIssue("ft-7e89: cloud pull keeps local notes/spaceId unconditionally") {
+        // Separate blocks: notes may stay local pending a privacy decision, so LWW could land for
+        // spaceId alone — each tripwire must fire on its own.
+        withKnownIssue("ft-7e89: cloud pull keeps local notes unconditionally") {
             #expect(merged.notes == "B-new", "notes edited later on device B must be adopted")
+        }
+        withKnownIssue("ft-7e89: cloud pull keeps local spaceId unconditionally") {
             #expect(merged.spaceId == "space_B", "spaceId edited later on device B must be adopted")
         }
     }

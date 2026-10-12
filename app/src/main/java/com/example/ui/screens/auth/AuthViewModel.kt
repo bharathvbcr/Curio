@@ -21,7 +21,9 @@ import kotlinx.coroutines.launch
 class AuthViewModel(
     private val loginUseCase: LoginUseCase,
     private val authRepository: AuthRepository,
-    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    // No default: a fresh SavedStateHandle() is detached from the saved-state registry, so the PKCE
+    // challenge would silently stop surviving process death. Koin injects the real handle.
+    private val savedStateHandle: SavedStateHandle,
     private val clock: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
@@ -129,7 +131,7 @@ class AuthViewModel(
         }
 
         // A stamp far in the future means the wall clock jumped back by more than a sync
-        // correction (the handle is app-private, so this is clock sanity, not tamper defence):
+        // correction (only the OS holds the saved-state bundle, so this is clock sanity, not tamper defence):
         // fail closed rather than let such a challenge outlive its window.
         val age = clock() - timestamp
         if (age < -CLOCK_SKEW_TOLERANCE_MS || age > CHALLENGE_MAX_AGE_MS) {
@@ -139,7 +141,7 @@ class AuthViewModel(
         }
 
         // A mismatch rejects this redirect but keeps the genuine in-flight challenge: the
-        // `curio-oauth://` scheme is claimable by any app, so a forged redirect must not be able
+        // exported BROWSABLE `curio-oauth://` filter lets any app or web page send one, so a forged redirect must not be able
         // to cancel the user's real sign-in. State is unguessable and the challenge expires.
         if (state != stateParam) {
             onResult(Result.failure(Exception("State parameters do not match of active security transaction")))
