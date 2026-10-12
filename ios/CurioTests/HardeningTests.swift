@@ -84,8 +84,9 @@ struct HardeningTests {
         }
         defer { StubURLProtocol.handler = nil }
 
+        let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -101,8 +102,9 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         // The spy stands in for the repository: it deletes from the store the way the real one does.
+        let suite = TestDefaultsSuite()
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -117,8 +119,9 @@ struct HardeningTests {
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
+        let suite = TestDefaultsSuite()
         let spy = MirrorSpy() // records, deletes nothing
-        let sweeper = LinkSweeper(store: store, deleter: spy, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: spy, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         #expect(spy.deleted == ["dead2"])
@@ -396,8 +399,9 @@ struct HardeningTests {
         StubURLProtocol.handler = { _ in .fail(URLError(.notConnectedToInternet)) }
         defer { StubURLProtocol.handler = nil }
 
+        let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -415,8 +419,9 @@ struct HardeningTests {
         StubURLProtocol.handler = { _ in .status(200) }
         defer { StubURLProtocol.handler = nil }
 
+        let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
