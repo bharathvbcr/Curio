@@ -9,7 +9,9 @@
    device through Google Drive backup or a device transfer. Its SQLite sidecars (-wal, -shm,
    and the -journal Room uses in TRUNCATE mode on low-RAM devices) are excluded alongside it so
    a partial copy of the database can never be restored. The library is rebuilt from X on the
-   next sync; manual bookmarks and notes exist only on the device.
+   next sync. Manual bookmarks are mirrored to Firestore (link, title and flags, not the typed
+   text) and come back on the next cloud pull when cloud sync is on; notes are never mirrored,
+   so they exist only on the device.
 -->
 <data-extraction-rules>
     <cloud-backup>
