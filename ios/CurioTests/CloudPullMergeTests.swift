@@ -118,6 +118,15 @@ struct CloudPullMergeTests {
         #expect(merged.notes == "mine")
     }
 
+    /// Intentional deviation from Android, which copies the cloud `createdAt`: `createdAt` is also
+    /// the manual-reorder key, a pulled document without the field defaults it to "now", and a
+    /// failed mirror leaves the cloud value stale. Local wins, like every other local-curation field.
+    @Test func localCreatedAtWinsOverTheCloudValue() {
+        let localRow = Bookmark(id: "b1", text: "body", createdAt: 500, userId: "u1")
+        let cloudRow = Bookmark(id: "b1", text: "body", createdAt: 9_999_999_999_999, userId: "u1")
+        #expect(merge(local: localRow, cloud: cloudRow).createdAt == 500)
+    }
+
     @Test func savedAtNeverOverwritesNonZeroLocalWithCloudValue() {
         #expect(merge(local: local(savedAt: 500), cloud: local(savedAt: 0)).savedAt == 500)
         #expect(merge(local: local(savedAt: 500), cloud: local(savedAt: 900)).savedAt == 500)
