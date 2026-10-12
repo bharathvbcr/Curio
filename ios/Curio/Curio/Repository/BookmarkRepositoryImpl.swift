@@ -24,8 +24,8 @@ import os
 ///   X error (X-authoritative precedence).
 ///
 /// Fidelity invariants preserved (CONVENTIONS §7, §10, Repository cross-cutting):
-/// - merge-bias asymmetry (cloud pull = "fresh" wins for content fields but keeps local
-///   curation/embedding; X fetch = local wins for AI-enriched fields);
+/// - merge-bias asymmetry (cloud pull = local wins, cloud only fills blank gaps; X fetch = fresh
+///   wins for media/author, local wins for AI-enriched fields);
 /// - X-authoritative sync precedence (a Firebase-only "success" never masks an X failure);
 /// - single-use rotated refresh token (serialize + re-read stored token + persist rotated);
 /// - 429 epoch-seconds math in two places (`Int64`, `> 1_000_000` ⇒ absolute else relative,
@@ -181,14 +181,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             let freshIds = cloud.map { $0.id }
             let existing = await store.getBookmarksByIds(ids: freshIds)
             let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            // Merge unconditionally, preferring non-null *cloud (fresh)* fields but keeping local
-            // curation / embedding / Space / notes (TODO last-writer-wins is not yet possible —
-            // no `updatedAt` column). This is the cloud-pull half of the merge-bias asymmetry.
-            let merged = cloud.map { fresh -> Bookmark in
-                guard let existing = existingMap[fresh.id] else { return fresh }
-                return mergeCloudPull(fresh: fresh, existing: existing, userId: userId)
-            }
-            await store.insertBookmarks(merged)
+            let merged = Self.mergeCloudPull(existingById: existingMap, fresh: cloud, userId: userId)
+            if !merged.isEmpty { await store.insertBookmarks(merged) }
         }
         firebaseSyncSuccess = true
 
@@ -1174,39 +1168,70 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     // MARK: - Private — merge bias (asymmetric)
 
-    /// Cloud-pull merge: cloud (fresh) wins for content/AI fields where non-nil, OR-accumulate flags,
-    /// but local curation/embedding/Space/notes are kept. Mirrors the Kotlin `fresh.copy(...)` in the
-    /// Firebase-pull branch.
-    private func mergeCloudPull(fresh: Bookmark, existing: Bookmark, userId: String) -> Bookmark {
+    /// Local value wins; the cloud value only fills a gap. A blank local value (nil, empty or
+    /// whitespace) yields to a non-blank cloud one, and a blank cloud value never erases local
+    /// content. The push payload omits several fields by design (body text, author, alt text), so a
+    /// pulled document is routinely blank where the local row is rich. Port of Android `pick`.
+    private static func pick(_ local: String?, _ cloud: String?) -> String? {
+        func isBlank(_ s: String?) -> Bool { s?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true }
+        if isBlank(local), !isBlank(cloud) { return cloud }
+        return local ?? cloud
+    }
+
+    /// Pure reconciliation of one cloud pull against the local rows (port of Android
+    /// `mergeCloudPull`). Contract:
+    /// - A cloud-only row is materialised only when it carries displayable content (text, title or
+    ///   url): the push payload omits body text, so a row empty on all three is an orphaned
+    ///   tombstone that would otherwise be re-inserted as an empty card.
+    /// - For a row that exists locally the LOCAL side wins (there is no `updatedAt` column, so
+    ///   recency cannot be compared): content fields use [pick]; `isFavorite` / `isSavedForLater`
+    ///   keep the local value (explicit user intent; an OR-merge resurrected unfavourited items
+    ///   forever); `isDeepAnalyzed` / `isOcrScheduled` / `isAnalyzed` are monotonic; `referenceCount`
+    ///   takes the max; `spaceId`, `notes`, `createdAt` (the manual-reorder key) and a non-zero
+    ///   `savedAt` are local-only and never overwritten.
+    /// This is the cloud-pull half of the merge-bias asymmetry (see [mergeXFetch]).
+    static func mergeCloudPull(existingById: [String: Bookmark], fresh: [Bookmark], userId: String) -> [Bookmark] {
+        fresh.compactMap { cloud in
+            guard let existing = existingById[cloud.id] else {
+                let displayable = !cloud.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !(cloud.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    || !(cloud.url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                return displayable ? cloud : nil
+            }
+            return mergeCloudPull(fresh: cloud, existing: existing, userId: userId)
+        }
+    }
+
+    static func mergeCloudPull(fresh: Bookmark, existing: Bookmark, userId: String) -> Bookmark {
         Bookmark(
             id: fresh.id,
-            text: fresh.text,
-            createdAt: fresh.createdAt,
+            text: pick(existing.text, fresh.text) ?? "",
+            createdAt: existing.createdAt,
             userId: userId,
-            title: fresh.title,
-            url: fresh.url,
-            summary: fresh.summary ?? existing.summary,
-            tags: fresh.tags.isEmpty ? existing.tags : fresh.tags,
-            category: fresh.category ?? existing.category,
-            imageUrl: fresh.imageUrl ?? existing.imageUrl,
-            ocrText: fresh.ocrText ?? existing.ocrText,
-            isOcrScheduled: fresh.isOcrScheduled || existing.isOcrScheduled,
-            isAnalyzed: fresh.isAnalyzed || existing.isAnalyzed,
-            sourceType: fresh.sourceType ?? existing.sourceType,
-            sourceId: fresh.sourceId ?? existing.sourceId,
-            sourceTitle: fresh.sourceTitle ?? existing.sourceTitle,
-            sourceAuthors: fresh.sourceAuthors ?? existing.sourceAuthors,
-            sourceAbstract: fresh.sourceAbstract ?? existing.sourceAbstract,
-            sourceExtra: fresh.sourceExtra,
-            referenceCount: fresh.referenceCount,
-            entities: fresh.entities ?? existing.entities,
-            isDeepAnalyzed: fresh.isDeepAnalyzed,
-            deepSummary: fresh.deepSummary,
-            isFavorite: existing.isFavorite || fresh.isFavorite,
-            isSavedForLater: existing.isSavedForLater || fresh.isSavedForLater,
-            authorName: fresh.authorName,
-            authorUsername: fresh.authorUsername,
-            imageAltText: fresh.imageAltText,
+            title: pick(existing.title, fresh.title),
+            url: pick(existing.url, fresh.url),
+            summary: pick(existing.summary, fresh.summary),
+            tags: existing.tags.isEmpty ? fresh.tags : existing.tags,
+            category: pick(existing.category, fresh.category),
+            imageUrl: pick(existing.imageUrl, fresh.imageUrl),
+            ocrText: pick(existing.ocrText, fresh.ocrText),
+            isOcrScheduled: existing.isOcrScheduled || fresh.isOcrScheduled,
+            isAnalyzed: existing.isAnalyzed || fresh.isAnalyzed,
+            sourceType: existing.sourceType ?? fresh.sourceType,
+            sourceId: existing.sourceId ?? fresh.sourceId,
+            sourceTitle: pick(existing.sourceTitle, fresh.sourceTitle),
+            sourceAuthors: pick(existing.sourceAuthors, fresh.sourceAuthors),
+            sourceAbstract: pick(existing.sourceAbstract, fresh.sourceAbstract),
+            sourceExtra: pick(existing.sourceExtra, fresh.sourceExtra),
+            referenceCount: max(existing.referenceCount, fresh.referenceCount),
+            entities: pick(existing.entities, fresh.entities),
+            isDeepAnalyzed: existing.isDeepAnalyzed || fresh.isDeepAnalyzed,
+            deepSummary: pick(existing.deepSummary, fresh.deepSummary),
+            isFavorite: existing.isFavorite,
+            isSavedForLater: existing.isSavedForLater,
+            authorName: pick(existing.authorName, fresh.authorName),
+            authorUsername: pick(existing.authorUsername, fresh.authorUsername),
+            imageAltText: pick(existing.imageAltText, fresh.imageAltText),
             spaceId: existing.spaceId,
             notes: existing.notes,
             savedAt: existing.savedAt != 0 ? existing.savedAt : fresh.savedAt
