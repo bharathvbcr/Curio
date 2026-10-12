@@ -235,7 +235,18 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         if cloudBookmarks == nil {
             Self.logger.warning("Firebase pull timed out after \(Const.firebaseTimeoutMs)ms; continuing with X sync")
             firebaseSyncSuccess = true
-        } else if let cloud = cloudBookmarks, !cloud.isEmpty {
+        } else if let pulled = cloudBookmarks, !pulled.isEmpty {
+            // Spaces are not mirrored, so a pulled spaceId can name a Space this device has never
+            // seen (fresh install, another device's user Space). Adopting it would orphan the row —
+            // in no Space, yet skipped by every unfiled-only filer — so only a Space that exists
+            // here for this user is kept; anything else arrives unfiled. (Rows that already exist
+            // locally keep their own spaceId in `mergeCloudPull`, so this only decides cloud-only
+            // inserts.) Mirrors Android's `knownSpaceIds` filter.
+            let knownSpaceIds = Set(await spaceStore.getSpacesDirect(userId: userId).map(\.id))
+            let cloud = pulled.map { cb in
+                guard let spaceId = cb.spaceId, !knownSpaceIds.contains(spaceId) else { return cb }
+                return cb.withSpaceId(nil)
+            }
             do {
                 // Read, merge and write in ONE store turn: a local edit landing between a separate
                 // read and write would be overwritten by a row built from the pre-edit copy. A failed
