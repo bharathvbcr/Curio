@@ -332,8 +332,12 @@ struct LibraryAgentAPI: Sendable {
 
     private func export(ids: [String], format: String) async -> AgentToolResult {
         guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
+        guard ids.count <= AgentLimits.maxIdsPerCall else {
+            return .failure(.invalidArguments, payload: "at most \(AgentLimits.maxIdsPerCall) ids per call")
+        }
         let all = await library.allBookmarks(userId: userId)
-        let selected = ids.isEmpty ? all : all.filter { ids.contains($0.id) }
+        let wanted = Set(ids)
+        let selected = ids.isEmpty ? all : all.filter { wanted.contains($0.id) }
         let text: String
         switch format.lowercased() {
         case "ris": text = BibtexExporter.toRisList(selected)

@@ -11,13 +11,23 @@ actor ResearchCardFileStore {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    /// Ids are minted as `research_<UUID>`. Anything else, such as `../secret`, never names a file,
+    /// because an id arrives from an agent through `curio://research/<id>`.
+    nonisolated static func isValidId(_ id: String) -> Bool {
+        guard id.hasPrefix("research_") else { return false }
+        let tail = id.dropFirst("research_".count)
+        return tail.count == 36 && UUID(uuidString: String(tail)) != nil
+    }
+
     func save(_ card: ResearchCard) throws {
+        guard Self.isValidId(card.id) else { throw CocoaError(.fileWriteInvalidFileName) }
         let url = directory.appendingPathComponent("\(card.id).json")
         let data = try JSONEncoder().encode(card)
         try data.write(to: url, options: .atomic)
     }
 
     func load(id: String) -> ResearchCard? {
+        guard Self.isValidId(id) else { return nil }
         let url = directory.appendingPathComponent("\(id).json")
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(ResearchCard.self, from: data)
@@ -125,7 +135,7 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
     private let repository: any BookmarkRepository
     private let spaceStore: SpaceStore
     private let embedder: any EmbeddingProvider
-    let embeddingModelInstalled: Bool
+    private let modelInstalled: @Sendable () -> Bool
     private let tokenStore: TokenStore
     private let keyConfigured: @Sendable () -> Bool
     private let writes: @Sendable () async -> Bool
@@ -135,7 +145,7 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
         repository: any BookmarkRepository,
         spaceStore: SpaceStore,
         embedder: any EmbeddingProvider,
-        embeddingModelInstalled: Bool,
+        embeddingModelInstalled: @escaping @Sendable () -> Bool,
         tokenStore: TokenStore,
         keyConfigured: @escaping @Sendable () -> Bool,
         writes: @escaping @Sendable () async -> Bool,
@@ -144,12 +154,15 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
         self.repository = repository
         self.spaceStore = spaceStore
         self.embedder = embedder
-        self.embeddingModelInstalled = embeddingModelInstalled
+        self.modelInstalled = embeddingModelInstalled
         self.tokenStore = tokenStore
         self.keyConfigured = keyConfigured
         self.writes = writes
         self.cards = cards
     }
+
+    /// Read on every call: the model can be downloaded or deleted while the app runs.
+    var embeddingModelInstalled: Bool { modelInstalled() }
 
     func currentUserId() async -> String? { await tokenStore.getUserId() }
 

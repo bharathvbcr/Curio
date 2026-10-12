@@ -419,6 +419,8 @@ final class HardeningLibrary: AgentLibrary, @unchecked Sendable {
     var writes = false
     var filed: [[String]] = []
     var later: [String] = []
+    /// Seconds `allBookmarks` sleeps before answering; simulates a tool call that never returns.
+    var stallSeconds: Double = 0
     let rows: [Bookmark] = [
         Bookmark(id: "a", text: "alpha notes", createdAt: 2, userId: "me"),
         Bookmark(id: "b", text: "beta", createdAt: 1, userId: "me"),
@@ -426,7 +428,10 @@ final class HardeningLibrary: AgentLibrary, @unchecked Sendable {
     ]
 
     func currentUserId() async -> String? { "me" }
-    func allBookmarks(userId: String) async -> [Bookmark] { rows.filter { $0.userId == userId } }
+    func allBookmarks(userId: String) async -> [Bookmark] {
+        if stallSeconds > 0 { try? await Task.sleep(for: .seconds(stallSeconds)) }
+        return rows.filter { $0.userId == userId }
+    }
     func bookmark(id: String) async -> Bookmark? { rows.first { $0.id == id } }
     func embeddings(userId: String) async -> [(String, Data)] { [] }
     func embedQuery(_ query: String) async -> [Float]? { nil }
@@ -482,11 +487,18 @@ final class ListenerRig: Sendable {
     let api: LibraryAgentAPI
     let listener: AgentSocketListener
 
-    init(readTimeout: TimeInterval = 2) throws {
+    init(
+        readTimeout: TimeInterval = 2,
+        library: HardeningLibrary = HardeningLibrary(),
+        toolTimeout: TimeInterval = AgentSocketListener.toolTimeout
+    ) throws {
         root = try Self.makeRoot()
         socket = root.appendingPathComponent("agent.sock")
-        api = Self.makeAPI(HardeningLibrary())
-        listener = AgentSocketListener(api: api, socketURL: socket, accessEnabled: { true }, token: { "tok" }, readTimeout: readTimeout)
+        api = Self.makeAPI(library)
+        listener = AgentSocketListener(
+            api: api, socketURL: socket, accessEnabled: { true }, token: { "tok" },
+            readTimeout: readTimeout, toolTimeout: toolTimeout
+        )
         guard listener.start() else { throw RigError.bind }
     }
 

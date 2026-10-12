@@ -14,6 +14,7 @@ final class AgentSocketListener: @unchecked Sendable {
     static let requestReadTimeout: TimeInterval = 5
     static let responseWriteTimeout: TimeInterval = 10
     static let acceptPollMillis: Int32 = 200
+    static let toolTimeout: TimeInterval = 120
 
     private let api: LibraryAgentAPI
     private let socketURL: URL
@@ -21,6 +22,7 @@ final class AgentSocketListener: @unchecked Sendable {
     private let token: @Sendable () -> String
     let auditLog: AgentAuditLog
     private let readTimeout: TimeInterval
+    private let toolTimeout: TimeInterval
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var generation = 0
@@ -33,9 +35,11 @@ final class AgentSocketListener: @unchecked Sendable {
         accessEnabled: @escaping @Sendable () -> Bool = { MacAgentPreferences.accessEnabled() },
         token: @escaping @Sendable () -> String = { MacAgentPreferences.token() },
         auditLog: AgentAuditLog? = nil,
-        readTimeout: TimeInterval = AgentSocketListener.requestReadTimeout
+        readTimeout: TimeInterval = AgentSocketListener.requestReadTimeout,
+        toolTimeout: TimeInterval = AgentSocketListener.toolTimeout
     ) {
         self.readTimeout = readTimeout
+        self.toolTimeout = toolTimeout
         self.api = api
         self.socketURL = socketURL
         self.accessEnabled = accessEnabled
@@ -153,19 +157,23 @@ final class AgentSocketListener: @unchecked Sendable {
     }
 
     /// Runs on the connection's own thread: read (bounded by the read timeout), wait for the
-    /// tool task, write (bounded by the write timeout), close.
+    /// tool task (bounded by the tool timeout, then an `app_unavailable`/`timeout` reply and a
+    /// cancelled task), write (bounded by the write timeout), close.
     private func serve(_ client: Int32) {
         defer { finish(client) }
         let deadline = Date().addingTimeInterval(readTimeout)
         guard let line = AgentSocketIO.readLine(fd: client, maxBytes: Self.maxRequestBytes, deadline: deadline) else { return }
         let reply = ReplyBox()
         let done = DispatchSemaphore(value: 0)
-        Task.detached { [self] in
-            reply.value = await respond(to: line)
+        let work = Task.detached { [self] in
+            reply.offer(await respond(to: line))
             done.signal()
         }
-        done.wait()
-        AgentSocketIO.writeLine(reply.value, fd: client)
+        if done.wait(timeout: .now() + toolTimeout) == .timedOut {
+            work.cancel()
+        }
+        let answer = reply.take() ?? AgentToolResult.failure(.appUnavailable, payload: "timeout").jsonText()
+        AgentSocketIO.writeLine(answer, fd: client)
     }
 
     private func finish(_ client: Int32) {
@@ -228,8 +236,23 @@ final class AgentSocketListener: @unchecked Sendable {
     }
 }
 
-/// Hands the task's answer back to the waiting connection thread. The semaphore orders the
-/// write before the read.
+/// Hands the task's answer back to the waiting connection thread. `take` closes the box, so an
+/// answer that lands after the connection gave up is dropped instead of racing the write.
 private final class ReplyBox: @unchecked Sendable {
-    var value = ""
+    private let lock = NSLock()
+    private var value: String?
+    private var closed = false
+
+    func offer(_ reply: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !closed { value = reply }
+    }
+
+    func take() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        closed = true
+        return value
+    }
 }
