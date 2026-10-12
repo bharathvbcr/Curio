@@ -19,6 +19,7 @@ import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
 import com.example.data.remote.BookmarkCloudMirror
 import com.example.data.remote.BookmarksResponse
+import com.example.data.remote.RotateOutcome
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
@@ -42,6 +43,13 @@ import java.util.concurrent.ConcurrentHashMap
 // returned by the X API are seconds-since-epoch, so Long is required.
 class RateLimitException(val resetTimeSeconds: Long) : Exception("X API Rate limit exceeded.")
 
+/** A sync was requested while another one is still running; the running one is unaffected. */
+class SyncInProgressException : Exception("A sync is already in progress.")
+
+/** The X session is missing or unreadable, so no request to X can be authenticated. */
+class AuthRequiredException :
+    Exception("Your X session is no longer available. Sign in again to reconnect your X account.")
+
 class BookmarkRepositoryImpl(
     private val api: XBookmarksApi,
     private val dao: BookmarkDao,
@@ -57,6 +65,9 @@ class BookmarkRepositoryImpl(
     // 401s must not both call refresh with the same (now single-use) token — the loser would
     // invalidate the session. Holders re-check the stored token under the lock.
     private val refreshMutex = Mutex()
+
+    // Held for the whole of a sync; see [syncBookmarks].
+    private val syncGuard = Mutex()
 
     // Cloud mirroring is best-effort and must never block a local write. The mock
     // Firestore backend in this build can hang indefinitely on .set(), which would
@@ -236,7 +247,22 @@ class BookmarkRepositoryImpl(
     private fun escapeLike(raw: String): String =
         raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-    override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> =
+    /**
+     * Single flight, rejecting like the view model's own Loading guard: a sync that starts while
+     * another runs fails with [SyncInProgressException] instead of racing it (two syncs share the
+     * pagination cursor and write the same rows). The guard is released on every exit, including
+     * cancellation.
+     */
+    override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> {
+        if (!syncGuard.tryLock()) return Result.failure(SyncInProgressException())
+        try {
+            return performSync(userId, fetchNextPage)
+        } finally {
+            syncGuard.unlock()
+        }
+    }
+
+    private suspend fun performSync(userId: String, fetchNextPage: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             var firebaseSyncSuccess = false
             var xSyncSuccess = false
@@ -277,14 +303,12 @@ class BookmarkRepositoryImpl(
                             savedAt = cb.savedAt
                         )
                     }
-                    val freshIds = freshEntities.map { it.id }
-                    // getBookmarksByIds expands to one bind variable per id — chunk to stay
-                    // far below SQLite's per-statement variable cap for large cloud pulls.
-                    val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
-                        .flatMap { dao.getBookmarksByIds(it) }
-                        .associateBy { it.id }
-                    val merged = mergeCloudPull(existingMap, freshEntities, cloudPull.updatedAtById)
-                    if (merged.isNotEmpty()) dao.insertBookmarks(merged)
+                    // Read, merge and write in one transaction (chunked reads stay far below SQLite's
+                    // bind-variable cap): a local edit made mid-merge must not be overwritten by
+                    // the stale rows the merge started from.
+                    dao.upsertMerged(freshEntities.map { it.id }) { existing ->
+                        mergeCloudPull(existing.associateBy { it.id }, freshEntities, cloudPull.updatedAtById)
+                    }
                 }
                 firebaseSyncSuccess = true
             } catch (e: Exception) {
@@ -356,57 +380,61 @@ class BookmarkRepositoryImpl(
                             }
 
                             val freshIds = entities.map { it.id }
-                            // Bounded by X_PAGE_SIZE today; chunked anyway so a future
-                            // page-size bump can't silently cross SQLite's variable cap.
-                            val existingMap = freshIds.chunked(SQLITE_IN_CHUNK)
-                                .flatMap { dao.getBookmarksByIds(it) }
-                                .associateBy { it.id }
-                            // Stamp date-added from X's bookmark order. Pages after the first
-                            // (and "Load Older") slot below the oldest stored savedAt. The
-                            // assigner derives its oldest/newest anchors from `existingSavedAt`,
-                            // but a page's own ids are mostly new — so the library's stored
-                            // extremes ride along under keys no X id can have, otherwise page 2
-                            // would anchor to "now" and land ABOVE page 1.
-                            val anchors = listOfNotNull(
-                                dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
-                                dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
-                            )
-                            val assigned = SavedAtAssigner.assign(
-                                orderedIds = freshIds,
-                                existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
-                                now = System.currentTimeMillis(),
-                                loadingOlder = fetchNextPage || pagesFetched > 0
-                            )
-                            val merged = entities.map { stamped ->
-                                val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
-                                val existing = existingMap[fresh.id]
-                                if (existing != null) {
-                                    fresh.copy(
-                                        title = existing.title ?: fresh.title,
-                                        url = existing.url ?: fresh.url,
-                                        imageUrl = fresh.imageUrl ?: existing.imageUrl,
-                                        authorName = fresh.authorName ?: existing.authorName,
-                                        authorUsername = fresh.authorUsername ?: existing.authorUsername,
-                                        imageAltText = fresh.imageAltText ?: existing.imageAltText,
-                                        summary = existing.summary, tags = existing.tags,
-                                        category = existing.category, ocrText = existing.ocrText,
-                                        isOcrScheduled = existing.isOcrScheduled,
-                                        isAnalyzed = existing.isAnalyzed,
-                                        sourceType = existing.sourceType, sourceId = existing.sourceId,
-                                        sourceTitle = existing.sourceTitle, sourceAuthors = existing.sourceAuthors,
-                                        sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
-                                        referenceCount = existing.referenceCount, entities = existing.entities,
-                                        isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
-                                        embedding = existing.embedding,
-                                        isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
-                                        spaceId = existing.spaceId, notes = existing.notes,
-                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt
-                                    )
-                                } else fresh
+                            // Persist each page as it arrives so partial progress survives a later
+                            // rate-limit or network error mid-pagination. The stored rows are read,
+                            // merged with the page and written back in ONE transaction (the read is
+                            // chunked, so a future page-size bump can't cross SQLite's variable cap):
+                            // an edit made mid-merge waits for the commit instead of being
+                            // overwritten by the stale copy the merge started from.
+                            val merged = dao.upsertMerged(freshIds) { existingRows ->
+                                val existingMap = existingRows.associateBy { it.id }
+                                // Stamp date-added from X's bookmark order. Pages after the first
+                                // (and "Load Older") slot below the oldest stored savedAt. The
+                                // assigner derives its oldest/newest anchors from `existingSavedAt`,
+                                // but a page's own ids are mostly new — so the library's stored
+                                // extremes ride along under keys no X id can have, otherwise page 2
+                                // would anchor to "now" and land ABOVE page 1.
+                                val anchors = listOfNotNull(
+                                    dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
+                                    dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
+                                )
+                                val assigned = SavedAtAssigner.assign(
+                                    orderedIds = freshIds,
+                                    existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
+                                    now = System.currentTimeMillis(),
+                                    loadingOlder = fetchNextPage || pagesFetched > 0
+                                )
+                                entities.map { stamped ->
+                                    val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
+                                    val existing = existingMap[fresh.id]
+                                    if (existing != null) {
+                                        fresh.copy(
+                                            title = existing.title ?: fresh.title,
+                                            url = existing.url ?: fresh.url,
+                                            imageUrl = fresh.imageUrl ?: existing.imageUrl,
+                                            authorName = fresh.authorName ?: existing.authorName,
+                                            authorUsername = fresh.authorUsername ?: existing.authorUsername,
+                                            imageAltText = fresh.imageAltText ?: existing.imageAltText,
+                                            summary = existing.summary, tags = existing.tags,
+                                            category = existing.category, ocrText = existing.ocrText,
+                                            isOcrScheduled = existing.isOcrScheduled,
+                                            isAnalyzed = existing.isAnalyzed,
+                                            sourceType = existing.sourceType, sourceId = existing.sourceId,
+                                            sourceTitle = existing.sourceTitle, sourceAuthors = existing.sourceAuthors,
+                                            sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
+                                            referenceCount = existing.referenceCount, entities = existing.entities,
+                                            isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
+                                            embedding = existing.embedding,
+                                            isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
+                                            spaceId = existing.spaceId, notes = existing.notes,
+                                            savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
+                                            // The last-local-write stamp is the stored row's; the write
+                                            // triggers restamp it, but the merge must not zero it first.
+                                            updatedAt = existing.updatedAt
+                                        )
+                                    } else fresh
+                                }
                             }
-                            // Persist each page as it arrives so partial progress survives a
-                            // later rate-limit or network error mid-pagination.
-                            if (merged.isNotEmpty()) dao.insertBookmarks(merged)
                             totalFetched += merged.size
                             pagesFetched++
 
@@ -422,7 +450,11 @@ class BookmarkRepositoryImpl(
                         xSyncSuccess = true
                     }
                 } else {
-                    xSyncSuccess = true
+                    // No readable access token is a failed X sync, never a successful one: reporting
+                    // success here told a signed-out (or undecryptable) session that all was well.
+                    val missing = AuthRequiredException()
+                    lastError = missing
+                    xSyncError = missing
                 }
             } catch (e: HttpException) {
                 Log.e("BookmarkRepo", "HTTP ${e.code()} on X API")
@@ -583,9 +615,6 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
-    override suspend fun incrementReferenceCount(sourceId: String, userId: String) =
-        withContext(Dispatchers.IO) { dao.incrementReferenceCount(sourceId, userId) }
-
     /**
      * Collapses rows that resolved to the same primary source into the oldest one, folding the
      * dropped rows' curation (notes, stars, tags, Space, …) into it via [BookmarkMerge] — never
@@ -595,33 +624,75 @@ class BookmarkRepositoryImpl(
      */
     override suspend fun deduplicateBySource(userId: String): Int = withContext(Dispatchers.IO) {
         val plan = dao.foldBySource(userId, ::planSourceFold)
-        plan.keepers.forEach { mirrorToCloud(it.id) }
-        mirrorDeleteToCloud(plan.dropIds)
+        mirrorFold(plan)
         plan.dropIds.size
     }
 
     /**
-     * Pure planning step of [deduplicateBySource]. Groups rows by non-blank `sourceId`; per group
-     * of 2+, the keeper is the oldest row (`createdAt`, then `id`, so ties are deterministic) and
-     * the others — in that same order — are folded into it.
+     * Single-pair [deduplicateBySource]: [keeperId] stays and absorbs [duplicateIds] in one
+     * transaction ([BookmarkDao.foldByIds]), then the cloud mirror is brought in line. Port of
+     * iOS `mergeDuplicates`.
+     */
+    override suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark? =
+        withContext(Dispatchers.IO) {
+            val others = duplicateIds.filter { it != keeperId }.distinct()
+            if (others.isEmpty()) return@withContext dao.getBookmarkById(keeperId)?.toDomain()
+            val plan = dao.foldByIds(listOf(keeperId) + others) { rows -> planPairFold(keeperId, rows) }
+            mirrorFold(plan)
+            plan.keepers.singleOrNull()?.toDomain() ?: dao.getBookmarkById(keeperId)?.toDomain()
+        }
+
+    /** Tells the cloud mirror what a committed fold did: keepers re-pushed, dropped documents deleted. */
+    private fun mirrorFold(plan: SourceFoldPlan) {
+        plan.keepers.forEach { mirrorToCloud(it.id) }
+        mirrorDeleteToCloud(plan.dropIds)
+    }
+
+    /**
+     * Pure planning step of [mergeDuplicates]. Rows of another user than the keeper's are never
+     * folded (or deleted); a missing keeper or an empty duplicate set plans nothing.
+     */
+    private fun planPairFold(keeperId: String, rows: List<BookmarkEntity>): SourceFoldPlan {
+        val keeper = rows.firstOrNull { it.id == keeperId } ?: return SourceFoldPlan(emptyList(), emptyList())
+        val duplicates = rows.filter { it.id != keeperId && it.userId == keeper.userId }
+        if (duplicates.isEmpty()) return SourceFoldPlan(emptyList(), emptyList())
+        return SourceFoldPlan(listOf(foldInto(keeper, duplicates)), duplicates.map { it.id })
+    }
+
+    /**
+     * [BookmarkMerge.fold] on entities; embeddings are entity-only, so the keeper's wins, else a duplicate's.
+     *
+     * The fold is a local edit written as a whole row (REPLACE deletes the stored row first), so the
+     * `updatedAt` triggers cannot see the stamp it replaces: an unstamped insert would get the device's
+     * "now", which sorts BEFORE a stored stamp adopted from a cloud clock running ahead. The stamp is
+     * therefore set here, strictly past every row folded in and no earlier than now.
+     */
+    private fun foldInto(keeper: BookmarkEntity, duplicates: List<BookmarkEntity>): BookmarkEntity =
+        BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity().copy(
+            embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding },
+            updatedAt = maxOf(System.currentTimeMillis(), maxOf(keeper.updatedAt, duplicates.maxOfOrNull { it.updatedAt } ?: 0L) + 1)
+        )
+
+    /**
+     * Pure planning step of [deduplicateBySource]. Groups rows by [BookmarkMerge.sourceKey] — the
+     * same `(sourceType, Hugging Face kind, trimmed sourceId)`, never the id alone, so a GitHub repo
+     * and a Hugging Face model with one `org/name` stay apart; rows with a blank id have no source
+     * and are skipped. Per group of 2+, the keeper is the oldest row (`createdAt`, then `id`, so
+     * ties are deterministic) and the others — in that same order — are folded into it.
      */
     private fun planSourceFold(rows: List<BookmarkEntity>): SourceFoldPlan {
         val keepers = mutableListOf<BookmarkEntity>()
         val dropIds = mutableListOf<String>()
-        rows.filter { !it.sourceId.isNullOrBlank() }
-            .groupBy { it.sourceId }
-            .forEach { (sourceId, group) ->
+        rows.mapNotNull { row -> BookmarkMerge.sourceKey(row.sourceType, row.sourceId, row.url)?.let { it to row } }
+            .groupBy({ it.first }, { it.second })
+            .forEach { (_, group) ->
                 if (group.size < 2) return@forEach
                 val ordered = group.sortedWith(compareBy({ it.createdAt }, { it.id }))
                 val keeper = ordered.first()
                 val duplicates = ordered.drop(1)
-                val merged = BookmarkMerge.fold(keeper.toDomain(), duplicates.map { it.toDomain() }).toEntity()
-                keepers += merged.copy(
-                    // Embeddings are entity-only (not on the domain model): keep the keeper's, else adopt a duplicate's.
-                    embedding = keeper.embedding ?: duplicates.firstNotNullOfOrNull { it.embedding }
-                )
+                keepers += foldInto(keeper, duplicates)
                 dropIds += duplicates.map { it.id }
-                Log.d("BookmarkRepo", "Deduped $sourceId: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
+                Log.d("BookmarkRepo", "Deduped ${keeper.sourceType}:${keeper.sourceId}: kept ${keeper.id}, folding ${duplicates.map { it.id }}")
             }
         return SourceFoldPlan(keepers, dropIds)
     }
@@ -1010,9 +1081,22 @@ class BookmarkRepositoryImpl(
                 clientId = clientId,
                 refreshToken = refresh
             )
-            val userId = tokenStore.userIdFlow.first() ?: ""
-            // X rotates refresh tokens; persist the new one (fall back to the old if absent).
-            tokenStore.saveTokens(resp.accessToken, resp.refreshToken ?: refresh, userId)
+            // X rotates refresh tokens; persist the new one (fall back to the old if absent) — but
+            // only if the session that spent `refresh` is still the stored one. A sign-out or an
+            // account switch during the round-trip must not be overwritten by this response.
+            when (tokenStore.rotateTokensDetailed(refresh, resp.accessToken, resp.refreshToken ?: refresh)) {
+                RotateOutcome.Rotated -> Unit
+                RotateOutcome.SessionChanged -> {
+                    Log.w("BookmarkRepo", "Token refresh discarded: the session changed while it was in flight")
+                    return null
+                }
+                // Not the same thing: nothing says the session changed, the stored refresh token just
+                // could not be read to compare. The stored session is untouched.
+                RotateOutcome.KeystoreUnavailable -> {
+                    Log.w("BookmarkRepo", "Token refresh discarded: Keystore unavailable, could not verify the session; the stored session is untouched")
+                    return null
+                }
+            }
             Log.d("BookmarkRepo", "X access token refreshed")
             resp.accessToken
         } catch (e: Exception) {

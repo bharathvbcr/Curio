@@ -42,6 +42,52 @@ class TagCodecTest {
 
     @Test
     fun `corrupt json degrades to empty not crash`() {
-        assertEquals(emptyList<String>(), TagCodec.decode("[broken"))
+        // Truncated writes of the shape encode() produces: JSON debris must not become tags.
+        assertEquals(emptyList<String>(), TagCodec.decode("[\"broken"))
+        assertEquals(emptyList<String>(), TagCodec.decode("[\"a\",\"b"))
+        assertEquals(emptyList<String>(), TagCodec.decode("[\"a\"] trailing"))
+    }
+
+    @Test
+    fun `a bare opening bracket is a legacy tag, not corrupt json`() {
+        // Previously decoded to empty (the whole row's tags silently lost).
+        assertEquals(listOf("[broken"), TagCodec.decode("[broken"))
+    }
+
+    // ── Legacy CSV whose first tag starts with '[' ───────────────────────────
+
+    @Test
+    fun `legacy csv starting with a bracketed tag keeps every tag`() {
+        assertEquals(listOf("[WIP]", "x"), TagCodec.decode("[WIP],x"))
+        assertEquals(listOf("[WIP]", "ml", "ai"), TagCodec.decode("[WIP], ml ,ai"))
+    }
+
+    @Test
+    fun `legacy csv with several bracketed tags keeps every tag`() {
+        assertEquals(listOf("[a]", "[b]"), TagCodec.decode("[a],[b]"))
+        assertEquals(listOf("[2024] review", "paper"), TagCodec.decode("[2024] review,paper"))
+    }
+
+    @Test
+    fun `legacy csv with an unclosed bracket tag keeps the tags`() {
+        assertEquals(listOf("[draft", "x"), TagCodec.decode("[draft,x"))
+    }
+
+    @Test
+    fun `a legacy csv tag that is only a bracketed word is a tag, not an empty array`() {
+        assertEquals(listOf("[WIP]"), TagCodec.decode("[WIP]"))
+    }
+
+    @Test
+    fun `real json arrays still win over the csv fallback`() {
+        assertEquals(listOf("a, b", "c"), TagCodec.decode("""["a, b","c"]"""))
+        assertEquals(emptyList<String>(), TagCodec.decode("[]"))
+        assertEquals(listOf("[WIP]", "x"), TagCodec.decode(TagCodec.encode(listOf("[WIP]", "x"))))
+    }
+
+    @Test
+    fun `a bracketed tag survives an encode-decode round trip`() {
+        val tags = listOf("[WIP]", "x", "[a],[b]")
+        assertEquals(tags, TagCodec.decode(TagCodec.encode(tags)))
     }
 }

@@ -3,6 +3,7 @@ package com.example.data.repo
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.remote.SessionStatus
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.domain.model.AuthChallenge
@@ -40,9 +41,16 @@ class AuthRepositoryImpl(
         // Automatically check token status during boot and map authState
         scope.launch {
             try {
-                val hasToken = tokenStore.hasTokens()
+                // Tri-state: a transient Keystore failure is not "signed out". The session is still
+                // stored and will decrypt again, so the user stays signed in instead of being shown
+                // the login screen over credentials nothing has dropped. Only an absent or
+                // undecryptable session (already dropped by the probe) signs out.
+                val status = tokenStore.sessionStatus()
                 val userId = tokenStore.userIdFlow.firstOrNull()
-                if (hasToken && userId != null) {
+                if (status != SessionStatus.Absent && userId != null) {
+                    if (status == SessionStatus.Unavailable) {
+                        Log.w(TAG, "Keystore unavailable at boot; keeping the stored session signed in")
+                    }
                     _authState.value = AuthState.SignedIn(
                         userId = userId,
                         username = tokenStore.usernameFlow.firstOrNull(),
@@ -54,6 +62,20 @@ class AuthRepositoryImpl(
             } catch (e: Exception) {
                 Log.e(TAG, "Boot token retrieval failed", e)
                 _authState.value = AuthState.SignedOut
+            }
+        }
+        // Signed-in follows the stored session: when it disappears (sign-out elsewhere, or the
+        // credentials were found undecryptable and dropped) the user is signed out here too,
+        // instead of staying "signed in" on tokens that no longer exist. Only a session that was
+        // seen and then lost counts, so the initial "nothing stored" emission cannot race a login.
+        scope.launch {
+            var hadSession = false
+            tokenStore.userIdFlow.collect { userId ->
+                val hasSession = !userId.isNullOrBlank()
+                if (hadSession && !hasSession && _authState.value is AuthState.SignedIn) {
+                    _authState.value = AuthState.SignedOut
+                }
+                hadSession = hasSession
             }
         }
     }

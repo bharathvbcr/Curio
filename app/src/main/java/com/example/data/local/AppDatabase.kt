@@ -122,38 +122,79 @@ abstract class AppDatabase : RoomDatabase() {
 
         /**
          * v12 → v13: adds the last-local-write stamp `updatedAt` to `bookmarks`, maintained by
-         * two table triggers so every write path is stamped without touching any DAO query.
-         * SQLite leaves recursive triggers OFF by default, so the trigger's own UPDATE does not
-         * re-fire it (and Room ignores triggers during schema validation). INSERT-OR-REPLACE
-         * upserts delete+insert, hence the companion AFTER INSERT trigger. Existing rows start
-         * at 0 ("never locally written since this migration").
+         * two table triggers so every write path is stamped without touching any DAO query
+         * (see [installUpdatedAtTriggers]). INSERT-OR-REPLACE upserts delete+insert, hence the
+         * companion AFTER INSERT trigger. Existing rows start at 0 ("never locally written since
+         * this migration").
          */
         internal val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE bookmarks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS bookmarks_touch_updated_at_update
-                    AFTER UPDATE ON bookmarks
-                    BEGIN
-                        UPDATE bookmarks SET updatedAt =
-                            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-                        WHERE id = NEW.id;
-                    END
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS bookmarks_touch_updated_at_insert
-                    AFTER INSERT ON bookmarks
-                    BEGIN
-                        UPDATE bookmarks SET updatedAt =
-                            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-                        WHERE id = NEW.id;
-                    END
-                    """.trimIndent()
-                )
+                installUpdatedAtTriggers(db)
             }
+        }
+
+        private const val NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+
+        /**
+         * The `updatedAt` triggers, the single owner of their DDL. Room creates a fresh install from
+         * the entity schema alone (triggers are not part of it), so this runs from [MIGRATION_12_13]
+         * for upgraded databases and from [updatedAtTriggers] for every other one. `IF NOT EXISTS`
+         * makes it idempotent: safe on every open, and it repairs a v13+ database created without them.
+         *
+         * Room's InvalidationTracker switches `PRAGMA recursive_triggers` ON for every connection it
+         * opens, so a trigger whose body updates its own table fires itself until SQLite aborts the
+         * write ("too many levels of trigger recursion"). The shipped `bookmarks_touch_updated_at_*`
+         * triggers did exactly that — they only appeared to work in tests that bypassed Room — so they
+         * are dropped here and replaced by `bookmarks_stamp_updated_at_*`. The UPDATE trigger now acts
+         * only when the statement left `updatedAt` as it was, and its own write always moves it
+         * strictly forward (`MAX(now, previous + 1)`), so it fires at most once per write and stamps
+         * stay strictly increasing even for two writes in the same millisecond.
+         *
+         * The INSERT trigger stamps only a row inserted unstamped (`updatedAt` 0): that is a creation.
+         * A row inserted WITH a stamp is a sync adoption (cloud pull, X-sync merge carrying the stored
+         * value) and keeps it; stamping it too would overwrite the cloud stamp `mergeCloudPull` adopts
+         * and make every later pull look "local is newer". A local edit that rewrites the whole row
+         * must therefore hand over a zero stamp, or leave it unchanged on an UPDATE (which restamps).
+         */
+        internal fun installUpdatedAtTriggers(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP TRIGGER IF EXISTS bookmarks_touch_updated_at_update")
+            db.execSQL("DROP TRIGGER IF EXISTS bookmarks_touch_updated_at_insert")
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS bookmarks_stamp_updated_at_update
+                AFTER UPDATE ON bookmarks
+                WHEN NEW.updatedAt IS OLD.updatedAt
+                BEGIN
+                    UPDATE bookmarks SET updatedAt = MAX($NOW_MS, NEW.updatedAt + 1)
+                    WHERE id = NEW.id;
+                END
+                """.trimIndent()
+            )
+            // The first insert trigger stamped unconditionally, so every INSERT OR REPLACE (the pull
+            // merge, the X-sync merge) overwrote the cloud stamp it was carrying. `IF NOT EXISTS`
+            // would keep that definition on an already-installed database, hence the new name and the drop.
+            db.execSQL("DROP TRIGGER IF EXISTS bookmarks_stamp_updated_at_insert")
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS bookmarks_stamp_unstamped_insert
+                AFTER INSERT ON bookmarks
+                WHEN NEW.updatedAt IS NULL OR NEW.updatedAt <= 0
+                BEGIN
+                    UPDATE bookmarks SET updatedAt = $NOW_MS WHERE id = NEW.id;
+                END
+                """.trimIndent()
+            )
+        }
+
+        /**
+         * Installs the `updatedAt` triggers on fresh installs (`onCreate`) and repairs databases
+         * that predate this callback (`onOpen`), so a row's last-local-write stamp is maintained no
+         * matter how the file came to exist.
+         */
+        internal val updatedAtTriggers = object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) = installUpdatedAtTriggers(db)
+            override fun onOpen(db: SupportSQLiteDatabase) = installUpdatedAtTriggers(db)
         }
 
         /**
@@ -169,25 +210,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * The production configuration of the database builder: every migration, the `updatedAt`
+         * trigger callback, and the debug-only destructive fallback. [getDatabase] builds through
+         * this, and a test exercising the real configuration over an in-memory database does too.
+         */
+        internal fun configure(builder: RoomDatabase.Builder<AppDatabase>): RoomDatabase.Builder<AppDatabase> =
+            builder
+                .addMigrations(
+                    MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+                    MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14
+                )
+                .addCallback(updatedAtTriggers)
+                .apply {
+                    // Destructive fallback wipes the user's entire library on any schema
+                    // mismatch. Keep it for fast iteration in debug builds only; a release
+                    // build must crash (and be fixed with a real migration) rather than
+                    // silently delete a user's bookmarks.
+                    if (BuildConfig.DEBUG) fallbackToDestructiveMigration()
+                }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "curio_database"
-                )
-                    .addMigrations(
-                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14
-                    )
-                    .apply {
-                        // Destructive fallback wipes the user's entire library on any schema
-                        // mismatch. Keep it for fast iteration in debug builds only; a release
-                        // build must crash (and be fixed with a real migration) rather than
-                        // silently delete a user's bookmarks.
-                        if (BuildConfig.DEBUG) fallbackToDestructiveMigration()
-                    }
-                    .build()
+                val instance = configure(
+                    Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "curio_database")
+                ).build()
                 INSTANCE = instance
                 instance
             }

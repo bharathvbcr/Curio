@@ -215,8 +215,37 @@ interface BookmarkDao {
         return result
     }
 
-    @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
-    suspend fun incrementReferenceCount(sourceId: String, userId: String)
+    /**
+     * Read-merge-write in ONE transaction: loads the stored rows among [ids], hands them to [merge]
+     * and upserts what it returns. The write lock is taken before the read, so an edit made while
+     * the merge runs waits for the commit and lands on top of the merged row instead of being
+     * overwritten by the stale copy the merge started from (the sync paths used to read, merge and
+     * write as three separate statements). [merge] runs inside the transaction: keep it quick and
+     * touch only the database. A throw rolls back and writes nothing. Returns the rows written.
+     */
+    @Transaction
+    suspend fun upsertMerged(
+        ids: List<String>,
+        merge: suspend (existing: List<BookmarkEntity>) -> List<BookmarkEntity>
+    ): List<BookmarkEntity> {
+        val merged = merge(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        if (merged.isNotEmpty()) insertBookmarks(merged)
+        return merged
+    }
+
+    /**
+     * [foldBySource] for an explicit set of rows: reads [ids], lets [plan] fold them, and applies the
+     * result in ONE transaction — the keeper upsert and the duplicate deletes commit together or
+     * not at all. Backs the single-pair merge (`resolveSource` collapsing a freshly resolved row
+     * into the one that already holds its source).
+     */
+    @Transaction
+    suspend fun foldByIds(ids: List<String>, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        if (result.keepers.isNotEmpty()) insertBookmarks(result.keepers)
+        result.dropIds.chunked(SQLITE_IN_CHUNK).forEach { deleteBookmarks(it) }
+        return result
+    }
 
     @Query("UPDATE bookmarks SET embedding = :embedding WHERE id = :id")
     suspend fun updateEmbedding(id: String, embedding: ByteArray?)
@@ -230,23 +259,6 @@ interface BookmarkDao {
     @Transaction
     suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) {
         updates.forEach { (id, vec) -> updateEmbedding(id, vec) }
-    }
-
-    /**
-     * Alternative batch API that takes parallel id and embedding lists (build-16 / Task 4).
-     * Delegates to [updateEmbedding] inside a single [@Transaction] — same O(1) WAL flush
-     * guarantee as [updateEmbeddings]. Callers that collect ids and embeddings as separate
-     * lists (e.g. [EmbeddingIndexWorker]) can use this directly.
-     *
-     * Fails loudly on length mismatch: zip() used to silently truncate, dropping embeddings
-     * (or ids) without any error — an invisible data-loss path during index rebuilds.
-     */
-    @Transaction
-    suspend fun batchUpdateEmbeddings(ids: List<String>, embeddings: List<ByteArray>) {
-        require(ids.size == embeddings.size) {
-            "batchUpdateEmbeddings: ${ids.size} ids vs ${embeddings.size} embeddings"
-        }
-        ids.zip(embeddings).forEach { (id, emb) -> updateEmbedding(id, emb) }
     }
 
     @Query("SELECT id, embedding FROM bookmarks WHERE userId = :userId AND embedding IS NOT NULL")
@@ -277,9 +289,6 @@ interface BookmarkDao {
 
     @Query("SELECT * FROM bookmarks WHERE id IN (:ids)")
     suspend fun getBookmarksByIds(ids: List<String>): List<BookmarkEntity>
-
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND (spaceId IS NULL OR spaceId = '')")
-    suspend fun getUnfiledBookmarks(userId: String): List<BookmarkEntity>
 
     /** Drops every stored embedding — used when switching embedding model/dimensions. */
     @Query("UPDATE bookmarks SET embedding = NULL")

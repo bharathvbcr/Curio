@@ -15,8 +15,10 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.data.export.BibtexExporter
 import com.example.data.ocr.OcrAnalyzer
 import com.example.data.repo.RateLimitException
+import com.example.data.repo.SyncInProgressException
 import com.example.data.source.SourceResolver
 import com.example.domain.model.Bookmark
+import com.example.domain.model.BookmarkMerge
 import com.example.interop.ChronosReminderChoice
 import com.example.notifications.CurioTask
 import com.example.domain.model.Space
@@ -651,10 +653,7 @@ class BookmarkViewModel(
      * the window. Empty until there are saves older than [REDISCOVER_MIN_AGE_MS].
      */
     val rediscoverPicks: StateFlow<List<Bookmark>> = combine(rawBookmarks, _rediscoverOffset) { all, offset ->
-        val cutoff = System.currentTimeMillis() - REDISCOVER_MIN_AGE_MS
-        val candidates = all
-            .filter { !it.isFavorite && !it.url.isNullOrBlank() && it.createdAt <= cutoff }
-            .sortedBy { it.createdAt }
+        val candidates = rediscoverCandidates(all, System.currentTimeMillis())
         if (candidates.isEmpty()) emptyList()
         else {
             val start = offset % candidates.size
@@ -910,7 +909,10 @@ class BookmarkViewModel(
                     scheduleOrganizeAfterEmbed()
                 }
                 .onFailure { exception ->
-                    if (exception is RateLimitException) startRateLimitCountDown(exception.resetTimeSeconds.toInt())
+                    if (exception is RateLimitException) startRateLimitCountDown(rateLimitCountdownSeconds(exception.resetTimeSeconds))
+                    // Another sync (a second view model, a retry racing this one) is already doing the
+                    // work: nothing failed, so no banner — just stop showing this one as running.
+                    else if (exception is SyncInProgressException) _syncState.value = SyncUiState.Idle
                     else {
                         val message = humanReadableError(exception, ErrorContext.SYNC)
                         _syncState.value = SyncUiState.Error(message)
@@ -1031,16 +1033,21 @@ class BookmarkViewModel(
             try {
                 val info = sourceResolver.resolve(bookmark.text, bookmark.url)
                 if (info != null) {
-                    val uid = _userId.value ?: return@launch
-                    val existingWithSource = if (info.sourceId != null) {
+                    if (_userId.value == null) return@launch
+                    // Same source = same BookmarkMerge.sourceKey, as in deduplicateBySource: a GitHub repo
+                    // and a Hugging Face model (or dataset) can share an id.
+                    val resolvedKey = BookmarkMerge.sourceKey(info.sourceType.name, info.sourceId, bookmark.url)
+                    val existingWithSource = resolvedKey?.let { key ->
                         rawBookmarks.value.find {
-                            it.id != bookmark.id && it.sourceId == info.sourceId
+                            it.id != bookmark.id &&
+                                BookmarkMerge.sourceKey(it.sourceType?.name, it.sourceId, it.url) == key
                         }
-                    } else null
+                    }
 
                     if (existingWithSource != null) {
-                        repository.incrementReferenceCount(info.sourceId!!, uid)
-                        repository.deleteBookmarks(listOf(bookmark.id))
+                        // Fold, never delete: the duplicate's notes, stars, tags and Space move to the
+                        // row that already holds the source (iOS `mergeDuplicates`).
+                        repository.mergeDuplicates(keeperId = existingWithSource.id, duplicateIds = listOf(bookmark.id))
                     } else {
                         repository.updateSourceInfo(
                             id = bookmark.id,
@@ -1376,6 +1383,31 @@ class BookmarkViewModel(
         private const val TAG = "BookmarkViewModel"
         private const val REDISCOVER_MIN_AGE_MS = 14L * 24 * 60 * 60 * 1000 // only resurface 2-week-old saves
         private const val REDISCOVER_BATCH = 3                              // picks shown at once
+
+        /**
+         * The saves worth resurfacing at [now]: not starred, with a source link, saved at least
+         * [REDISCOVER_MIN_AGE_MS] ago, oldest first. "Saved" is [Bookmark.addedAt] — the date the
+         * card shows ("saved 3 weeks ago") — not the post's `createdAt`, so the age filter and the
+         * order agree with the label.
+         */
+        internal fun rediscoverCandidates(all: List<Bookmark>, now: Long): List<Bookmark> {
+            val cutoff = now - REDISCOVER_MIN_AGE_MS
+            return all
+                .filter { !it.isFavorite && !it.url.isNullOrBlank() && it.addedAt <= cutoff }
+                .sortedBy { it.addedAt }
+        }
+
+        internal const val MAX_RATE_LIMIT_COUNTDOWN_SECONDS = 24 * 60 * 60
+
+        /**
+         * Seconds to show in the rate-limit countdown for a server-supplied reset of
+         * [resetTimeSeconds]. The value comes from a response header, so it is clamped to
+         * 0..[MAX_RATE_LIMIT_COUNTDOWN_SECONDS] (a day) before narrowing: a bare `toInt()` wrapped a huge
+         * or hostile value to a negative or arbitrary number, and the timer's `seconds * 1000` could
+         * overflow.
+         */
+        internal fun rateLimitCountdownSeconds(resetTimeSeconds: Long): Int =
+            resetTimeSeconds.coerceIn(0L, MAX_RATE_LIMIT_COUNTDOWN_SECONDS.toLong()).toInt()
     }
 }
 

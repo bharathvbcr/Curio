@@ -47,9 +47,16 @@ interface BookmarkRepository {
         sourceExtra: String?,
         referenceCount: Int = 1
     )
-    suspend fun incrementReferenceCount(sourceId: String, userId: String)
     /**
-     * Merges bookmarks sharing a sourceId into one canonical entry, folding the dropped rows'
+     * Folds [duplicateIds] into [keeperId] ([com.example.domain.model.BookmarkMerge]: notes, stars,
+     * tags, Space and enrichment all survive), deletes them, and mirrors the keeper and the
+     * deletions to the cloud. Atomic. Duplicates owned by another user than the keeper's are
+     * ignored. Returns the merged keeper, or null when the keeper no longer exists.
+     */
+    suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark?
+    /**
+     * Merges bookmarks of the same source ([com.example.domain.model.BookmarkMerge.sourceKey]:
+     * type, Hugging Face kind and trimmed id — not the id alone) into one canonical entry, folding the dropped rows'
      * notes, stars, tags, Space and enrichment into it ([com.example.domain.model.BookmarkMerge])
      * and mirroring the result to the cloud. Atomic. Returns the number of rows removed.
      */

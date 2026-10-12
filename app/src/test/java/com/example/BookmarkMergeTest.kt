@@ -4,6 +4,7 @@ import com.example.domain.model.Bookmark
 import com.example.domain.model.BookmarkMerge
 import com.example.domain.model.SourceType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -243,5 +244,89 @@ class BookmarkMergeTest {
         val keeper = b("k", sourceType = SourceType.DOI, sourceId = "10.1/x")
         val blank = b("d", sourceTitle = "   ", sourceId = " ")
         assertEquals("10.1/x", BookmarkMerge.fold(keeper, listOf(blank)).sourceId)
+    }
+
+    // ── sourceKey: the iOS DuplicateDetector.sourceKey twin ──────────────────
+
+    @Test
+    fun `sourceKey is null without a usable id`() {
+        assertNull(BookmarkMerge.sourceKey("ARXIV", null, null))
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "", null))
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "  \t", null))
+    }
+
+    @Test
+    fun `sourceKey separates source types and trims the id`() {
+        val gh = BookmarkMerge.sourceKey("GITHUB", "acme/widget", null)
+        val hf = BookmarkMerge.sourceKey("HUGGING_FACE", "acme/widget", null)
+        assertNotEquals(gh, hf)
+        assertEquals(gh, BookmarkMerge.sourceKey("GITHUB", "  acme/widget\n", null))
+        assertNotEquals(gh, BookmarkMerge.sourceKey(null, "acme/widget", null))
+        assertEquals(BookmarkMerge.sourceKey(null, "x", null), BookmarkMerge.sourceKey(null, " x", "https://anything"))
+    }
+
+    @Test
+    fun `sourceKey tells Hugging Face models, datasets and spaces apart by link`() {
+        val model = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/a/b")
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        val space = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/spaces/a/b")
+        assertEquals(3, setOf(model, data, space).size)
+        // No link, a foreign host, or a bare path all key as a model.
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", null))
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://example.com/datasets/a/b"))
+        assertEquals(model, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "not a url at all"))
+        // Scheme-less, protocol-relative, www and subdomain forms still read the prefix.
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "huggingface.co/datasets/a/b/tree/main"))
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "//www.huggingface.co/datasets/a/b"))
+        assertEquals(space, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "HTTPS://Hf.HuggingFace.co/spaces/a/b"))
+    }
+
+    @Test
+    fun `sourceKey reads the Hugging Face prefix only from http and https links`() {
+        // iOS DuplicateDetector.normalizedURL returns nil for any other scheme, so the kind stays a model.
+        val model = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", null)
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "http://huggingface.co/datasets/a/b"))
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "HTTP://HuggingFace.co/datasets/a/b"))
+        for (scheme in listOf("ftp", "file", "javascript", "ws", "data")) {
+            assertEquals(
+                "$scheme: must not be read as a dataset link",
+                model,
+                BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "$scheme://huggingface.co/datasets/a/b")
+            )
+        }
+    }
+
+    /**
+     * Swift's `CharacterSet.whitespacesAndNewlines`, enumerated over the BMP with `swift` on macOS:
+     * U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200B, 2028, 2029, 202F, 205F, 3000. Kotlin's `trim()`
+     * differs: it also trims U+001C-001F and does not trim U+0085 or U+200B.
+     */
+    @Test
+    fun `sourceKey trims the id with the same character set as iOS`() {
+        val bare = BookmarkMerge.sourceKey("ARXIV", "2401.00001", null)
+        val swiftWhitespace = listOf('\u0009', '\u000A', '\u000B', '\u000C', '\u000D', ' ', '\u0085', ' ',
+            ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
+            ' ', ' ', '​', ' ', ' ', ' ', ' ', '　')
+        for (c in swiftWhitespace) {
+            assertEquals("U+%04X must be trimmed".format(c.code), bare, BookmarkMerge.sourceKey("ARXIV", "$c 2401.00001$c", null))
+        }
+        // Not whitespace to Swift: Kotlin's trim() used to strip these and then group rows iOS keeps apart.
+        for (c in '\u001C'..'\u001F') {
+            assertNotEquals("U+%04X is not trimmed by Swift".format(c.code), bare, BookmarkMerge.sourceKey("ARXIV", "${c}2401.00001", null))
+        }
+        // A blank id after the Swift trim has no source at all.
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "\u0085​", null))
+        // The link is trimmed with the same set before its scheme and host are read.
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "\u0085https://huggingface.co/datasets/a/b​"))
+    }
+
+    @Test
+    fun `the Hugging Face link never matters for other source types`() {
+        assertEquals(
+            BookmarkMerge.sourceKey("GITHUB", "a/b", null),
+            BookmarkMerge.sourceKey("GITHUB", "a/b", "https://huggingface.co/datasets/a/b")
+        )
     }
 }
