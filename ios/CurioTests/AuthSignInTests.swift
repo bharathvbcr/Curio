@@ -24,6 +24,13 @@ private final class FakeAuthRepository: AuthRepository, @unchecked Sendable {
     func logout() async { subject.send(.signedOut) }
 }
 
+private extension Result where Success == Void, Failure == Error {
+    var isStateMismatch: Bool {
+        guard case .failure(let error) = self, let auth = error as? AuthError, case .stateMismatch = auth else { return false }
+        return true
+    }
+}
+
 @MainActor
 private final class ScriptedWebAuth: WebAuthenticating {
     var result: Result<URL, Error> = .failure(AuthError.cancelled)
@@ -133,6 +140,85 @@ struct AuthSignInTests {
         await web.waitUntilStarted()
         await vm.performLogin()
         #expect(vm.loginError == "Sign-in is already in progress.")
+        web.succeed(URL(string: "curio-oauth://callback?code=abc&state=state-1")!)
+        await first.value
+        #expect(repo.completed == 1)
+    }
+
+    /// The PKCE challenge is single-use and in-memory only (no persistence on iOS, see
+    /// `AuthViewModel.activeChallenge`), so once a flow ends — however it ends — a later redirect
+    /// carrying the old `state` must be refused rather than redeemed with a retained verifier.
+    private func replay(_ vm: AuthViewModel, state: String = "state-1") async -> Result<Void, Error> {
+        var outcome: Result<Void, Error>?
+        await vm.handleRedirect(URL(string: "curio-oauth://callback?code=again&state=\(state)")!) { outcome = $0 }
+        return outcome ?? .success(())
+    }
+
+    @Test("the challenge cannot be replayed after a successful sign-in")
+    func challengeClearedOnSuccess() async {
+        let repo = FakeAuthRepository()
+        let web = ScriptedWebAuth()
+        web.result = .success(URL(string: "curio-oauth://callback?code=abc&state=state-1")!)
+        let vm = viewModel(repo: repo, web: web)
+        await vm.performLogin()
+        #expect(repo.completed == 1)
+
+        let again = await replay(vm)
+        #expect(repo.completed == 1)
+        #expect(again.isStateMismatch)
+    }
+
+    @Test("the challenge cannot be replayed after a failed token exchange")
+    func challengeClearedOnExchangeFailure() async {
+        let repo = FakeAuthRepository()
+        repo.completeError = TokenStoreError.keychain(-34018)
+        let web = ScriptedWebAuth()
+        web.result = .success(URL(string: "curio-oauth://callback?code=abc&state=state-1")!)
+        let vm = viewModel(repo: repo, web: web)
+        await vm.performLogin()
+        #expect(repo.completed == 1)
+
+        let again = await replay(vm)
+        #expect(repo.completed == 1)
+        #expect(again.isStateMismatch)
+    }
+
+    @Test("the challenge is dropped when the user cancels the browser sheet")
+    func challengeClearedOnCancel() async {
+        let repo = FakeAuthRepository()
+        let web = ScriptedWebAuth()
+        web.result = .failure(AuthError.cancelled)
+        let vm = viewModel(repo: repo, web: web)
+        await vm.performLogin()
+
+        let again = await replay(vm)
+        #expect(repo.completed == 0)
+        #expect(again.isStateMismatch)
+    }
+
+    @Test("the challenge is dropped when the browser handoff fails or the state mismatches")
+    func challengeClearedOnOtherFailures() async {
+        let repo = FakeAuthRepository()
+        let web = ScriptedWebAuth()
+        web.result = .failure(AuthError.presentationFailed)
+        let vm = viewModel(repo: repo, web: web)
+        await vm.performLogin()
+        #expect(await replay(vm).isStateMismatch)
+
+        web.result = .success(URL(string: "curio-oauth://callback?code=abc&state=nope")!)
+        await vm.performLogin()
+        #expect(await replay(vm).isStateMismatch)
+        #expect(repo.completed == 0)
+    }
+
+    @Test("a second sign-in tap leaves the in-flight challenge intact")
+    func secondTapKeepsChallenge() async {
+        let repo = FakeAuthRepository()
+        let web = BlockingWebAuth()
+        let vm = viewModel(repo: repo, web: web)
+        let first = Task { await vm.performLogin() }
+        await web.waitUntilStarted()
+        await vm.performLogin()
         web.succeed(URL(string: "curio-oauth://callback?code=abc&state=state-1")!)
         await first.value
         #expect(repo.completed == 1)
