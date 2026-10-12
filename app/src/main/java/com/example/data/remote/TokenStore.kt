@@ -22,7 +22,6 @@ import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
-import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -34,14 +33,42 @@ val Context.tokenDataStore: DataStore<Preferences> by preferencesDataStore(name 
 /** Where [TokenStore] gets its AES key. The Android Keystore in production; a seam for tests. */
 internal interface KeySource {
     /**
-     * The AES-GCM key, created if absent. Throws [java.security.UnrecoverableKeyException] when a
-     * stored key can no longer be used (definitive loss); any other exception is a transient
-     * Keystore failure.
+     * The AES-GCM key, created if absent (a missing key is not an error: a fresh one is generated,
+     * and blobs written under the old one then fail authentication). Throws
+     * [android.security.keystore.KeyPermanentlyInvalidatedException] when the stored key can never
+     * be used again; any other exception, including [java.security.UnrecoverableKeyException], is a
+     * transient Keystore failure. The platform raises UnrecoverableKeyException("Failed to obtain
+     * information about key") for EVERY key-lookup error except "permanently invalidated" and
+     * "not found" (AndroidKeyStoreProvider.loadAndroidKeyStoreKeyFromKeystore), so it says nothing
+     * about the key being gone.
      */
     fun secretKey(): SecretKey
 
     /** Forgets a key that was lost for good, so the next [secretKey] generates a fresh one. */
     fun discard()
+}
+
+/** What the stored X session is, as far as the Keystore lets [TokenStore] tell. */
+enum class SessionStatus {
+    /** An access token is stored and decrypts. */
+    Usable,
+
+    /** No session is stored, or the stored one could never be decrypted and was just dropped. */
+    Absent,
+
+    /** A session is stored but the Keystore failed transiently, so nothing is known; nothing was dropped. */
+    Unavailable
+}
+
+/** Result of [TokenStore.rotateTokensDetailed]. */
+enum class RotateOutcome {
+    Rotated,
+
+    /** Signed out, a different account, or a different refresh token is stored: the pair is discarded. */
+    SessionChanged,
+
+    /** The stored refresh token could not be compared because the Keystore failed transiently. */
+    KeystoreUnavailable
 }
 
 /**
@@ -50,8 +77,10 @@ internal interface KeySource {
  *
  * Unreadable credentials mean signed out. A stored session token that can never be decrypted again
  * (tampered or truncated envelope, authentication-tag mismatch, or a Keystore key that was
- * permanently invalidated or is unrecoverable) drops the whole session; a transient Keystore
- * failure only makes the read return null and leaves the stored credentials untouched.
+ * permanently invalidated) drops the whole session, and only the last of those also deletes the
+ * Keystore key; any other Keystore failure (including the catch-all IllegalBlockSizeException and
+ * UnrecoverableKeyException) is transient: the read returns null and the stored credentials and
+ * the key are left untouched.
  */
 class TokenStore internal constructor(
     private val context: Context,
@@ -80,6 +109,11 @@ class TokenStore internal constructor(
 
         /** Upper bound on a legitimate envelope IV length (AES-GCM uses 12; allow headroom). */
         private const val MAX_IV_BYTES = 64
+
+        /** AES-GCM appends a 128-bit tag, so a shorter ciphertext cannot be a valid envelope. */
+        private const val GCM_TAG_BYTES = 16
+
+        private const val MAX_CAUSE_DEPTH = 8
     }
 
     init {
@@ -170,29 +204,51 @@ class TokenStore internal constructor(
      * present does not count, and one that can never be decrypted again drops the session (see
      * [getAccessToken]).
      */
-    suspend fun hasTokens(): Boolean = getAccessToken() != null
+    suspend fun hasTokens(): Boolean = sessionStatus() == SessionStatus.Usable
+
+    /**
+     * Tri-state view of the session for the boot check: a transient Keystore failure is neither
+     * "signed in" nor "signed out" — [SessionStatus.Unavailable] lets the caller keep the stored
+     * session instead of showing the login screen over credentials that will decrypt again.
+     * An undecryptable blob drops the session, exactly as [getAccessToken] does.
+     */
+    suspend fun sessionStatus(): SessionStatus = when (readSessionSlot(KEY_ACCESS_TOKEN_SURFACE)) {
+        is SlotRead.Text -> SessionStatus.Usable
+        SlotRead.Missing, SlotRead.Dropped -> SessionStatus.Absent
+        SlotRead.KeystoreUnavailable -> SessionStatus.Unavailable
+    }
 
     /**
      * Resolves plain-text decrypted Access Token. Null when there is none, when the Keystore is
      * transiently unavailable (credentials stay stored), or when the stored one can never be
      * decrypted again (the session is signed out).
      */
-    suspend fun getAccessToken(): String? = readSessionSlot(KEY_ACCESS_TOKEN_SURFACE)
+    suspend fun getAccessToken(): String? =
+        (readSessionSlot(KEY_ACCESS_TOKEN_SURFACE) as? SlotRead.Text)?.value
 
     /**
      * Resolves plain-text decrypted Refresh Token; same contract as [getAccessToken].
      */
-    suspend fun getRefreshToken(): String? = readSessionSlot(KEY_REFRESH_TOKEN_SURFACE)
+    suspend fun getRefreshToken(): String? =
+        (readSessionSlot(KEY_REFRESH_TOKEN_SURFACE) as? SlotRead.Text)?.value
 
-    private suspend fun readSessionSlot(slot: Preferences.Key<String>): String? {
-        val encrypted = context.tokenDataStore.data.first()[slot]?.takeIf { it.isNotEmpty() } ?: return null
+    private sealed interface SlotRead {
+        data class Text(val value: String) : SlotRead
+        object Missing : SlotRead
+        object KeystoreUnavailable : SlotRead
+        object Dropped : SlotRead
+    }
+
+    private suspend fun readSessionSlot(slot: Preferences.Key<String>): SlotRead {
+        val encrypted = context.tokenDataStore.data.first()[slot]?.takeIf { it.isNotEmpty() }
+            ?: return SlotRead.Missing
         return when (val outcome = decrypt(encrypted)) {
-            is Decrypted.Value -> outcome.text
-            Decrypted.Unavailable -> null
+            is Decrypted.Value -> SlotRead.Text(outcome.text)
+            Decrypted.Unavailable -> SlotRead.KeystoreUnavailable
             Decrypted.Undecryptable -> {
                 Log.w(TAG, "Stored credential is undecryptable; signing out")
                 dropSessionIfStillStored(slot, encrypted)
-                null
+                SlotRead.Dropped
             }
         }
     }
@@ -259,23 +315,38 @@ class TokenStore internal constructor(
      * The read-compare-write runs inside one DataStore transaction, so it is atomic against
      * [clear] and [saveTokens]. Returns true if the pair was stored.
      */
-    suspend fun rotateTokens(consumedRefresh: String, newAccess: String, newRefresh: String): Boolean {
-        if (consumedRefresh.isBlank() || newAccess.isBlank() || newRefresh.isBlank()) return false
+    suspend fun rotateTokens(consumedRefresh: String, newAccess: String, newRefresh: String): Boolean =
+        rotateTokensDetailed(consumedRefresh, newAccess, newRefresh) == RotateOutcome.Rotated
+
+    /**
+     * [rotateTokens] with the reason a pair was not stored, so a caller can tell "the session
+     * changed under the refresh" from "the Keystore could not be read to compare" (the latter says
+     * nothing about the session). Blank arguments are [RotateOutcome.SessionChanged]: nothing to store.
+     */
+    suspend fun rotateTokensDetailed(consumedRefresh: String, newAccess: String, newRefresh: String): RotateOutcome {
+        if (consumedRefresh.isBlank() || newAccess.isBlank() || newRefresh.isBlank()) return RotateOutcome.SessionChanged
         val encryptedAccess = encrypt(newAccess)
         val encryptedRefresh = encrypt(newRefresh)
-        var rotated = false
+        var outcome = RotateOutcome.SessionChanged
         context.tokenDataStore.edit { preferences ->
-            val stored = preferences[KEY_REFRESH_TOKEN_SURFACE]?.let { (decrypt(it) as? Decrypted.Value)?.text }
-                ?: return@edit
+            val blob = preferences[KEY_REFRESH_TOKEN_SURFACE] ?: return@edit
+            val stored = when (val read = decrypt(blob)) {
+                is Decrypted.Value -> read.text
+                Decrypted.Unavailable -> {
+                    outcome = RotateOutcome.KeystoreUnavailable
+                    return@edit
+                }
+                Decrypted.Undecryptable -> return@edit
+            }
             val matches = java.security.MessageDigest.isEqual(
                 stored.toByteArray(Charsets.UTF_8), consumedRefresh.toByteArray(Charsets.UTF_8)
             )
             if (!matches) return@edit
             preferences[KEY_ACCESS_TOKEN_SURFACE] = encryptedAccess
             preferences[KEY_REFRESH_TOKEN_SURFACE] = encryptedRefresh
-            rotated = true
+            outcome = RotateOutcome.Rotated
         }
-        return rotated
+        return outcome
     }
 
     /**
@@ -397,8 +468,15 @@ class TokenStore internal constructor(
         object Unavailable : Decrypted
     }
 
-    private fun isKeyLoss(e: Exception): Boolean =
-        e is KeyPermanentlyInvalidatedException || e is UnrecoverableKeyException
+    /**
+     * Definitive key loss: [KeyPermanentlyInvalidatedException], thrown directly by the key lookup
+     * and by `Cipher.init` (the Keystore operation is begun there), or carried as the cause when
+     * `engineDoFinal` re-wraps a failed begin as IllegalBlockSizeException. Deliberately NOT
+     * UnrecoverableKeyException or IllegalBlockSizeException: the platform raises those for every
+     * other Keystore error too, including transient ones (see [KeySource.secretKey]).
+     */
+    private fun isKeyLoss(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }.take(MAX_CAUSE_DEPTH).any { it is KeyPermanentlyInvalidatedException }
 
     private fun encrypt(plainText: String): String {
         val cipher = encryptingCipher()
@@ -458,6 +536,9 @@ class TokenStore internal constructor(
         System.arraycopy(combined, 4, iv, 0, ivSize)
 
         val cipherTextSize = combined.size - 4 - ivSize
+        // Structure, not Keystore state: a truncated envelope would reach the Keystore as a
+        // too-short input, which it reports as the catch-all IllegalBlockSizeException.
+        if (cipherTextSize < GCM_TAG_BYTES) return Decrypted.Undecryptable
         val cipherText = ByteArray(cipherTextSize)
         System.arraycopy(combined, 4 + ivSize, cipherText, 0, cipherTextSize)
 
@@ -473,9 +554,10 @@ class TokenStore internal constructor(
                     keySource.discard()
                     Decrypted.Undecryptable
                 }
-                // A healthy key that rejects this blob: tampered or truncated ciphertext, bad IV.
-                e is BadPaddingException || e is IllegalBlockSizeException ||
-                    e is InvalidAlgorithmParameterException -> {
+                // A healthy key that rejects this blob: the GCM tag does not verify
+                // (AEADBadTagException is a BadPaddingException), the platform's invalid-argument
+                // verdict (also BadPaddingException), or an IV the Keystore refuses.
+                e is BadPaddingException || e is InvalidAlgorithmParameterException -> {
                     Log.w(TAG, "Stored envelope failed authentication", e)
                     Decrypted.Undecryptable
                 }
@@ -510,8 +592,10 @@ internal object AndroidKeySource : KeySource {
                 .build()
             keyGenerator.init(spec)
             return keyGenerator.generateKey()
-        } catch (e: UnrecoverableKeyException) {
+        } catch (e: KeyPermanentlyInvalidatedException) {
             throw e // definitive key loss: the caller decides (it is not a reason for a fallback key)
+        } catch (e: UnrecoverableKeyException) {
+            throw e // transient or not, the lookup failed on a real Keystore: a fallback key would store unreadable data
         } catch (e: Exception) {
             // Software fallback only in debug builds (JVM unit / screenshot tests where the
             // AndroidKeyStore provider is absent). A release build reports the failure to the caller;

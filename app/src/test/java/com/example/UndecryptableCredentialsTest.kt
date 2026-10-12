@@ -319,14 +319,110 @@ class UndecryptableCredentialsTest {
         assertEquals("user2", tokens.getUserId())
     }
 
+    // ── Classification, pinned to the AOSP sources ───────────────────────────
+    // AndroidKeyStoreCipherSpiBase.engineDoFinal: KeyStoreException KM_ERROR_VERIFICATION_FAILED ->
+    // AEADBadTagException, KM_ERROR_INVALID_ARGUMENT -> BadPaddingException, EVERY OTHER code (and any
+    // failure to start the operation) -> IllegalBlockSizeException. AndroidKeyStoreProvider
+    // .loadAndroidKeyStoreKeyFromKeystore: KEY_PERMANENTLY_INVALIDATED -> KeyPermanentlyInvalidatedException,
+    // EVERY OTHER KeyStoreException -> UnrecoverableKeyException("Failed to obtain information about key").
+    // So IllegalBlockSizeException and UnrecoverableKeyException are catch-alls that carry transient
+    // failures; only the tag mismatch, a malformed envelope and KeyPermanentlyInvalidatedException are
+    // definitive.
+
+    private fun transientFailures(): List<Exception> = listOf(
+        javax.crypto.IllegalBlockSizeException().apply { initCause(java.security.KeyStoreException("KEY_OPERATION_FAILED")) },
+        UnrecoverableKeyException("Failed to obtain information about key"),
+        java.security.KeyStoreException("daemon restarting"),
+        SecurityException("AndroidKeyStore unavailable"),
+        java.security.ProviderException("Unexpected exception type")
+    )
+
     @Test
-    fun `an unrecoverable key is definitive loss too`() = runBlocking {
+    fun `a transient Keystore failure of any catch-all type keeps the session and the key`() = runBlocking {
+        for (failure in transientFailures()) {
+            val source = ScriptedKeySource()
+            val tokens = TokenStore(context, source)
+            tokens.saveTokens("acc", "ref", "user1", username = "ada")
+            tokens.saveHuggingFaceToken("hf-secret")
+            val keyBefore = source.key
+
+            source.failure = failure
+            assertNull("$failure", tokens.getAccessToken())
+            assertNull("$failure", tokens.getRefreshToken())
+            assertNull("$failure", tokens.getHuggingFaceToken())
+            assertFalse("$failure", tokens.hasTokens())
+
+            assertEquals("$failure must not delete the Keystore key", 0, source.discards)
+            assertEquals("$failure must keep the session", "user1", tokens.getUserId())
+            assertEquals("ada", tokens.usernameFlow.first())
+
+            source.failure = null
+            assertEquals("the same key still opens everything afterwards", keyBefore, source.key)
+            assertEquals("acc", tokens.getAccessToken())
+            assertEquals("hf-secret", tokens.getHuggingFaceToken())
+        }
+    }
+
+    @Test
+    fun `an unrecoverable-key lookup failure while encrypting surfaces and never deletes the key`() = runBlocking {
+        val source = ScriptedKeySource()
+        val tokens = TokenStore(context, source)
+        source.failure = UnrecoverableKeyException("Failed to obtain information about key")
+
+        val thrown = runCatching { tokens.saveTokens("acc", "ref", "user1") }.exceptionOrNull()
+
+        assertTrue("expected the lookup failure, got $thrown", thrown is UnrecoverableKeyException)
+        assertEquals(0, source.discards)
+        assertNull(tokens.getUserId())
+    }
+
+    @Test
+    fun `an authentication-tag failure drops the session but keeps the key`() = runBlocking {
+        listOf<Exception>(
+            javax.crypto.AEADBadTagException("Tag mismatch"),
+            javax.crypto.BadPaddingException("KM_ERROR_INVALID_ARGUMENT"),
+            java.security.InvalidAlgorithmParameterException("Invalid IV")
+        ).forEach { failure ->
+            val source = ScriptedKeySource()
+            val tokens = TokenStore(context, source)
+            tokens.saveTokens("acc", "ref", "user1")
+
+            source.failure = failure
+            assertNull("$failure", tokens.getAccessToken())
+
+            assertNull("$failure: the unreadable session is dropped", tokens.getUserId())
+            assertEquals("$failure: a healthy key is not deleted", 0, source.discards)
+        }
+    }
+
+    @Test
+    fun `an envelope shorter than a GCM tag is undecryptable whatever the Keystore would say`() = runBlocking {
+        val source = ScriptedKeySource()
+        val tokens = TokenStore(context, source)
+        tokens.saveTokens("acc", "ref", "user1")
+        // [iv length = 12][12 IV bytes][5 ciphertext bytes]: structurally impossible for AES-GCM (tag is 16).
+        val iv = ByteArray(12)
+        val short = byteArrayOf(0, 0, 0, 12) + iv + ByteArray(5)
+        context.tokenDataStore.edit { it[accessSlot] = Base64.encodeToString(short, Base64.DEFAULT) }
+        source.failure = javax.crypto.IllegalBlockSizeException("what a Keystore reports for a short input")
+
+        assertNull(tokens.getAccessToken())
+
+        assertNull("a structurally broken envelope drops the session", tokens.getUserId())
+        assertEquals(0, source.discards)
+    }
+
+    @Test
+    fun `a permanently invalidated key wrapped in an IllegalBlockSizeException is still key loss`() = runBlocking {
+        // engineDoFinal wraps a failure to start the operation (which is where the platform throws
+        // KeyPermanentlyInvalidatedException) as IllegalBlockSizeException.initCause(e).
         val source = ScriptedKeySource()
         val tokens = TokenStore(context, source)
         tokens.saveTokens("acc", "ref", "user1")
 
-        source.failure = UnrecoverableKeyException("Failed to obtain information about key")
-        assertNull(tokens.getRefreshToken())
+        source.failure = javax.crypto.IllegalBlockSizeException()
+            .apply { initCause(KeyPermanentlyInvalidatedException("lock screen changed")) }
+        assertNull(tokens.getAccessToken())
 
         assertEquals(1, source.discards)
         assertNull(tokens.getUserId())
