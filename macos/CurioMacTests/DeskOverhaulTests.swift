@@ -218,7 +218,7 @@ import Testing
 }
 
 /// Records space identity. `createSpace` always mints a new id, matching the real repository.
-private final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
+final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
     private struct Box {
         var bookmarks: [Bookmark] = []
         var spaces: [Space] = []
@@ -258,7 +258,10 @@ private final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable
     func updateAnalysisAndTags(id: String, summary: String?, category: String?, tags: [String], entities: String?) async {}
     func updateOcrContent(id: String, ocrText: String?, isOcrScheduled: Bool) async {}
     func addBookmark(userId: String, text: String) async throws -> Bookmark {
-        Bookmark(id: "manual", text: text, createdAt: 0, userId: userId)
+        let url = text.split(whereSeparator: \.isWhitespace).first { $0.hasPrefix("http") }.map(String.init)
+        let added = Bookmark(id: "manual-\(UUID().uuidString)", text: text, createdAt: 0, userId: userId, url: url)
+        state.withLock { $0.bookmarks.append(added) }
+        return added
     }
     func deleteBookmarks(ids: [String]) async {
         let removed = Set(ids)

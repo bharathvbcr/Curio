@@ -275,4 +275,33 @@ class CloudPullMergeHardeningTest {
         assertEquals(321L, merge(null, withSaved("s6", 321)).savedAt)
         assertEquals(0L, merge(null, withSaved("s7", 0)).savedAt)
     }
+
+    // ── createdAt (the X post's date, and the addedAt fallback): local non-zero wins ──
+
+    private fun withCreated(id: String, createdAt: Long) = BookmarkEntity(
+        id = id, text = "body", createdAt = createdAt, userId = "u1"
+    )
+
+    @Test
+    fun `non-zero local createdAt is never replaced by the cloud value`() {
+        // Later, earlier and "now"-shaped cloud values all lose, even when the cloud is provably newer.
+        assertEquals(500L, merge(withCreated("c1", 500), withCreated("c1", 9_999_999_999_999L)).createdAt)
+        assertEquals(500L, merge(withCreated("c2", 500), withCreated("c2", 100)).createdAt)
+        assertEquals(500L, merge(withCreated("c3", 500), withCreated("c3", 900), cloudStamp = 9_999L).createdAt)
+    }
+
+    @Test
+    fun `zero local createdAt takes the cloud value`() {
+        assertEquals(900L, merge(withCreated("c4", 0), withCreated("c4", 900)).createdAt)
+    }
+
+    @Test
+    fun `zero on both sides stays zero`() {
+        assertEquals(0L, merge(withCreated("c5", 0), withCreated("c5", 0)).createdAt)
+    }
+
+    @Test
+    fun `cloud-only row keeps the cloud createdAt`() {
+        assertEquals(321L, merge(null, withCreated("c6", 321)).createdAt)
+    }
 }

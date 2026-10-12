@@ -163,6 +163,8 @@ class BookmarkRepositoryImpl(
          *   [pick] never lets a blank winner erase real content. Otherwise the local side
          *   wins with gaps filled from the cloud.
          * - embedding/spaceId/notes are local-only and always preserved.
+         * - `createdAt` and `savedAt`: a non-zero local value always wins; the cloud value only
+         *   fills a zero one, and a cloud-only row keeps the cloud value.
          * - The merged row carries the newer of the two stamps.
          */
         internal fun mergeCloudPull(
@@ -185,6 +187,11 @@ class BookmarkRepositoryImpl(
                 val winner = if (cloudNewer) cloud else existing
                 val loser = if (cloudNewer) existing else cloud
                 cloud.copy(
+                    // createdAt is the X post's date and, while savedAt is unset, the date-added
+                    // fallback. A pulled document may be stale or lack the field (it then decodes
+                    // to "now"), so a real local value is never replaced; only an unset one adopts
+                    // the cloud's. Same rule as iOS (see the savedAt line below).
+                    createdAt = if (existing.createdAt != 0L) existing.createdAt else cloud.createdAt,
                     text = pick(winner.text, loser.text) ?: "",
                     title = pick(winner.title, loser.title),
                     url = pick(winner.url, loser.url),
