@@ -192,6 +192,11 @@ class BookmarkRepositoryImpl(
                     sourceExtra = pick(winner.sourceExtra, loser.sourceExtra),
                     entities = pick(winner.entities, loser.entities),
                     deepSummary = pick(winner.deepSummary, loser.deepSummary),
+                    // The pull payload never carries the tweet author or image alt-text, so the
+                    // cloud side is always null here — without this every pull blanked them.
+                    authorName = pick(winner.authorName, loser.authorName),
+                    authorUsername = pick(winner.authorUsername, loser.authorUsername),
+                    imageAltText = pick(winner.imageAltText, loser.imageAltText),
                     isDeepAnalyzed = existing.isDeepAnalyzed || cloud.isDeepAnalyzed,
                     referenceCount = maxOf(existing.referenceCount, cloud.referenceCount),
                     embedding = existing.embedding,
@@ -260,6 +265,9 @@ class BookmarkRepositoryImpl(
                             sourceAbstract = cb.sourceAbstract, sourceExtra = cb.sourceExtra,
                             referenceCount = cb.referenceCount, entities = cb.entities,
                             isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary,
+                            // Only cloud-only rows use these; mergeCloudPull keeps the local values.
+                            isFavorite = cb.isFavorite, isSavedForLater = cb.isSavedForLater,
+                            spaceId = cb.spaceId,
                             savedAt = cb.savedAt
                         )
                     }

@@ -169,6 +169,66 @@ class CloudPullMergeHardeningTest {
         assertEquals(false, merged.isFavorite)
     }
 
+    // ── Tweet author / alt-text: the cloud payload never carries them (D1) ──
+
+    private fun authored(id: String) = BookmarkEntity(
+        id = id, text = "body", createdAt = 1L, userId = "u1",
+        authorName = "Ada Lovelace", authorUsername = "ada", imageAltText = "a diagram", updatedAt = 1_000L
+    )
+
+    @Test
+    fun `pull never nulls the local author name username or image alt text`() {
+        val cloud = BookmarkEntity(id = "au1", text = "", createdAt = 1L, userId = "u1", title = "t")
+        val merged = merge(authored("au1"), cloud)
+        assertEquals("Ada Lovelace", merged.authorName)
+        assertEquals("ada", merged.authorUsername)
+        assertEquals("a diagram", merged.imageAltText)
+    }
+
+    @Test
+    fun `a newer cloud copy still cannot blank the author fields`() {
+        val cloud = BookmarkEntity(
+            id = "au2", text = "", createdAt = 1L, userId = "u1",
+            authorName = "  ", authorUsername = "", imageAltText = " "
+        )
+        val merged = merge(authored("au2"), cloud, cloudStamp = 9_999L)
+        assertEquals("Ada Lovelace", merged.authorName)
+        assertEquals("ada", merged.authorUsername)
+        assertEquals("a diagram", merged.imageAltText)
+    }
+
+    @Test
+    fun `a non-blank newer cloud author value is adopted`() {
+        val cloud = BookmarkEntity(id = "au3", text = "", createdAt = 1L, userId = "u1", authorName = "Ada L.")
+        val merged = merge(authored("au3"), cloud, cloudStamp = 9_999L)
+        assertEquals("Ada L.", merged.authorName)
+        assertEquals("ada", merged.authorUsername)
+    }
+
+    @Test
+    fun `merging a bare cloud copy keeps every local nullable column`() {
+        val full = BookmarkEntity(
+            id = "all", text = "body", createdAt = 1L, userId = "u1", title = "T", url = "https://x.ai",
+            summary = "s", tags = "[\"a\"]", category = "c", imageUrl = "i", ocrText = "o",
+            sourceType = "ARXIV", sourceId = "1", sourceTitle = "st", sourceAuthors = "sa",
+            sourceAbstract = "sab", sourceExtra = "{}", entities = "{}", deepSummary = "d",
+            embedding = byteArrayOf(1, 2, 3, 4), authorName = "n", authorUsername = "u",
+            imageAltText = "alt", spaceId = "space_1", notes = "note", savedAt = 77L
+        )
+        val merged = merge(full, BookmarkEntity(id = "all", text = "", createdAt = 1L, userId = "u1"))
+        // BookmarkEntity.equals is id-only, so compare the columns explicitly.
+        listOf(
+            merged.title to "T", merged.url to "https://x.ai", merged.summary to "s", merged.category to "c",
+            merged.imageUrl to "i", merged.ocrText to "o", merged.sourceType to "ARXIV", merged.sourceId to "1",
+            merged.sourceTitle to "st", merged.sourceAuthors to "sa", merged.sourceAbstract to "sab",
+            merged.sourceExtra to "{}", merged.entities to "{}", merged.deepSummary to "d",
+            merged.authorName to "n", merged.authorUsername to "u", merged.imageAltText to "alt",
+            merged.spaceId to "space_1", merged.notes to "note"
+        ).forEach { (actual, expected) -> assertEquals(expected, actual) }
+        assertEquals(77L, merged.savedAt)
+        assertTrue(merged.embedding!!.contentEquals(full.embedding!!))
+    }
+
     // ── savedAt (date added): missing/0 remote stays 0; a real local value never moves ──
 
     private fun merge(local: BookmarkEntity?, cloud: BookmarkEntity, cloudStamp: Long? = null): BookmarkEntity =
