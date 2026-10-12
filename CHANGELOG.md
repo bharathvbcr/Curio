@@ -100,3 +100,68 @@ Brought the build into line with the master feature checklist's critical constra
 - **Agent API**: hostile numbers no longer trap, writes are scoped to the signed-in user's bookmarks and existing spaces, size limits, a `set_read_later` tool, and X tokens redacted from payloads.
 - **Settings**: regenerate the agent token, listener status, and recent agent activity.
 - **CI**: Apple jobs run on macOS 26 runners (they could never run on macOS 15) with job timeouts.
+
+## [Hardening] — Cross-platform audit fixes (2026-10-12)
+Fixes from a full audit of Android, iOS and macOS. Every fix landed with a test that failed first.
+
+### Release check (read first)
+- **Android v1.0.0 database writes can fail after a v12 → v13 upgrade.** `MIGRATION_12_13` (tag `v1.0.0`) installed `updatedAt` triggers that update their own table. Room turns `PRAGMA recursive_triggers` on, so on an upgraded install every bookmark write aborts with "too many levels of trigger recursion". Fresh v1.0.0 installs never had the triggers. Shown in Robolectric; not run on a device. The triggers are now replaced every time the database opens (`installUpdatedAtTriggers`), so the next release repairs affected installs.
+
+### Sync and data integrity
+- **updatedAt is stamped on every database, without recursion.** New rows with no stamp get the current time. A cloud pull or X sync keeps the stamp it carries. A local edit always moves the stamp forward. Merging duplicates restamps the row that is kept.
+- **Cloud pull no longer blanks or loses local content (iOS).** It now follows the Android merge rules. A pulled Space id is kept only if that Space exists on this device; otherwise the bookmark arrives unfiled. This is the same on both platforms.
+- **createdAt:** a local, non-zero creation date wins a cloud pull, and the cloud value only fills one that is missing (Android). Bookmarks are ordered and reordered by the date they were added, not by creation date.
+- **Each sync is one transaction and only one runs at a time** (both platforms). A cancelled sync no longer drops another caller that joined it (iOS). Sync now fails with an auth error when there is no readable token, instead of reporting success.
+- **Duplicate merging keeps curation.** Resolving a source folds the duplicate into the existing row (Android, which used to delete it). Merge and undo now reach the cloud mirror (iOS). Sources are matched on source type, Hugging Face kind and the trimmed id.
+- **Loud store writes (iOS).** A failed write rolls back and is reported, and the cloud mirror is skipped for it. Timeouts no longer hang when the operation never finishes. A push that has timed out stops sending batches.
+- **Tags are stored as a JSON array on both platforms**, read with one strict rule and the same whitespace set on both. Legacy comma-separated rows that start with a bracketed tag decode correctly.
+- **iOS parity with Android:**
+  - The library is ordered by the date a bookmark was added, and manual reorder swaps that date (`swapAddedAt`).
+  - Older pages are anchored below the library's existing dates.
+  - Source dedupe uses one key, skips blank ids, picks the oldest row as keeper, and runs in one store turn.
+  - The sweeper's delete checks and deletes in one store turn, under the same rule as Android's SQL.
+  - The sweeper's cloud delete is awaited, with a time limit.
+  - Cloud documents owned by another account are dropped on pull.
+- **Smaller fixes:**
+  - Malformed X dates fall back to "now" instead of 1970.
+  - The rate-limit countdown is clamped.
+  - Rediscover and the weekly digest select on the date a bookmark was added.
+
+### Link sweeper (stale-link cleanup)
+- A bookmark is deleted only when both HEAD and GET return 404 or 410.
+- It never touches curated bookmarks (favourite, saved for later, a note, or a Space) or bookmarks you added by hand. It checks again at delete time, using one shared rule for "still safe to delete".
+- It never connects to a private address. Every redirect is checked before it is followed, at most 5 redirects are followed, and each link gets 30 seconds in total. The cleanup stops between redirects when the system cancels it.
+- One address policy, identical on Android and iOS/macOS:
+  - loopback, private, link-local, `.local`, `.home.arpa`, `.internal` and `.lan` hosts are refused;
+  - hosts may contain only `[a-z0-9.-]` and are capped at 253 characters;
+  - a shared list of test URLs, with a test pinned on each platform for the one URL the two parsers read differently.
+- The macOS page-title fetch uses the same policy on the first request and on every redirect.
+
+### Delete Local Library
+- The confirmation now matches what actually happens, and the wording is identical on both platforms:
+  - Bookmarks from X download again on the next sync.
+  - Bookmarks you added yourself come back from cloud sync if they were synced, without the full text you typed.
+  - Notes exist only on this device and cannot be recovered.
+- Android backup and device-transfer rules now also exclude the database's rollback journal (`curio_database-journal`).
+
+### Share queue, intents and export
+- The share-extension queue is capped, and a payload is removed only after its bookmark is saved. Delivery is at-least-once and best-effort across processes; it is not lossless.
+- Intent ownership checks, network retries, and arXiv id parsing are fixed.
+- JSON backup is valid JSON for any content, on both platforms.
+
+### macOS
+- Duplicate detection: a quote post and the post it quotes are near-duplicates, not exact copies, and clusters use their weakest link.
+- The agent socket gives live research a longer timeout and reports a timeout as "may still complete". Page titles lose control and bidirectional-override characters, and title downloads stop at the size cap.
+- The menu-bar save and the desk's own add use one "already saved?" check.
+- A bulk source-resolve run has a 120-second budget and reports how many lookups it did not reach, instead of claiming the library is up to date.
+
+### Security-impact statements
+- **Android OAuth PKCE:** the PKCE state lives in a real `SavedStateHandle` from Koin (no detached default), the challenge is cleared after use, and forged or late error callbacks are rejected; the iOS verifier is redeemed only once. *Narrows access.*
+- **Token refresh (both platforms):** the stored tokens are rotated only if the refresh token that was spent is still the one stored (compare-and-set). A late refresh cannot bring back a session after sign-out or write tokens next to another account's identity, and a blank user id is rejected. *Narrows access.* Residual risk: if the Keystore or Keychain fails after X has already rotated the refresh token, the user must sign in again.
+- **Android credentials the Keystore can't read:** the classification follows AOSP's own exception mapping.
+  - A GCM tag mismatch or a malformed envelope drops the session, so the user is signed out.
+  - Only `KeyPermanentlyInvalidatedException` deletes the key.
+  - Other Keystore errors (`IllegalBlockSizeException`, `UnrecoverableKeyException`, and the rest) are treated as temporary and keep the credentials. If one happens at startup, the user stays signed in, and any call that needs the token fails until the Keystore recovers.
+  - *Narrows access; no new logging of secrets.*
+- **Link sweeper and macOS title fetch:** the app no longer opens a connection to loopback or LAN hosts, or to redirect targets that resolve to them. *Narrows access.* DNS rebinding is not covered.
+- **Not changed, flagged for review:** the macOS `TokenStore` falls back to the login keychain. The `disable-library-validation`, `allow-jit` and `allow-unsigned-executable-memory` entitlements date from 7d62904; their reason is not recorded.
