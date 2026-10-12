@@ -166,7 +166,7 @@ struct RepositorySyncTests {
         } catch {
             thrown = error
         }
-        await tokenStore.clear()
+        try await tokenStore.clear()
         await repo.close()
         SyncMockURLProtocol.reset()
         if let thrown { throw thrown }

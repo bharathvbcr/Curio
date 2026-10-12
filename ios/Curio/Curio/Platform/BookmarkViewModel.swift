@@ -924,7 +924,12 @@ final class BookmarkViewModel {
         launch { [weak self] in
             guard let self else { return }
             let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            await self.tokenStore.saveXaiKey(trimmed)
+            do {
+                try await self.tokenStore.saveXaiKey(trimmed)
+            } catch {
+                self.syncState = .error("Couldn't save the xAI key: \(error.localizedDescription)")
+                return
+            }
             XaiKeyStore.setRuntimeKey(trimmed)
             // Refresh both `xaiKeyConfigured` and `forceLocalNano` together.
             self.refreshKeyAvailability()

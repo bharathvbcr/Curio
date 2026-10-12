@@ -101,9 +101,6 @@ actor TokenStore {
 
     init(service: String = TokenStore.defaultService) {
         self.service = service
-        // Seed the subjects from the Keychain so subscribers see the persisted identity immediately
-        // (mirrors DataStore replaying the last value to a new collector). Reads here are static so
-        // they do not touch actor-isolated state.
         userIdSubject = CurrentValueSubject(Self.readString(account: Account.userId, service: service))
         usernameSubject = CurrentValueSubject(Self.readString(account: Account.username, service: service))
         nameSubject = CurrentValueSubject(Self.readString(account: Account.name, service: service))
@@ -172,13 +169,13 @@ actor TokenStore {
         if let username {
             try? Self.write(account: Account.username, value: username, service: service)
         } else {
-            Self.delete(account: Account.username, service: service)
+            Self.tryDelete(account: Account.username, service: service)
         }
 
         if let name {
             try? Self.write(account: Account.name, value: name, service: service)
         } else {
-            Self.delete(account: Account.name, service: service)
+            Self.tryDelete(account: Account.name, service: service)
         }
 
         // Re-emit identity (mirrors DataStore Flow re-emission on edit).
@@ -195,9 +192,9 @@ actor TokenStore {
         Self.readString(account: Account.huggingFaceToken, service: service)
     }
 
-    /// Persists the Hugging Face token.
-    func saveHuggingFaceToken(_ token: String) {
-        try? Self.write(account: Account.huggingFaceToken, value: token, service: service)
+    /// Persists the Hugging Face token. Throws when the Keychain rejects the write.
+    func saveHuggingFaceToken(_ token: String) throws {
+        try Self.write(account: Account.huggingFaceToken, value: token, service: service)
     }
 
     // MARK: - xAI key (survives clear(); blank deletes)
@@ -208,13 +205,13 @@ actor TokenStore {
         Self.readString(account: Account.xaiKey, service: service)
     }
 
-    /// Persists (or clears, with a blank value) the xAI API key. Mirrors Kotlin: a blank key
-    /// **removes** the item rather than storing whitespace.
-    func saveXaiKey(_ key: String) {
+    /// Persists (or clears, with a blank value) the xAI API key. A blank key removes the item.
+    /// Throws when the Keychain rejects the write.
+    func saveXaiKey(_ key: String) throws {
         if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Self.delete(account: Account.xaiKey, service: service)
+            try Self.delete(account: Account.xaiKey, service: service)
         } else {
-            try? Self.write(account: Account.xaiKey, value: key, service: service)
+            try Self.write(account: Account.xaiKey, value: key, service: service)
         }
     }
 
@@ -242,13 +239,14 @@ actor TokenStore {
 
     /// Purges the X-session items ONLY (access/refresh/userId/username/name). The HF token and xAI
     /// key intentionally survive (mirrors Kotlin `clear`, which leaves `KEY_HF_TOKEN` / `KEY_XAI_KEY`
-    /// in place).
-    func clear() {
-        Self.delete(account: Account.accessToken, service: service)
-        Self.delete(account: Account.refreshToken, service: service)
-        Self.delete(account: Account.userId, service: service)
-        Self.delete(account: Account.username, service: service)
-        Self.delete(account: Account.name, service: service)
+    /// in place). A Keychain rejection other than "not found" is thrown and the account is left
+    /// signed in.
+    func clear() throws {
+        try Self.delete(account: Account.accessToken, service: service)
+        try Self.delete(account: Account.refreshToken, service: service)
+        try Self.delete(account: Account.userId, service: service)
+        try Self.delete(account: Account.username, service: service)
+        try Self.delete(account: Account.name, service: service)
 
         userIdSubject.send(nil)
         usernameSubject.send(nil)
@@ -258,94 +256,141 @@ actor TokenStore {
     // MARK: - Keychain primitives (static — used during init before isolation is established)
 
     /// Base query identifying a single generic-password item by service + account.
-    private static func baseQuery(account: String, service: String) -> [String: Any] {
-        [
+    private static func baseQuery(account: String, service: String) throws -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+        for (key, value) in try KeychainScope.extras() {
+            query[key] = value
+        }
+        return query
     }
 
-    /// Reads a UTF-8 string for `account`, or `nil` if absent / unreadable. Resilient (logs +
-    /// returns `nil`) — never throws, mirroring the Android decrypt `catch → null` contract
-    /// (CONVENTIONS §3 "Resilience contract").
+    /// Reads a UTF-8 string for `account`, or `nil` if absent. A Keychain rejection other than
+    /// "not found" is recorded and logged; it is not reported as a normal signed-out state.
     private static func readString(account: String, service: String) -> String? {
-        var query = baseQuery(account: account, service: service)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var item: CFTypeRef?
-        var status = SecItemCopyMatching(query as CFDictionary, &item)
-        #if os(macOS)
-        if status == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
-            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
-            status = SecItemCopyMatching(query as CFDictionary, &item)
-        }
-        #endif
+        let (status, item) = copy(account: account, service: service)
         guard status == errSecSuccess else {
             if status != errSecItemNotFound {
-                logger.warning("Keychain read failed (status: \(status))")
+                KeychainFailure.record(status)
+                logger.error("Keychain read failed (\(KeychainFailure.describe(status), privacy: .public))")
             }
             return nil
         }
         guard let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let text = String(data: data, encoding: .utf8)
+        if text == nil {
+            KeychainFailure.record(errSecDecode)
+            logger.error("Keychain item for \(account, privacy: .public) was not UTF-8")
+        }
+        return text
     }
 
-    /// Upserts a UTF-8 string for `account`. Performs an update-then-add so the item is replaced
-    /// in place (mirrors DataStore `edit { … = value }` overwrite semantics).
+    private static func copy(account: String, service: String) -> (OSStatus, CFTypeRef?) {
+        for _ in 0..<2 {
+            let query: [String: Any]
+            do {
+                var built = try baseQuery(account: account, service: service)
+                built[kSecReturnData as String] = true
+                built[kSecMatchLimit as String] = kSecMatchLimitOne
+                query = built
+            } catch let TokenStoreError.keychain(status) {
+                return (status, nil)
+            } catch {
+                return (errSecNotAvailable, nil)
+            }
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if KeychainScope.adoptLoginFallback(after: status) { continue }
+            return (status, item)
+        }
+        return (errSecMissingEntitlement, nil)
+    }
+
+    /// Upserts a UTF-8 string for `account`. Accessibility is set on add only; rewriting it on
+    /// every update makes macOS prompt again. The value itself is always replaced.
     private static func write(account: String, value: String, service: String) throws {
         let data = Data(value.utf8)
-        var query = baseQuery(account: account, service: service)
+        for _ in 0..<2 {
+            let query = try baseQuery(account: account, service: service)
+            let updateStatus = SecItemUpdate(
+                query as CFDictionary,
+                [kSecValueData as String: data] as CFDictionary
+            )
+            if updateStatus == errSecSuccess { return }
+            if KeychainScope.adoptLoginFallback(after: updateStatus) { continue }
 
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-
-        var updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        #if os(macOS)
-        if updateStatus == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
-            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
-            updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        }
-        #endif
-        if updateStatus == errSecSuccess { return }
-
-        if updateStatus == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            var addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-            #if os(macOS)
-            if addStatus == errSecMissingEntitlement && (addQuery[kSecUseDataProtectionKeychain as String] as? Bool) == true {
-                addQuery.removeValue(forKey: kSecUseDataProtectionKeychain as String)
-                addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-            }
-            #endif
-            if addStatus != errSecSuccess {
-                logger.warning("Keychain add failed (status: \(addStatus))")
+            if updateStatus == errSecItemNotFound {
+                var addQuery = query
+                addQuery[kSecValueData as String] = data
+                addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                #if os(macOS)
+                if let access = KeychainScope.loginAccess() {
+                    addQuery[kSecAttrAccess as String] = access
+                }
+                #endif
+                let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+                if addStatus == errSecSuccess { return }
+                if KeychainScope.adoptLoginFallback(after: addStatus) { continue }
+                if addStatus == errSecDuplicateItem {
+                    let retry = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+                    if retry == errSecSuccess { return }
+                    KeychainFailure.record(retry)
+                    logger.error("Keychain replace failed (\(KeychainFailure.describe(retry), privacy: .public))")
+                    try KeychainWrite.requireSuccess(retry)
+                }
+                KeychainFailure.record(addStatus)
+                logger.error("Keychain add failed (\(KeychainFailure.describe(addStatus), privacy: .public))")
                 try KeychainWrite.requireSuccess(addStatus)
+            } else {
+                KeychainFailure.record(updateStatus)
+                logger.error("Keychain update failed (\(KeychainFailure.describe(updateStatus), privacy: .public))")
+                try KeychainWrite.requireSuccess(updateStatus)
             }
-        } else {
-            logger.warning("Keychain update failed (status: \(updateStatus))")
-            try KeychainWrite.requireSuccess(updateStatus)
+            return
+        }
+        KeychainFailure.record(errSecMissingEntitlement)
+        try KeychainWrite.requireSuccess(errSecMissingEntitlement)
+    }
+
+    /// Removes the item. `errSecItemNotFound` is success. Any other status throws.
+    private static func delete(account: String, service: String) throws {
+        if let forced = KeychainFault.injectedDeleteStatus() {
+            if forced == errSecSuccess || forced == errSecItemNotFound { return }
+            KeychainFailure.record(forced)
+            logger.error("Keychain delete failed (\(KeychainFailure.describe(forced), privacy: .public))")
+            try KeychainWrite.requireSuccess(forced)
+        }
+        for _ in 0..<2 {
+            let status = SecItemDelete(try baseQuery(account: account, service: service) as CFDictionary)
+            if status == errSecSuccess || status == errSecItemNotFound { return }
+            if KeychainScope.adoptLoginFallback(after: status) { continue }
+            KeychainFailure.record(status)
+            logger.error("Keychain delete failed (\(KeychainFailure.describe(status), privacy: .public))")
+            try KeychainWrite.requireSuccess(status)
+            return
+        }
+        KeychainFailure.record(errSecMissingEntitlement)
+        try KeychainWrite.requireSuccess(errSecMissingEntitlement)
+    }
+
+    private static func tryDelete(account: String, service: String) {
+        do {
+            try delete(account: account, service: service)
+        } catch {
+            logger.error("Keychain delete failed for \(account, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Removes the item for `account` (idempotent — `errSecItemNotFound` is success).
-    private static func delete(account: String, service: String) {
-        var query = baseQuery(account: account, service: service)
-        var status = SecItemDelete(query as CFDictionary)
-        #if os(macOS)
-        if status == errSecMissingEntitlement && (query[kSecUseDataProtectionKeychain as String] as? Bool) == true {
-            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
-            status = SecItemDelete(query as CFDictionary)
-        }
-        #endif
-        if status != errSecSuccess && status != errSecItemNotFound {
-            logger.warning("Keychain delete failed (status: \(status))")
-        }
+    /// Synchronous secret used by the Mac agent token, which is checked on the socket path.
+    nonisolated static func readAccount(_ account: String, service: String = TokenStore.defaultService) -> String? {
+        readString(account: account, service: service)
+    }
+
+    nonisolated static func writeAccount(_ account: String, _ value: String, service: String = TokenStore.defaultService) throws {
+        try write(account: account, value: value, service: service)
     }
 }
 
@@ -355,7 +400,7 @@ enum TokenStoreError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case let .keychain(status):
-            return "Could not save the sign-in (Keychain status \(status))."
+            return "Could not save the sign-in (Keychain \(KeychainFailure.describe(status)))."
         }
     }
 }
@@ -367,3 +412,245 @@ enum KeychainWrite {
         }
     }
 }
+
+/// Test-only delete status. Nil in production, so `SecItemDelete` runs on the temporary
+/// test keychain or the real store. A non-nil value skips `SecItem` entirely.
+enum KeychainFault {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var deleteStatus: OSStatus?
+
+    static func setDeleteStatus(_ status: OSStatus?) {
+        lock.lock()
+        deleteStatus = status
+        lock.unlock()
+    }
+
+    static func injectedDeleteStatus() -> OSStatus? {
+        lock.lock()
+        defer { lock.unlock() }
+        return deleteStatus
+    }
+}
+
+enum KeychainFailure {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var status: OSStatus?
+
+    static func record(_ value: OSStatus) {
+        lock.lock()
+        status = value
+        lock.unlock()
+    }
+
+    static func latest() -> OSStatus? {
+        lock.lock()
+        defer { lock.unlock() }
+        return status
+    }
+
+    static func describe(_ status: OSStatus) -> String {
+        let phrase = SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error"
+        return "status \(status): \(phrase)"
+    }
+}
+
+#if os(macOS)
+/// macOS item placement. The data-protection keychain is used when this process can
+/// (`kSecUseDataProtectionKeychain`). `errSecMissingEntitlement` (-34018) switches to the
+/// login keychain, with an ACL that trusts this app and a search list so reads do not
+/// return `errSecItemNotFound` (-25300). Tests never touch the login keychain.
+enum KeychainScope {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var useLogin = false
+    nonisolated(unsafe) private static var temporary: TemporaryKeychain?
+    nonisolated(unsafe) private static var didMigrate = false
+
+    static func extras() throws -> [String: Any] {
+        if KeychainProcess.isTesting {
+            let keychain = try temporaryKeychain()
+            return [
+                kSecUseKeychain as String: keychain.ref,
+                kSecMatchSearchList as String: [keychain.ref]
+            ]
+        }
+        migrateLegacyFileKeychainIfNeeded()
+        if useLogin {
+            return try loginExtras()
+        }
+        return [kSecUseDataProtectionKeychain as String: true]
+    }
+
+    /// True when the data-protection keychain refused this process, so the next attempt
+    /// uses the login keychain. Returns false for every other status, including "not found".
+    static func adoptLoginFallback(after status: OSStatus) -> Bool {
+        guard status == errSecMissingEntitlement, !KeychainProcess.isTesting, !useLogin else { return false }
+        lock.lock()
+        useLogin = true
+        lock.unlock()
+        logger.warning("Data-protection keychain unavailable (\(KeychainFailure.describe(status), privacy: .public)); using the login keychain")
+        return true
+    }
+
+    /// Login-keychain adds trust this app until the binary is signed again. Not used for
+    /// the data-protection keychain or for the temporary test keychain.
+    static func loginAccess() -> SecAccess? {
+        guard useLogin, !KeychainProcess.isTesting else { return nil }
+        var access: SecAccess?
+        let status = SecAccessCreate("Curio" as CFString, nil, &access)
+        guard status == errSecSuccess else {
+            KeychainFailure.record(status)
+            logger.error("Keychain ACL failed (\(KeychainFailure.describe(status), privacy: .public))")
+            return nil
+        }
+        return access
+    }
+
+    private static func loginExtras() throws -> [String: Any] {
+        var keychain: SecKeychain?
+        let status = SecKeychainCopyDefault(&keychain)
+        guard status == errSecSuccess, let keychain else {
+            throw TokenStoreError.keychain(status == errSecSuccess ? errSecNotAvailable : status)
+        }
+        return [
+            kSecUseKeychain as String: keychain,
+            kSecMatchSearchList as String: [keychain]
+        ]
+    }
+
+    private static func temporaryKeychain() throws -> TemporaryKeychain {
+        if let temporary { return temporary }
+        let opened = try TemporaryKeychain.open()
+        temporary = opened
+        return opened
+    }
+
+    private static let logger = Logger(subsystem: "com.curio.app", category: "KeychainScope")
+
+    /// Moves items out of the password-on-disk keychain left by an earlier build, then
+    /// deletes only that database and its secret file.
+    private static func migrateLegacyFileKeychainIfNeeded() {
+        lock.lock()
+        let already = didMigrate
+        didMigrate = true
+        lock.unlock()
+        guard !already else { return }
+        LegacyFileKeychain.migrateAndRemove()
+    }
+}
+
+enum KeychainProcess {
+    static var isTesting: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil { return true }
+        return ProcessInfo.processInfo.arguments.contains { $0.contains("XCTest") || $0.contains("xctest") }
+    }
+}
+
+/// In-memory password. Never written beside the keychain file.
+private final class TemporaryKeychain: @unchecked Sendable {
+    let ref: SecKeychain
+    private let password: String
+
+    private init(ref: SecKeychain, password: String) {
+        self.ref = ref
+        self.password = password
+    }
+
+    static func open() throws -> TemporaryKeychain {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("curio-keychain-test-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("curio.keychain-db")
+        let password = UUID().uuidString + UUID().uuidString
+        var ref: SecKeychain?
+        let status = password.withCString { ptr in
+            SecKeychainCreate(url.path, UInt32(strlen(ptr)), ptr, false, nil, &ref)
+        }
+        guard status == errSecSuccess, let ref else {
+            throw TokenStoreError.keychain(status == errSecSuccess ? errSecNotAvailable : status)
+        }
+        password.withCString { ptr in
+            SecKeychainUnlock(ref, UInt32(strlen(ptr)), ptr, true)
+        }
+        return TemporaryKeychain(ref: ref, password: password)
+    }
+}
+
+enum LegacyFileKeychain {
+    static let accounts = [
+        "access_token_surface", "refresh_token_surface", "user_id", "user_username", "user_name",
+        "hf_token_surface", "xai_key_surface", "mac_agent_token"
+    ]
+
+    static func migrateAndRemove() {
+        guard let support = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+        ) else { return }
+        migrate(directory: support.appendingPathComponent("CurioKeychain", isDirectory: true))
+    }
+
+    /// Copies Curio items out of a password-on-disk keychain, then deletes only the
+    /// database and secret this app created. A sibling file in the same folder stays.
+    static func migrate(directory: URL) {
+        let database = directory.appendingPathComponent("curio.keychain-db")
+        let secret = directory.appendingPathComponent("curio.keychain.secret")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: database.path) || fm.fileExists(atPath: secret.path) else { return }
+        let copied: Bool
+        if let password = try? String(contentsOf: secret, encoding: .utf8)
+            .trimmingCharacters(in: .newlines),
+           !password.isEmpty,
+           fm.fileExists(atPath: database.path) {
+            copied = copyItems(database: database, password: password)
+        } else {
+            copied = false
+        }
+        // A secret with no database is only the leftover password file. A database is
+        // removed only after its items were copied, so a failed unlock can be retried.
+        let databaseExists = fm.fileExists(atPath: database.path)
+        guard copied || !databaseExists else { return }
+        try? fm.removeItem(at: secret)
+        if copied { try? fm.removeItem(at: database) }
+        if let left = try? fm.contentsOfDirectory(atPath: directory.path), left.isEmpty {
+            try? fm.removeItem(at: directory)
+        }
+    }
+
+    private static func copyItems(database: URL, password: String) -> Bool {
+        var source: SecKeychain?
+        let opened = SecKeychainOpen(database.path, &source)
+        guard opened == errSecSuccess, let source else { return false }
+        let unlocked = password.withCString { ptr in
+            SecKeychainUnlock(source, UInt32(strlen(ptr)), ptr, true)
+        }
+        guard unlocked == errSecSuccess else { return false }
+        for account in accounts {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: TokenStore.defaultService,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecUseKeychain as String: source,
+                kSecMatchSearchList as String: [source]
+            ]
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            guard status == errSecSuccess, let data = item as? Data, let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+                continue
+            }
+            do {
+                try TokenStore.writeAccount(account, text)
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+}
+#else
+enum KeychainScope {
+    static func extras() throws -> [String: Any] { [:] }
+    static func adoptLoginFallback(after status: OSStatus) -> Bool { false }
+}
+#endif

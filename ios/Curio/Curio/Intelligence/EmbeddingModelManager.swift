@@ -152,7 +152,14 @@ final class EmbeddingModelManager {
             if Self.isReadyOnDisk() {
                 // Persist only a token we've now confirmed works, so a wrong/expired submission
                 // can't poison later blank-field retries with a cached bad token.
-                if let pasted { await tokenStore.saveHuggingFaceToken(pasted) }
+                if let pasted {
+                    do {
+                        try await tokenStore.saveHuggingFaceToken(pasted)
+                    } catch {
+                        state = .failed("Couldn't save the Hugging Face token: \(error.localizedDescription)")
+                        return false
+                    }
+                }
                 state = .ready
                 return true
             } else {

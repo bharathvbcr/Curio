@@ -182,11 +182,11 @@ struct AgentAPITests {
     }
 
     @Test("mac agent access defaults off and enabling mints a token")
-    func macAccessDefault() {
+    func macAccessDefault() throws {
         let defaults = UserDefaults(suiteName: "curio.agent.tests.\(UUID().uuidString)")!
         #expect(MacAgentPreferences.accessEnabled(defaults) == false)
         #expect(MacAgentPreferences.writesAllowed(defaults) == false)
-        let token = MacAgentPreferences.enableAccess(defaults)
+        let token = try MacAgentPreferences.enableAccess(defaults)
         #expect(MacAgentPreferences.accessEnabled(defaults))
         #expect(AgentRequestGate.admit(presented: token, expected: token, accessEnabled: true))
         #expect(AgentRequestGate.admit(presented: "nope", expected: token, accessEnabled: true) == false)

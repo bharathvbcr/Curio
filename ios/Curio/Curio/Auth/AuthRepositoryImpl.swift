@@ -175,10 +175,16 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
         await tokenStore.getUserId()
     }
 
-    /// Purges credentials and publishes `.signedOut`. Plain `async` (no throws).
+    /// Purges credentials and publishes `.signedOut`. Stays signed in when the Keychain
+    /// refuses the delete, so a failed sign-out is not reported as success.
     func logout() async {
         sessionEpoch.bump()
-        await tokenStore.clear()
+        do {
+            try await tokenStore.clear()
+        } catch {
+            Self.logger.error("Sign-out failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         authStateSubject.send(.signedOut)
     }
 }

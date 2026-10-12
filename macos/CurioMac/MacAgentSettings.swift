@@ -6,7 +6,8 @@ struct MacAgentSettings: View {
     @AppStorage(MacAgentPreferences.accessKey) private var agentAccess = false
     @AppStorage(MacAgentPreferences.writesKey) private var agentWrites = false
     @AppStorage(MacAgentPreferences.liveKey) private var liveResearch = false
-    @AppStorage(MacAgentPreferences.tokenKey) private var agentToken = ""
+    @State private var agentToken = ""
+    @State private var keychainError: String?
     @State private var copied = false
     @State private var confirmingRegenerate = false
     @State private var confirmingClear = false
@@ -25,7 +26,10 @@ struct MacAgentSettings: View {
             } header: {
                 Text("Access")
             } footer: {
-                Text("Read tools stay on this Mac unless live research is on. The xAI key and the X tokens stay in the Keychain and are never handed back to an agent. Turning access off pauses agents and keeps the same token.")
+                Text("Read tools stay on this Mac unless live research is on. The xAI key, the X tokens, and the agent token stay in the Keychain and are never handed back except as the configuration you copy. Turning access off pauses agents and keeps the same token.")
+                if let keychainError {
+                    Text(keychainError).foregroundStyle(colors.error)
+                }
             }
 
             if agentAccess {
@@ -91,12 +95,16 @@ struct MacAgentSettings: View {
         .onAppear { refresh() }
         .onChange(of: agentAccess) { _, enabled in
             guard enabled else { return }
-            agentToken = MacAgentPreferences.enableAccess()
+            agentToken = (try? MacAgentPreferences.enableAccess()) ?? ""
+            if agentToken.isEmpty { keychainError = KeychainFailure.latest().map(KeychainFailure.describe) }
             copied = false
         }
         .confirmationDialog("Regenerate the agent token?", isPresented: $confirmingRegenerate, titleVisibility: .visible) {
             Button("Regenerate", role: .destructive) {
-                agentToken = MacAgentPreferences.regenerateToken()
+                agentToken = (try? MacAgentPreferences.regenerateToken()) ?? agentToken
+                if let failure = KeychainFailure.latest().map(KeychainFailure.describe), agentToken.isEmpty {
+                    keychainError = failure
+                }
                 copied = false
             }
             Button("Cancel", role: .cancel) {}
@@ -139,8 +147,7 @@ struct MacAgentSettings: View {
     }
 
     private var snippet: String {
-        let stored = MacAgentPreferences.token()
-        let token = stored.isEmpty ? agentToken : stored
-        return MacAgentInstall.configuration(bundleURL: Bundle.main.bundleURL, token: token)
+        let token = MacAgentPreferences.token()
+        return MacAgentInstall.configuration(bundleURL: Bundle.main.bundleURL, token: token.isEmpty ? agentToken : token)
     }
 }

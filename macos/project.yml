@@ -88,6 +88,7 @@ targets:
     sources:
       - path: ../ios/Curio/Curio/Platform/AgentMCP.swift
       - path: ../ios/Curio/Curio/Platform/AgentSocket.swift
+      - path: ../ios/Curio/Curio/Auth/TokenStore.swift
       - path: CurioMCP
     settings:
       base:
