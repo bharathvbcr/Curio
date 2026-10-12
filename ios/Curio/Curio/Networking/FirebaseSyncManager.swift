@@ -187,6 +187,9 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
                     entities: data["entities"] as? String,
                     isDeepAnalyzed: (data["isDeepAnalyzed"] as? Bool) ?? false,
                     deepSummary: data["deepSummary"] as? String,
+                    isFavorite: (data["isFavorite"] as? Bool) ?? false,
+                    isSavedForLater: (data["isSavedForLater"] as? Bool) ?? false,
+                    spaceId: data["spaceId"] as? String,
                     savedAt: savedAt
                 )
             }
