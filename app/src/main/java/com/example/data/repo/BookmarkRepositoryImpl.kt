@@ -399,7 +399,10 @@ class BookmarkRepositoryImpl(
                                         embedding = existing.embedding,
                                         isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
                                         spaceId = existing.spaceId, notes = existing.notes,
-                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt
+                                        savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
+                                        // The last-local-write stamp is the stored row's; the write
+                                        // triggers restamp it, but the merge must not zero it first.
+                                        updatedAt = existing.updatedAt
                                     )
                                 } else fresh
                             }
