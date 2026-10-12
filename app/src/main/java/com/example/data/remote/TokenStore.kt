@@ -160,7 +160,9 @@ class TokenStore(private val context: Context) {
     }
 
     /**
-     * Saves credentials safely using crypto envelopes.
+     * Saves credentials safely using crypto envelopes. A session is bound to an account, so a
+     * blank [accessToken] or [userId] is rejected rather than stored: a blank user id used to
+     * leave a "signed-in" token pair that belonged to nobody.
      */
     suspend fun saveTokens(
         accessToken: String,
@@ -169,6 +171,8 @@ class TokenStore(private val context: Context) {
         username: String? = null,
         name: String? = null
     ) {
+        require(accessToken.isNotBlank()) { "access token must not be blank" }
+        require(userId.isNotBlank()) { "user id must not be blank" }
         val encryptedAccess = encrypt(accessToken)
         val encryptedRefresh = refreshToken?.let { encrypt(it) } ?: ""
 
@@ -183,6 +187,36 @@ class TokenStore(private val context: Context) {
             if (username != null) preferences[KEY_USERNAME] = username
             if (name != null) preferences[KEY_NAME] = name
         }
+    }
+
+    /**
+     * Compare-and-set persistence of a refreshed credential pair. X rotates the refresh token on
+     * every use, so the pair is written only if the stored refresh token is still
+     * [consumedRefresh] — the one the refresh call spent. A sign-out ([clear]) or a different
+     * account's login that landed while the refresh was in flight leaves a different (or no)
+     * refresh token behind; the rotated pair then belongs to a session that is gone and is
+     * discarded instead of resurrecting it or binding it to another account. Only the two token
+     * slots are written: the user id and profile fields are never touched.
+     *
+     * The read-compare-write runs inside one DataStore transaction, so it is atomic against
+     * [clear] and [saveTokens]. Returns true if the pair was stored.
+     */
+    suspend fun rotateTokens(consumedRefresh: String, newAccess: String, newRefresh: String): Boolean {
+        if (consumedRefresh.isBlank() || newAccess.isBlank() || newRefresh.isBlank()) return false
+        val encryptedAccess = encrypt(newAccess)
+        val encryptedRefresh = encrypt(newRefresh)
+        var rotated = false
+        context.tokenDataStore.edit { preferences ->
+            val stored = preferences[KEY_REFRESH_TOKEN_SURFACE]?.let { decrypt(it) } ?: return@edit
+            val matches = java.security.MessageDigest.isEqual(
+                stored.toByteArray(Charsets.UTF_8), consumedRefresh.toByteArray(Charsets.UTF_8)
+            )
+            if (!matches) return@edit
+            preferences[KEY_ACCESS_TOKEN_SURFACE] = encryptedAccess
+            preferences[KEY_REFRESH_TOKEN_SURFACE] = encryptedRefresh
+            rotated = true
+        }
+        return rotated
     }
 
     /**

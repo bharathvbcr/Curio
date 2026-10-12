@@ -1041,9 +1041,13 @@ class BookmarkRepositoryImpl(
                 clientId = clientId,
                 refreshToken = refresh
             )
-            val userId = tokenStore.userIdFlow.first() ?: ""
-            // X rotates refresh tokens; persist the new one (fall back to the old if absent).
-            tokenStore.saveTokens(resp.accessToken, resp.refreshToken ?: refresh, userId)
+            // X rotates refresh tokens; persist the new one (fall back to the old if absent) — but
+            // only if the session that spent `refresh` is still the stored one. A sign-out or an
+            // account switch during the round-trip must not be overwritten by this response.
+            if (!tokenStore.rotateTokens(refresh, resp.accessToken, resp.refreshToken ?: refresh)) {
+                Log.w("BookmarkRepo", "Token refresh discarded: the session changed while it was in flight")
+                return null
+            }
             Log.d("BookmarkRepo", "X access token refreshed")
             resp.accessToken
         } catch (e: Exception) {
