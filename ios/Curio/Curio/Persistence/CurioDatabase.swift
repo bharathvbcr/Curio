@@ -8,8 +8,8 @@ import os
 /// Mirrors the Android setup point-for-point:
 /// - Store file named **`curio_database`** (same as the Room db name), placed in **Application
 ///   Support** (the iOS analogue of the app's internal database dir).
-/// - The `Schema` is the plan's current `SchemaV13` (`BookmarkModel`, `SpaceModel`,
-///   `SemanticCacheEntry`, `SavedAtEpoch`).
+/// - The `Schema` carries the `@Model`s (`BookmarkModel`, `SpaceModel`, `SemanticCacheEntry`,
+///   `SavedAtEpoch`) — see `makeSchema()`.
 /// - The `CurioMigrationPlan` (v6→v11 lightweight stages) is applied — the analogue of Room's
 ///   `.addMigrations(MIGRATION_6_7 … MIGRATION_10_11)`.
 /// - **DEBUG destructive fallback** (Room `fallbackToDestructiveMigration()` gated on
@@ -34,10 +34,17 @@ final class CurioDatabase: Sendable {
 
     private static let logger = Logger(subsystem: "com.example.curio", category: "Persistence")
 
-    /// The container's schema IS the migration plan's current version, so the model list and the
-    /// plan's last stage can never drift apart.
+    /// The container's schema: the same unversioned model list every shipped store was opened with.
+    /// Deliberately NOT `Schema(versionedSchema: SchemaV13.self)` — that changes the version identity
+    /// stamped on the store, and whether older (pre-savedAt) stores still open through the plan after
+    /// that change is unproven; a failure there is a launch crash in Release.
     static func makeSchema() -> Schema {
-        Schema(versionedSchema: SchemaV13.self)
+        Schema([
+            BookmarkModelSchema.persistentModel,
+            SpaceModelSchema.persistentModel,
+            SemanticCacheEntrySchema.persistentModel,
+            SavedAtEpoch.self,
+        ])
     }
 
     private init() {

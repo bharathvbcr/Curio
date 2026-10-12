@@ -34,8 +34,8 @@ struct CurioDatabaseTests {
         #expect(FileManager.default.fileExists(atPath: neighbour.path))
     }
 
-    @Test("a current-shape store written with the unversioned Schema opens unchanged through SchemaV13")
-    func versionedSchemaOpensAnExistingCurrentShapeStore() throws {
+    @Test("a current-shape store reopens unchanged through the container schema and plan")
+    func containerSchemaReopensAnExistingCurrentShapeStore() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent(CurioDatabase.storeName)
@@ -69,13 +69,14 @@ struct CurioDatabaseTests {
         #expect(rows.first?.createdAt == 42)
     }
 
-    @Test("the container schema is the migration plan's current version")
-    func containerSchemaIsThePlansLatestVersion() {
+    @Test("the container's models are exactly the migration plan's latest stage")
+    func containerModelsMatchThePlansLatestStage() {
         let latest = CurioMigrationPlan.schemas.last
         #expect(latest is SchemaV13.Type)
-        #expect(CurioDatabase.makeSchema().version == Schema.Version(13, 0, 0))
-        let names = Set(CurioDatabase.makeSchema().entities.map(\.name))
-        #expect(names == ["BookmarkModel", "SpaceModel", "SemanticCacheEntry", "SavedAtEpoch"])
+        let container = Set(CurioDatabase.makeSchema().entities.map(\.name))
+        let plan = Set(Schema(versionedSchema: SchemaV13.self).entities.map(\.name))
+        #expect(container == plan)
+        #expect(container == ["BookmarkModel", "SpaceModel", "SemanticCacheEntry", "SavedAtEpoch"])
     }
 
     @Test("deleteStore refuses a path outside the temp directory while under test")
