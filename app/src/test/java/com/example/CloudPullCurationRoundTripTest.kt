@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.SpaceEntity
 import com.example.data.remote.BookmarkCloudMirror
 import com.example.data.remote.CloudPullSnapshot
 import com.example.data.remote.TokenStore
@@ -19,6 +20,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -75,7 +77,10 @@ class CloudPullCurationRoundTripTest {
     )
 
     @Test
-    fun `a cloud-only row keeps its star read-later flag and space`() = runBlocking {
+    fun `a cloud-only row keeps its star read-later flag and a space that exists here`() = runBlocking {
+        db.spaceDao().upsertSpace(
+            SpaceEntity(id = "space_9", userId = uid, name = "Reading", colorValue = 0, iconKey = "book", createdAt = 1)
+        )
         val cloud = Bookmark(
             id = "c1", text = "", createdAt = 5, userId = uid, title = "Mirrored",
             isFavorite = true, isSavedForLater = true, spaceId = "space_9"
@@ -88,6 +93,27 @@ class CloudPullCurationRoundTripTest {
         assertTrue(stored.isFavorite)
         assertTrue(stored.isSavedForLater)
         assertEquals("space_9", stored.spaceId)
+    }
+
+    @Test
+    fun `a cloud-only row naming a space this device does not have arrives unfiled`() = runBlocking {
+        // Spaces are not mirrored, so a fresh install has none of the pushing device's user Spaces.
+        // Adopting the id would orphan the row: in no Space, yet skipped by every unfiled-only filer.
+        db.spaceDao().upsertSpace(
+            SpaceEntity(id = "space_other_user", userId = "u2", name = "Theirs", colorValue = 0, iconKey = "book", createdAt = 1)
+        )
+        val cloud = listOf(
+            Bookmark(id = "c3", text = "", createdAt = 5, userId = uid, title = "Gone", spaceId = "space_missing"),
+            Bookmark(id = "c4", text = "", createdAt = 6, userId = uid, title = "Foreign", spaceId = "space_other_user"),
+            Bookmark(id = "c5", text = "", createdAt = 7, userId = uid, title = "Blank", spaceId = "  ")
+        )
+        val repo = repo(cloud)
+        assertTrue(repo.syncBookmarks(uid, fetchNextPage = false).isSuccess)
+        repo.close()
+
+        for (id in listOf("c3", "c4", "c5")) {
+            assertNull("$id must arrive unfiled", db.bookmarkDao().getBookmarkById(id)!!.spaceId)
+        }
     }
 
     @Test

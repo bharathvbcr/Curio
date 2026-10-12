@@ -253,6 +253,11 @@ class BookmarkRepositoryImpl(
                 if (cloudPull == null) {
                     Log.w("BookmarkRepo", "Firebase pull timed out after ${FIREBASE_TIMEOUT_MS}ms; continuing with X sync")
                 } else if (cloudPull.bookmarks.isNotEmpty()) {
+                    // Spaces are not mirrored, so a pulled spaceId can name a Space this device has
+                    // never seen (fresh install, other device's user Space). Adopting it would orphan
+                    // the row — in no Space, yet skipped by every unfiled-only filer — so only a Space
+                    // that exists here for this user is kept; anything else arrives unfiled.
+                    val knownSpaceIds = spaceDao.getSpacesDirect(userId).mapTo(HashSet()) { it.id }
                     val freshEntities = cloudPull.bookmarks.map { cb ->
                         BookmarkEntity(
                             id = cb.id, text = cb.text, createdAt = cb.createdAt, userId = userId,
@@ -267,7 +272,7 @@ class BookmarkRepositoryImpl(
                             isDeepAnalyzed = cb.isDeepAnalyzed, deepSummary = cb.deepSummary,
                             // Only cloud-only rows use these; mergeCloudPull keeps the local values.
                             isFavorite = cb.isFavorite, isSavedForLater = cb.isSavedForLater,
-                            spaceId = cb.spaceId,
+                            spaceId = cb.spaceId?.takeIf { it in knownSpaceIds },
                             savedAt = cb.savedAt
                         )
                     }
