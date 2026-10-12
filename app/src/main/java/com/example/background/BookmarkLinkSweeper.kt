@@ -29,7 +29,9 @@ interface SweepCursor {
  *   redirect into a non-public host (each `Location` is vetted before it is dialled), so a LAN device
  *   answering 404 can never condemn a public link;
  * - BOTH a HEAD and a confirming GET answer 404/410 (some servers answer 404 to HEAD while serving
- *   GET normally). Any transport error is transient and keeps the row.
+ *   GET normally). Any transport error is transient and keeps the row;
+ * - it is STILL uncurated and still has the probed URL at the moment of deletion
+ *   ([BookmarkDao.deleteIfStillSweepable]), since a cycle can run for minutes.
  *
  * Each cycle checks at most [maxChecksPerCycle] rows, resuming after the id stored in [cursor] and
  * wrapping around, so a large library is covered over successive cycles instead of re-checking the
@@ -73,12 +75,16 @@ class BookmarkLinkSweeper(
                 onProgress(index, batch.size)
                 lastChecked = entry.first.id
                 if (checkUrlIsBroken(entry.second)) {
-                    Log.w(TAG, "Dead bookmark link (404/410 on HEAD and GET). Removing.")
-                    dao.deleteBookmarks(listOf(entry.first.id))
-                    try {
-                        deleteFromCloud(listOf(entry.first.id))
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to sync link deletion to Firestore: ${e.message}")
+                    // The row was chosen minutes ago; the conditional delete re-checks curation and
+                    // the URL at delete time, so a row edited meanwhile survives (and is not mirrored).
+                    val removed = entry.first.url?.let { dao.deleteIfStillSweepable(entry.first.id, it) } ?: 0
+                    if (removed > 0) {
+                        Log.w(TAG, "Dead bookmark link (404/410 on HEAD and GET). Removed.")
+                        try {
+                            deleteFromCloud(listOf(entry.first.id))
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to sync link deletion to Firestore: ${e.message}")
+                        }
                     }
                 }
                 delay(interRequestDelayMs)

@@ -87,6 +87,19 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
     suspend fun deleteBookmarks(ids: List<String>)
 
+    /**
+     * The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
+     * (same [url]) and still uncurated — no favourite / saved flag, note or Space, and not a
+     * `manual_` row. The selection happens minutes before the delete, so this re-checks atomically.
+     * Returns the number of rows removed (0 or 1). `manual_` mirrors `BookmarkRepositoryImpl.MANUAL_BOOKMARK_PREFIX`.
+     */
+    @Query(
+        "DELETE FROM bookmarks WHERE id = :id AND url = :url AND isFavorite = 0 AND isSavedForLater = 0 " +
+            "AND (notes IS NULL OR TRIM(notes) = '') AND (spaceId IS NULL OR TRIM(spaceId) = '') " +
+            "AND SUBSTR(id, 1, 7) <> 'manual_'"
+    )
+    suspend fun deleteIfStillSweepable(id: String, url: String): Int
+
     @Query("UPDATE bookmarks SET category = :category WHERE id IN (:ids)")
     suspend fun updateCategoryForIds(ids: List<String>, category: String)
 

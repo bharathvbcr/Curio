@@ -261,6 +261,100 @@ class BookmarkLinkSweeperTest {
         assertEquals(setOf("5401"), ids())
     }
 
+    /** Runs [change] against the stored row the first time the server sees a request for [path]. */
+    private fun respondDeadAfter(path: String, change: suspend () -> Unit) {
+        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        respond = {
+            if (it.path == path && fired.compareAndSet(false, true)) runBlocking { change() }
+            dead()
+        }
+    }
+
+    @Test
+    fun aRowFavouritedWhileTheCycleRunsSurvivesAndIsNotMirroredToTheCloud() {
+        insert(row("5601"))
+        respondDeadAfter("/5601") { db.bookmarkDao().updateFavorite("5601", true) }
+
+        runCycle()
+
+        assertEquals(setOf("5601"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+    }
+
+    @Test
+    fun aRowGivenANoteWhileTheCycleRunsSurvives() {
+        insert(row("5602"))
+        respondDeadAfter("/5602") { db.bookmarkDao().updateNotes("5602", "keep this") }
+
+        runCycle()
+
+        assertEquals(setOf("5602"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+    }
+
+    @Test
+    fun aRowSavedForLaterWhileTheCycleRunsSurvives() {
+        insert(row("5603"))
+        respondDeadAfter("/5603") { db.bookmarkDao().updateSavedForLater("5603", true) }
+
+        runCycle()
+
+        assertEquals(setOf("5603"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+    }
+
+    @Test
+    fun aRowFiledIntoASpaceWhileTheCycleRunsSurvives() {
+        insert(row("5604"))
+        respondDeadAfter("/5604") { db.bookmarkDao().updateSpaceForIds(listOf("5604"), "space_1") }
+
+        runCycle()
+
+        assertEquals(setOf("5604"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+    }
+
+    @Test
+    fun aRowWhoseUrlChangedWhileTheCycleRunsSurvives() {
+        insert(row("5605"))
+        respondDeadAfter("/5605") {
+            db.bookmarkDao().insertBookmarks(listOf(row("5605", url = "https://example.com/other")))
+        }
+
+        runCycle()
+
+        assertEquals(setOf("5605"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+    }
+
+    @Test
+    fun conditionalDeleteRefusesManualAndCuratedRowsAndAWrongUrlButTakesAPlainOne() = runBlocking {
+        val dao = db.bookmarkDao()
+        val manual = row("manual_1")
+        val plain = row("5701")
+        val lookalike = row("manualX2") // '_' is not a wildcard: only the literal prefix is protected
+        dao.insertBookmarks(listOf(manual, plain, lookalike, row("5702", isFavorite = true), row("5703", notes = "n")))
+
+        assertEquals(0, dao.deleteIfStillSweepable("manual_1", manual.url!!))
+        assertEquals(0, dao.deleteIfStillSweepable("5702", server.url("/5702").toString()))
+        assertEquals(0, dao.deleteIfStillSweepable("5703", server.url("/5703").toString()))
+        assertEquals(0, dao.deleteIfStillSweepable("5701", "https://example.com/changed"))
+        assertEquals(1, dao.deleteIfStillSweepable("5701", plain.url!!))
+        assertEquals(1, dao.deleteIfStillSweepable("manualX2", lookalike.url!!))
+        assertEquals(setOf("manual_1", "5702", "5703"), ids())
+    }
+
+    @Test
+    fun aRowThatVanishedWhileTheCycleRunsIsNotMirroredToTheCloud() {
+        insert(row("5606"))
+        respondDeadAfter("/5606") { db.bookmarkDao().deleteBookmarks(listOf("5606")) }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+        assertTrue("nothing was removed by the sweeper", cloudDeleted.isEmpty())
+    }
+
     @Test
     fun aResponseSlowerThanTheCallTimeoutIsTransientAndKeepsTheRow() {
         // Each read finishes inside readTimeout (2s) but the whole call does not finish in 300ms.
