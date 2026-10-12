@@ -9,7 +9,7 @@ import Testing
 ///   its own cancellation, so the `.timeout` branch needs an explicit re-check).
 /// - `LinkSweeper` deletes only on a dead link confirmed by BOTH HEAD and GET — some servers
 ///   answer 404 to HEAD while serving GET fine, and deletion is irreversible.
-@Suite("Hardening")
+@Suite("Hardening", .serialized)
 struct HardeningTests {
 
     // MARK: - withTimeout
@@ -85,7 +85,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -100,13 +100,221 @@ struct HardeningTests {
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
-        let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        // The spy stands in for the repository: it deletes from the store the way the real one does.
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
         #expect(!all.contains { $0.id == "dead1" })
         #expect(mirror.deleted == ["dead1"])
+    }
+
+    @Test("Deletion goes through the deleter, never straight to the store")
+    func deletionRoutesThroughDeleter() async throws {
+        let store = try makeStore()
+        await store.insertBookmarks([bookmark("dead2", url: "https://example.com/gone")])
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let spy = MirrorSpy() // records, deletes nothing
+        let sweeper = LinkSweeper(store: store, deleter: spy, session: Self.stubbedSession())
+        await sweeper.runOneCycle()
+
+        #expect(spy.deleted == ["dead2"])
+        let all = await store.getAllBookmarksDirect()
+        #expect(all.contains { $0.id == "dead2" }, "the sweeper must leave removal (and change notification) to the deleter")
+    }
+
+    // MARK: Sweep rules (curation, host policy, redirects, rotation)
+
+    private func curated(_ id: String, notes: String? = nil, favorite: Bool = false,
+                         saved: Bool = false, spaceId: String? = nil) -> Bookmark {
+        Bookmark(id: id, text: "text \(id)", createdAt: 1_700_000_000_000, userId: uid,
+                 url: "https://example.com/\(id)", isFavorite: favorite, isSavedForLater: saved,
+                 spaceId: spaceId, notes: notes)
+    }
+
+
+    @Test("Manual and curated rows are never probed or deleted")
+    func curatedAndManualRowsAreProtected() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        await store.insertBookmarks([
+            curated("manual_abc"),
+            curated("2001", notes: "remember this"),
+            curated("2002", favorite: true),
+            curated("2003", saved: true),
+            curated("2004", spaceId: "space_1"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        let all = await store.getAllBookmarksDirect()
+        #expect(Set(all.map(\.id)) == ["manual_abc", "2001", "2002", "2003", "2004"])
+        #expect(mirror.deleted.isEmpty)
+        #expect(log.entries.isEmpty, "curated rows must not be probed: \(log.entries)")
+    }
+
+    @Test("Blank notes and an empty Space id do not count as curation")
+    func blankCurationFieldsAreNotCuration() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        await store.insertBookmarks([curated("3001", notes: "   "), curated("3002", spaceId: "")])
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(Set(mirror.deleted) == ["3001", "3002"])
+    }
+
+    @Test("Loopback, LAN, link-local, .local and non-http(s) URLs are never requested")
+    func nonPublicHostsAreNeverRequested() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        let blocked = [
+            "http://127.0.0.1/a", "http://localhost/a", "http://192.168.1.5/x", "http://10.0.0.2/x",
+            "http://169.254.169.254/latest", "http://printer.local/x", "http://[fd00::1]/x",
+            "http://[::1]/x", "ftp://example.com/x", "http://2130706433/x",
+        ]
+        var rows = blocked.enumerated().map { index, url in bookmark("n\(index)", url: url) }
+        rows.append(bookmark("pub1", url: "https://example.com/pub1"))
+        await store.insertBookmarks(rows)
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(mirror.deleted == ["pub1"], "only the public link was checked and deleted")
+        #expect(Set(log.entries.map { $0.components(separatedBy: " ")[1] }) == ["https://example.com/pub1"])
+    }
+
+    @Test("A redirect into a non-public host is not followed, so its 404 cannot condemn the bookmark")
+    func redirectIntoPrivateHostKeepsBookmark() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        await store.insertBookmarks([bookmark("r1", url: "https://example.com/moved")])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in
+            log.record(request)
+            if request.url?.host == "example.com" {
+                return .redirect(URL(string: "http://192.168.1.1/admin")!)
+            }
+            return .status(404)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(mirror.deleted.isEmpty)
+        #expect(!log.entries.contains { $0.contains("192.168.1.1") }, "private hop was requested: \(log.entries)")
+    }
+
+    @Test("Malformed, blank and missing URLs are skipped without stopping the sweep")
+    func malformedUrlsAreSkipped() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        await store.insertBookmarks([
+            bookmark("m1", url: "not a url"), bookmark("m2", url: "http://[bad"),
+            bookmark("m3", url: nil), bookmark("m4", url: "   "),
+            bookmark("m5", url: "https://example.com/m5"),
+        ])
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(mirror.deleted == ["m5"])
+    }
+
+    @Test("An empty library is a no-op")
+    func emptyLibraryIsNoOp() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(log.entries.isEmpty)
+    }
+
+    @Test("Successive cycles rotate through the whole library, even across sweeper instances")
+    func rotationCoversWholeLibrary() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        let ids = (0..<120).map { String(format: "9%03d", $0) }
+        await store.insertBookmarks(ids.map { bookmark($0, url: "https://example.com/\($0)") })
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(200) }
+        defer { StubURLProtocol.handler = nil }
+
+        func cycle() async -> Set<String> {
+            log.reset()
+            let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), defaultsSuite: suite.name,
+                                      session: Self.stubbedSession(), interRequestDelayMs: 0)
+            await sweeper.runOneCycle()
+            return Set(log.entries.map { String($0.split(separator: "/").last ?? "") })
+        }
+
+        let first = await cycle()
+        let second = await cycle()
+        let third = await cycle()
+
+        #expect(first.count == 50)
+        #expect(second.count == 50)
+        #expect(first.isDisjoint(with: second), "cycle 2 must move on from cycle 1")
+        #expect(first.union(second).union(third) == Set(ids), "three cycles must have visited every row")
+    }
+
+    @Test("Rotation resumes correctly when the cursor row was deleted")
+    func rotationSurvivesDeletedCursorRow() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        await store.insertBookmarks(["8001", "8002", "8003"].map { bookmark($0, url: "https://example.com/\($0)") })
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in
+            log.record(request)
+            return request.url?.path == "/8002" ? .status(404) : .status(200)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy(store: store)
+        func cycle() async {
+            let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+                                      session: Self.stubbedSession(), maxChecksPerCycle: 2, interRequestDelayMs: 0)
+            await sweeper.runOneCycle()
+        }
+
+        await cycle() // checks 8001, 8002 (deleted); cursor points at the deleted row
+        log.reset()
+        await cycle()
+
+        let heads = log.entries.filter { $0.hasPrefix("HEAD") }.map { $0.components(separatedBy: "/").last ?? "" }
+        #expect(heads == ["8003", "8001"], "resumes after the deleted row, then wraps: \(heads)")
     }
 
     @Test("Transport failure keeps the bookmark")
@@ -117,7 +325,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -136,7 +344,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -162,6 +370,7 @@ final class StubURLProtocol: URLProtocol {
     enum Reply {
         case status(Int)
         case fail(URLError) // transport failure
+        case redirect(URL)  // 302 to another URL
     }
 
     private static let lock = NSLock()
@@ -183,6 +392,17 @@ final class StubURLProtocol: URLProtocol {
         switch reply {
         case .fail(let error):
             client?.urlProtocol(self, didFailWithError: error)
+        case .redirect(let target):
+            guard let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                                 headerFields: ["Location": target.absoluteString]) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+            // Nothing more to deliver: a declined redirect leaves the task waiting until its
+            // timeout (completing it here crashes or hangs the loader), so tests that decline one
+            // take the full request timeout.
         case .status(let code):
             guard let url = request.url else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
@@ -201,10 +421,16 @@ final class StubURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-/// Records cloud deletions without touching Firestore. OSAllocatedUnfairLock's `withLock` is
-/// the async-context-safe primitive Swift 6 complete checking requires here.
-final class MirrorSpy: LinkSweeper.CloudMirror, @unchecked Sendable {
+/// Stands in for the repository's delete path: records the ids it is asked to delete and, when
+/// given a store, removes them there too (as the real repository does). OSAllocatedUnfairLock's
+/// `withLock` is the async-context-safe primitive Swift 6 complete checking requires here.
+final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: [String]())
+    private let store: BookmarkStore?
+
+    init(store: BookmarkStore? = nil) {
+        self.store = store
+    }
 
     var deleted: [String] {
         state.withLock { $0 }
@@ -212,5 +438,32 @@ final class MirrorSpy: LinkSweeper.CloudMirror, @unchecked Sendable {
 
     func deleteBookmarks(ids: [String]) async {
         state.withLock { $0 += ids }
+        await store?.deleteBookmarks(ids: ids)
+    }
+}
+
+/// A throwaway `UserDefaults` suite (the sweeper's persisted cursor lives there), removed when
+/// the test that owns it finishes.
+final class TestDefaultsSuite: Sendable {
+    let name = "curio.sweeper.tests.\(UUID().uuidString)"
+
+    deinit {
+        UserDefaults(suiteName: name)?.removePersistentDomain(forName: name)
+    }
+}
+
+/// Thread-safe log of "METHOD absolute-url" for every request the stub saw.
+final class RequestLog: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: [String]())
+
+    var entries: [String] { state.withLock { $0 } }
+
+    func record(_ request: URLRequest) {
+        let line = "\(request.httpMethod ?? "GET") \(request.url?.absoluteString ?? "")"
+        state.withLock { $0.append(line) }
+    }
+
+    func reset() {
+        state.withLock { $0.removeAll() }
     }
 }
