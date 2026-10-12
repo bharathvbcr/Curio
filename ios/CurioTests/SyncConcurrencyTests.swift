@@ -177,6 +177,8 @@ private struct SlowPageAPI: XBookmarksApi {
     ) async throws -> BookmarksResponse {
         await log.hit()
         await gate.wait()
+        // A real URLSession call throws when its task is cancelled; mirror that.
+        try Task.checkCancellation()
         if let failure { throw failure }
         return BookmarksResponse(data: [], includes: nil, meta: nil)
     }
@@ -272,6 +274,46 @@ struct SingleFlightSyncTests {
 
         try await repo.syncBookmarks(userId: "u", fetchNextPage: false)
         #expect(await log.count == 2)
+        try await fx.tokens.clear()
+    }
+
+    /// The shared run belongs to whoever started it. When that caller gives up, a joiner that is
+    /// still waiting (and was NOT cancelled) must not inherit the starter's cancellation and walk
+    /// away with no sync: it runs a fresh one.
+    @Test(.timeLimit(.minutes(1)))
+    func anUncancelledJoinerStillSyncsWhenTheStarterIsCancelled() async throws {
+        let (fx, gate, log) = try await fixture()
+        let repo = fx.repo
+
+        let starter = Task { try await repo.syncBookmarks(userId: "u", fetchNextPage: false) }
+        #expect(await waitUntil { await gate.waiters == 1 })
+        let joiner = Task { try await repo.syncBookmarks(userId: "u", fetchNextPage: false) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        starter.cancel()
+        await gate.open()
+
+        await #expect(throws: CancellationError.self) { try await starter.value }
+        try await joiner.value
+        #expect(await log.count == 2, "the joiner must have run its own sync after the shared run was cancelled")
+        try await fx.tokens.clear()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCancelledJoinerStillReportsItsOwnCancellation() async throws {
+        let (fx, gate, _) = try await fixture()
+        let repo = fx.repo
+
+        let starter = Task { try await repo.syncBookmarks(userId: "u", fetchNextPage: false) }
+        #expect(await waitUntil { await gate.waiters == 1 })
+        let joiner = Task { try await repo.syncBookmarks(userId: "u", fetchNextPage: false) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        joiner.cancel()
+        await gate.open()
+
+        try await starter.value
+        await #expect(throws: CancellationError.self) { try await joiner.value }
         try await fx.tokens.clear()
     }
 }

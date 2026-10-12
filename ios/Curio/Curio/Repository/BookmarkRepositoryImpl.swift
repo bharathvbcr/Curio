@@ -161,11 +161,24 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// the X API, merging and pushing to the cloud several times concurrently (each extra run costs
     /// rate-limit budget and interleaves its page cursor writes with the others'). The run is
     /// unstructured: cancelling the request that started it cancels the run; a caller that only
-    /// joined waits for the run to end and then reports its own cancellation.
+    /// joined waits for the run to end and then reports its own cancellation. A joiner that was
+    /// NOT cancelled but sees the run end in `CancellationError` (its starter gave up) must not
+    /// inherit that cancellation and silently get no sync: it loops and starts a fresh run, which
+    /// it then owns (or joins one another waiter started first). Re-running costs one extra run
+    /// only when the starter was cancelled, and each pass needs a new external cancellation to
+    /// repeat, so the loop is bounded. The alternative — cancelling the shared run only when its
+    /// last waiter leaves — would need waiter counting and would let a cancelled starter's own
+    /// call keep running to completion; re-running keeps the rule "cancel means stop" local.
     func syncBookmarks(userId: String, fetchNextPage: Bool) async throws {
         let key = SyncKey(userId: userId, fetchNextPage: fetchNextPage)
-        if let running = inFlightSyncs[key] {
-            try await running.value
+        while let running = inFlightSyncs[key] {
+            do {
+                try await running.value
+            } catch is CancellationError {
+                // Our own cancellation is reported; the starter's is not ours to inherit.
+                try Task.checkCancellation()
+                continue
+            }
             try Task.checkCancellation()
             return
         }
