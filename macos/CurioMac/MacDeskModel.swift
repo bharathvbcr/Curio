@@ -350,13 +350,13 @@ final class MacDeskModel {
             return
         }
         guard !signedInId.isEmpty else { return }
-        if let url = firstURL(in: text), let existing = bookmarks.first(where: { DuplicateDetector.normalizedURL($0.url) == DuplicateDetector.normalizedURL(url) }) {
+        if let existing = MacDeskLibrary.existingBookmark(forText: text, in: bookmarks) {
             selection = [existing.id]
             setStatus("That link is already saved.")
             return
         }
         var body = text
-        if let url = firstURL(in: text), url.hasPrefix("https://"), let title = await hooks.title(url) {
+        if let url = MacDeskLibrary.firstURL(in: text), url.hasPrefix("https://"), let title = await hooks.title(url) {
             body = MacDeskLibrary.bodyWithTitle(body, title: title)
         }
         do {
@@ -640,14 +640,6 @@ final class MacDeskModel {
             }
         }
         return out
-    }
-
-    private func firstURL(in text: String) -> String? {
-        let pattern = "https?://[a-zA-Z0-9.-]+(?:/[^\\s]*)?"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
-              let range = Range(match.range, in: text) else { return nil }
-        return String(text[range])
     }
 
     private func blankToNil(_ text: String) -> String? {

@@ -33,6 +33,8 @@ struct MacMenuBarCapture: View {
             note = "Sign in to Curio to save."
             return
         }
+        // The menu opened with whatever was saved then; the desk may have added the link since.
+        recent = await environment.bookmarkRepository.searchBookmarks(userId: userId, query: "")
         switch MacDeskLibrary.clipboardDecision(NSPasteboard.general.string(forType: .string), recent: recent) {
         case .empty:
             note = "The clipboard has no text to save."
