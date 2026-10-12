@@ -27,6 +27,8 @@ class AuthViewModel(
 
     companion object {
         const val CHALLENGE_MAX_AGE_MS: Long = 10 * 60 * 1000L // 10 minutes
+        /** An NTP step while the user is in the browser must not fail a legitimate sign-in. */
+        const val CLOCK_SKEW_TOLERANCE_MS: Long = 2 * 60 * 1000L // 2 minutes
         private const val KEY_VERIFIER = "pkce_verifier"
         private const val KEY_STATE = "pkce_state"
         private const val KEY_TIMESTAMP = "pkce_timestamp"
@@ -126,9 +128,11 @@ class AuthViewModel(
             return
         }
 
-        // A negative age means the clock moved back (or the stamp is forged): fail closed.
+        // A stamp far in the future means the wall clock jumped back by more than a sync
+        // correction (the handle is app-private, so this is clock sanity, not tamper defence):
+        // fail closed rather than let such a challenge outlive its window.
         val age = clock() - timestamp
-        if (age < 0 || age > CHALLENGE_MAX_AGE_MS) {
+        if (age < -CLOCK_SKEW_TOLERANCE_MS || age > CHALLENGE_MAX_AGE_MS) {
             clearChallenge()
             onResult(Result.failure(Exception("PKCE challenge expired")))
             return

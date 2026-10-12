@@ -235,15 +235,24 @@ class AuthPkcePersistenceTest {
     }
 
     @Test
-    fun `a challenge stamped in the future is rejected as expired`() {
+    fun `a challenge stamped far in the future is rejected as expired`() {
         val handle = SavedStateHandle()
         newVm(handle).login()
-        now -= 1
+        now -= AuthViewModel.CLOCK_SKEW_TOLERANCE_MS + 1
 
         val result = newVm(restoredHandle(handle)).deliver(redirect("code-1", "state-1"))
 
         assertTrue(result.isFailure)
         assertTrue(repo.redeemed.isEmpty())
+    }
+
+    @Test
+    fun `a small backwards clock step during the browser round trip is tolerated`() {
+        val handle = SavedStateHandle()
+        newVm(handle).login()
+        now -= AuthViewModel.CLOCK_SKEW_TOLERANCE_MS
+
+        assertTrue(newVm(restoredHandle(handle)).deliver(redirect("code-1", "state-1")).isSuccess)
     }
 
     @Test
