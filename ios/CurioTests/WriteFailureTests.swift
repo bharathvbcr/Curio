@@ -209,7 +209,9 @@ struct RepositoryWriteFailureTests {
             Bookmark(id: "a", text: "precious", createdAt: 100, userId: "u", isFavorite: true, savedAt: 5)
         ])
 
-        await fx.store.injectFetchFailure(DiskFull())
+        // One-shot: only the merge read fails. A persistent fault would also fail the upsert's own
+        // lookup, so the row would survive even if a failed read were mistaken for "no local rows".
+        await fx.store.injectFetchFailure(DiskFull(), once: true)
         // The failed read must neither crash the sync nor be treated as "no local rows".
         try? await fx.repo.syncBookmarks(userId: "u", fetchNextPage: false)
         await fx.store.injectFetchFailure(nil)

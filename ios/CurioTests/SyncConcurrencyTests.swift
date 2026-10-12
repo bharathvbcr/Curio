@@ -82,9 +82,10 @@ struct MergeUpsertTests {
         await fx.store.injectSaveFailure(nil)
     }
 
-    /// Lands a favourite exactly between a sync merge's READ and its WRITE (the store actor is
-    /// released while the hook runs) and checks the edit survives. With a separate read and write
-    /// the merge writes back the pre-edit row; `mergeUpsert` has no such gap.
+    /// Lands a favourite at the one suspension point of `mergeUpsert` (just before its read; the
+    /// store actor is released while the hook runs) and checks the edit survives. The read and the
+    /// write after it are a single actor turn, so no edit can land between them; this guards that
+    /// the merge reads the CURRENT rows after that suspension rather than a snapshot taken before.
     private func favouriteLandingMidMerge(_ fx: RepoFixture, sync: @escaping @Sendable () async -> Void) async {
         let repo = fx.repo
         let fired = Fired()

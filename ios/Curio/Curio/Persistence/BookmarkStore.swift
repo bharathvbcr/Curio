@@ -151,15 +151,13 @@ actor BookmarkStore {
     /// `SELECT * FROM bookmarks WHERE id IN (:ids)`. Throws on a fetch error: the sync merge reads
     /// local rows through this, and "could not read" must never look like "no local rows" (the
     /// cloud copy would then overwrite everything it could not see).
-    func getBookmarksByIds(ids: [String]) async throws -> [Bookmark] {
+    func getBookmarksByIds(ids: [String]) throws -> [Bookmark] {
         guard !ids.isEmpty else { return [] }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        let rows = try fetchRows(descriptor).map { $0.toDomain() }
-        if let hook = interleaveHook { await hook() }
-        return rows
+        return try fetchRows(descriptor).map { $0.toDomain() }
     }
 
     /// Unfiled bookmarks plus those in AI category Spaces — eligible for Smart-Space rule filing.
@@ -195,9 +193,11 @@ actor BookmarkStore {
         ids: [String],
         merge: @Sendable ([String: Bookmark]) -> [Bookmark]
     ) async throws -> [Bookmark] {
-        // Test seam only (nil in production): the one place this method may suspend, strictly
+        #if DEBUG
+        // Test seam only (compiled out of Release): the one place this method may suspend, strictly
         // BEFORE the read, so everything from the read to the save below stays one actor turn.
         if let hook = interleaveHook { await hook() }
+        #endif
         return try atomically {
             var current: [String: Bookmark] = [:]
             if !ids.isEmpty {
@@ -517,24 +517,33 @@ actor BookmarkStore {
 
     // MARK: - Private helpers
 
-    /// Test seam: when set, `commit()` fails with this error instead of saving, so write-failure
-    /// handling can be exercised deterministically (an in-memory SwiftData store never fails a save
-    /// on its own). `nil` in production.
+    #if DEBUG
+    // Test seams. Compiled out of Release (the test action builds Debug in both schemes), so a
+    // shipped binary has no injectable failure path.
+
+    /// When set, `commit()` fails with this error instead of saving, so write-failure handling can
+    /// be exercised deterministically (an in-memory SwiftData store never fails a save on its own).
     private var injectedSaveFailure: Error?
 
     func injectSaveFailure(_ error: Error?) { injectedSaveFailure = error }
 
-    /// Test seam for fetch failures (see `injectSaveFailure`).
+    /// When set, `fetchRows` fails with this error (see `injectSaveFailure`). With `once` the fault
+    /// is consumed by the first fetch it hits, so a test can fail exactly one read (the merge read)
+    /// and let every later fetch in the same operation succeed.
     private var injectedFetchFailure: Error?
+    private var injectedFetchFailureIsOneShot = false
 
-    func injectFetchFailure(_ error: Error?) { injectedFetchFailure = error }
+    func injectFetchFailure(_ error: Error?, once: Bool = false) {
+        injectedFetchFailure = error
+        injectedFetchFailureIsOneShot = once
+    }
 
-    /// Test seam for interleaving: awaited (actor released) by `getBookmarksByIds` after it read,
-    /// and by `mergeUpsert` before it reads, so a test can land a write exactly where a caller's
-    /// read-modify-write could be interleaved with another writer.
+    /// Awaited (actor released) by `mergeUpsert` before it reads, so a test can land a write at the
+    /// one point a sync merge can be interleaved with another writer.
     private var interleaveHook: (@Sendable () async -> Void)?
 
     func injectInterleaveHook(_ hook: (@Sendable () async -> Void)?) { interleaveHook = hook }
+    #endif
 
     func fetchBookmark(id: String) throws -> Bookmark? { try firstModel(id: id)?.toDomain() }
 
@@ -543,7 +552,9 @@ actor BookmarkStore {
     /// write the caller was told failed, and would let reads observe state that never reached disk.
     private func commit() throws {
         do {
+            #if DEBUG
             if let injected = injectedSaveFailure { throw injected }
+            #endif
             try modelContext.save()
         } catch {
             modelContext.rollback()
@@ -565,7 +576,12 @@ actor BookmarkStore {
     /// Fetch used by every write path. A fetch error is thrown, never folded into "no rows": a
     /// writer that mistook "could not read" for "not there" would insert duplicates or skip edits.
     private func fetchRows(_ descriptor: FetchDescriptor<BookmarkModel>) throws -> [BookmarkModel] {
-        if let injected = injectedFetchFailure { throw injected }
+        #if DEBUG
+        if let injected = injectedFetchFailure {
+            if injectedFetchFailureIsOneShot { injectedFetchFailure = nil }
+            throw injected
+        }
+        #endif
         return try modelContext.fetch(descriptor)
     }
 
