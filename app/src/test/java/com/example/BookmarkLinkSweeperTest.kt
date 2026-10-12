@@ -7,6 +7,10 @@ import com.example.background.BookmarkLinkSweeper
 import com.example.background.SweepCursor
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.EventListener
@@ -19,6 +23,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -93,6 +98,7 @@ class BookmarkLinkSweeperTest {
         isPublicUrl: (HttpUrl) -> Boolean = { true },
         maxChecks: Int = 50,
         callTimeoutMs: Long = BookmarkLinkSweeper.CALL_TIMEOUT_MS,
+        urlDeadlineMs: Long = BookmarkLinkSweeper.URL_DEADLINE_MS,
         client: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build()
     ) = BookmarkLinkSweeper(
@@ -103,7 +109,8 @@ class BookmarkLinkSweeperTest {
         isPublicUrl = isPublicUrl,
         interRequestDelayMs = 0,
         maxChecksPerCycle = maxChecks,
-        callTimeoutMs = callTimeoutMs
+        callTimeoutMs = callTimeoutMs,
+        urlDeadlineMs = urlDeadlineMs
     )
 
     private fun runCycle(s: BookmarkLinkSweeper = sweeper()) = runBlocking { s.runCycle() }
@@ -259,6 +266,68 @@ class BookmarkLinkSweeperTest {
         runCycle()
 
         assertEquals(setOf("5401"), ids())
+    }
+
+    @Test
+    fun aSlowRedirectChainPastThePerUrlDeadlineKeepsTheRowAndIsBounded() {
+        // callTimeout only bounds one execute(); the deadline bounds HEAD + GET + every hop together.
+        // Unbounded, this chain (4 redirects x 250ms, then a 404, for HEAD and again for GET) is
+        // confirmed dead after ~2s and the row would be deleted.
+        insert(row("5801"))
+        respond = {
+            when (it.path) {
+                "/5801" -> MockResponse().setResponseCode(302).setHeader("Location", "/h1").setHeadersDelay(250, TimeUnit.MILLISECONDS)
+                "/h1" -> MockResponse().setResponseCode(302).setHeader("Location", "/h2").setHeadersDelay(250, TimeUnit.MILLISECONDS)
+                "/h2" -> MockResponse().setResponseCode(302).setHeader("Location", "/h3").setHeadersDelay(250, TimeUnit.MILLISECONDS)
+                "/h3" -> MockResponse().setResponseCode(302).setHeader("Location", "/h4").setHeadersDelay(250, TimeUnit.MILLISECONDS)
+                else -> dead()
+            }
+        }
+
+        val started = System.nanoTime()
+        runCycle(sweeper(urlDeadlineMs = 600))
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        assertEquals("a URL that outlives its deadline is not dead", setOf("5801"), ids())
+        assertTrue("the whole probe must stop near the deadline, took ${elapsedMs}ms", elapsedMs < 1_500)
+        assertTrue("no GET once the deadline is spent: $requests", requests.none { it.startsWith("GET") })
+    }
+
+    @Test
+    fun stoppingMidChainDialsNoFurtherHopsAndLeavesTheRowAndCursorAlone() {
+        insert(row("5901"))
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        respond = {
+            stopped.set(true)
+            MockResponse().setResponseCode(302).setHeader("Location", "/5901")
+        }
+
+        runBlocking { sweeper().runCycle(isStopped = { stopped.get() }) }
+
+        assertEquals(listOf("HEAD /5901"), requests.toList())
+        assertEquals(setOf("5901"), ids())
+        assertNull("an interrupted row must be re-checked next cycle", cursor.get())
+    }
+
+    @Test
+    fun cancellingMidChainDialsNoFurtherHops() {
+        insert(row("5902"))
+        val running = java.util.concurrent.atomic.AtomicReference<Job?>()
+        respond = {
+            running.get()?.cancel()
+            MockResponse().setResponseCode(302).setHeader("Location", "/5902")
+        }
+
+        runBlocking {
+            val job = launch(Dispatchers.IO, start = CoroutineStart.LAZY) { sweeper().runCycle() }
+            running.set(job)
+            job.start()
+            job.join()
+            assertTrue(job.isCancelled)
+        }
+
+        assertEquals(listOf("HEAD /5902"), requests.toList())
+        assertEquals(setOf("5902"), ids())
     }
 
     /** Runs [change] against the stored row the first time the server sees a request for [path]. */

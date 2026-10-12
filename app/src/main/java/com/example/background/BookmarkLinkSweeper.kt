@@ -4,8 +4,11 @@ import android.util.Log
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
 import com.example.data.net.PublicHostPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -45,16 +48,18 @@ class BookmarkLinkSweeper(
     private val isPublicUrl: (HttpUrl) -> Boolean = PublicHostPolicy::isPublicHttpUrl,
     private val interRequestDelayMs: Long = INTER_REQUEST_DELAY_MS,
     private val maxChecksPerCycle: Int = MAX_CHECKS_PER_CYCLE,
-    callTimeoutMs: Long = CALL_TIMEOUT_MS
+    private val callTimeoutMs: Long = CALL_TIMEOUT_MS,
+    private val urlDeadlineMs: Long = URL_DEADLINE_MS
 ) {
 
     // Redirects are followed by hand in [isDead]: OkHttp's own follow-up (and any network
     // interceptor) only sees a hop after its socket is already connected, which is too late to
     // keep a request off a LAN host.
+    // The per-call timeout is set on each call in [isDead], clamped to what is left of the URL's
+    // deadline, so it is not configured on the client.
     private val client: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
-        .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
         .build()
 
     /**
@@ -73,8 +78,12 @@ class BookmarkLinkSweeper(
             for ((index, entry) in batch.withIndex()) {
                 if (isStopped()) break
                 onProgress(index, batch.size)
+                val broken = checkUrlIsBroken(entry.second, isStopped)
+                // A probe cut short by a stop request is inconclusive: leave the cursor before this
+                // row so the next cycle checks it again, and delete nothing.
+                if (isStopped()) break
                 lastChecked = entry.first.id
-                if (checkUrlIsBroken(entry.second)) {
+                if (broken) {
                     // The row was chosen minutes ago; the conditional delete re-checks curation and
                     // the URL at delete time, so a row edited meanwhile survives (and is not mirrored).
                     val removed = entry.first.url?.let { dao.deleteIfStillSweepable(entry.first.id, it) } ?: 0
@@ -116,23 +125,38 @@ class BookmarkLinkSweeper(
 
     /**
      * `true` ONLY for a link confirmed dead by BOTH a HEAD and a GET on HTTP 404/410. Connection
-     * refused / unresolved host / offline are transient and keep the bookmark.
+     * refused / unresolved host / offline are transient and keep the bookmark. The whole probe
+     * (HEAD + GET and every redirect hop) shares one [urlDeadlineMs] budget: a URL that outlives it
+     * is inconclusive, i.e. not dead.
      */
-    private suspend fun checkUrlIsBroken(url: HttpUrl): Boolean = withContext(Dispatchers.IO) {
-        isDead(Request.Builder().url(url).head().build()) && isDead(Request.Builder().url(url).get().build())
+    private suspend fun checkUrlIsBroken(url: HttpUrl, isStopped: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(urlDeadlineMs)
+        isDead(Request.Builder().url(url).head().build(), deadline, isStopped) &&
+            isDead(Request.Builder().url(url).get().build(), deadline, isStopped)
     }
 
     /**
      * Sends [first] and follows up to [MAX_REDIRECTS] redirects, resolving each `Location` against
      * the URL that returned it and requiring it to pass [isPublicUrl] BEFORE it is sent. A redirect
      * with no usable target, into a non-public host, or beyond the cap is "not dead".
+     *
+     * Before every hop it honours coroutine cancellation and [isStopped] (a blocking `execute()`
+     * cannot be interrupted, so the gap between hops is the only place a stop can take effect) and
+     * gives up, "not dead", once [deadlineNanos] has passed. Each call's timeout is the lesser of
+     * [callTimeoutMs] and the time left, so no single hop can run past the deadline either.
      */
-    private fun isDead(first: Request): Boolean =
-        try {
+    private suspend fun isDead(first: Request, deadlineNanos: Long, isStopped: () -> Boolean): Boolean {
+        return try {
             var request = first
             var dead = false
             for (hop in 0..MAX_REDIRECTS) {
-                val next = client.newCall(request).execute().use { response ->
+                currentCoroutineContext().ensureActive()
+                if (isStopped()) return false
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMs <= 0) return false
+                val call = client.newCall(request)
+                call.timeout().timeout(minOf(callTimeoutMs, remainingMs), TimeUnit.MILLISECONDS)
+                val next = call.execute().use { response ->
                     if (!response.isRedirect) {
                         dead = response.code == 404 || response.code == 410
                         return@use null
@@ -143,9 +167,12 @@ class BookmarkLinkSweeper(
                 request = request.newBuilder().url(next).build()
             }
             dead
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             false
         }
+    }
 
     companion object {
         private const val TAG = "BookmarkLinkSweeper"
@@ -162,5 +189,8 @@ class BookmarkLinkSweeper(
 
         /** Wall-clock cap for one request, so a slow-dripping server cannot hold the worker (connect/read are 5s each). */
         const val CALL_TIMEOUT_MS = 15_000L
+
+        /** Wall-clock cap for the WHOLE probe of one URL: HEAD + GET and every redirect hop. */
+        const val URL_DEADLINE_MS = 30_000L
     }
 }
