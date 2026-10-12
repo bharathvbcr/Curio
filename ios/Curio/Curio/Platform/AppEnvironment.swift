@@ -325,11 +325,12 @@ final class AppEnvironment {
             #endif
         }
         let keys = xaiKeyStore
+        let availability = embeddingAvailability
         let library = RepositoryAgentLibrary(
             repository: bookmarkRepository,
             spaceStore: spaceStore,
             embedder: onDeviceEmbeddingProvider,
-            embeddingModelInstalled: embeddingAvailability.isEmbeddingGemmaAvailable(),
+            embeddingModelInstalled: { availability.isEmbeddingGemmaAvailable() },
             tokenStore: store,
             keyConfigured: { keys.isConfigured() },
             writes: writes,
