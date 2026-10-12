@@ -31,7 +31,7 @@ struct CurationLossTests {
             sourceType: .ARXIV, sourceId: "2401.00001", sourceTitle: "Attention",
             isFavorite: true, notes: "read the appendix"
         )
-        await bookmarks.insertBookmarks([keeper, duplicate])
+        try await bookmarks.insertBookmarks([keeper, duplicate])
         await repo.deduplicateBySource(userId: "u")
         let rows = await bookmarks.getBookmarksByUserDirect(userId: "u")
         #expect(rows.count == 1)

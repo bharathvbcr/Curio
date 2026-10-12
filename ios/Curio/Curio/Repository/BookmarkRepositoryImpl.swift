@@ -167,9 +167,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         var xSyncError: Error?
 
         // 1. Firebase pull (bounded — a hung Firestore call must not block the X sync).
-        //    `pullBookmarks` and the store ops are resilient/non-throwing, so the Kotlin try/catch
-        //    (which set `lastError` on a pull failure) collapses to a plain sequence: with these
-        //    clients the catch could only fire on cancellation, which surfaces through the `await`s.
+        //    `pullBookmarks` is resilient/non-throwing; the local merge (store read + write) can
+        //    throw and then sets `lastError` without touching the rows, as in the Kotlin catch.
         //    The wrapper's `nil` distinctly signals *timeout* (mirrors `cloudBookmarks == null`); a
         //    successful-but-empty pull is `[]`.
         let cloudBookmarks: [Bookmark]? = try await withTimeout(Const.firebaseTimeoutMs) {
@@ -177,14 +176,26 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         }
         if cloudBookmarks == nil {
             Self.logger.warning("Firebase pull timed out after \(Const.firebaseTimeoutMs)ms; continuing with X sync")
+            firebaseSyncSuccess = true
         } else if let cloud = cloudBookmarks, !cloud.isEmpty {
-            let freshIds = cloud.map { $0.id }
-            let existing = await store.getBookmarksByIds(ids: freshIds)
-            let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let merged = Self.mergeCloudPull(existingById: existingMap, fresh: cloud, userId: userId)
-            if !merged.isEmpty { await store.insertBookmarks(merged) }
+            do {
+                let freshIds = cloud.map { $0.id }
+                // A failed read throws here instead of looking like "no local rows" — otherwise the
+                // cloud copy would be inserted over everything the read could not see.
+                let existing = try await store.getBookmarksByIds(ids: freshIds)
+                let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let merged = Self.mergeCloudPull(existingById: existingMap, fresh: cloud, userId: userId)
+                if !merged.isEmpty { try await store.insertBookmarks(merged) }
+                firebaseSyncSuccess = true
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                Self.logger.error("Cloud pull merge failed; local rows left untouched: \(error.localizedDescription)")
+                lastError = error
+            }
+        } else {
+            firebaseSyncSuccess = true
         }
-        firebaseSyncSuccess = true
 
         // 2. X Bookmarks API — paginate through ALL pages (follow meta.next_token until exhausted or
         //    the per-sync page cap), pulling up to X_PAGE_SIZE per request.
@@ -272,7 +283,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         }
 
                         let freshIds = entities.map { $0.id }
-                        let existing = await store.getBookmarksByIds(ids: freshIds)
+                        let existing = try await store.getBookmarksByIds(ids: freshIds)
                         let existingMap = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                         let assigned = SavedAtAssigner.assign(
                             orderedIds: entities.map(\.id),
@@ -289,7 +300,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         }
                         // Persist each page as it arrives so partial progress survives a later
                         // rate-limit or network error mid-pagination.
-                        if !merged.isEmpty { await store.insertBookmarks(merged) }
+                        if !merged.isEmpty { try await store.insertBookmarks(merged) }
                         totalFetched += merged.count
                         pagesFetched += 1
 
@@ -360,7 +371,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func clearAll(userId: String) async {
-        await store.clearBookmarks(userId: userId)
+        guard await persist("clearBookmarks", { try await store.clearBookmarks(userId: userId) }) else { return }
         cursors.removeValue(forKey: userId)
         notifyChange(userId: userId)
     }
@@ -375,16 +386,18 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         entities: String?
     ) async {
         let csv = tags.isEmpty ? nil : tags.joined(separator: Const.tagDelimiter)
-        await store.updateAnalysis(
-            id: id, summary: summary, tags: csv, category: category,
-            isAnalyzed: true, entities: entities
-        )
+        guard await persist("updateAnalysis", {
+            try await store.updateAnalysis(
+                id: id, summary: summary, tags: csv, category: category,
+                isAnalyzed: true, entities: entities
+            )
+        }) else { return }
         mirrorToCloud(id)
         notifyChange(forBookmarkId: id)
     }
 
     func updateOcrContent(id: String, ocrText: String?, isOcrScheduled: Bool) async {
-        await store.updateOcr(id: id, ocrText: ocrText, isOcrScheduled: isOcrScheduled)
+        guard await persist("updateOcr", { try await store.updateOcr(id: id, ocrText: ocrText, isOcrScheduled: isOcrScheduled) }) else { return }
         mirrorToCloud(id)
         notifyChange(forBookmarkId: id)
     }
@@ -406,7 +419,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                 url: urlAndTitle.url,
                 savedAt: now
             )
-            await store.insertBookmarks([bookmark])
+            try await store.insertBookmarks([bookmark])
             // Mirror fire-and-forget: the local insert already succeeded; a blocking inline push
             // would hang the add whenever Firestore is slow/unreachable (offline).
             mirrorToCloud(bookmark.id)
@@ -426,12 +439,21 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         var toDelete: [(userId: String, id: String)] = []
         var affectedUsers: Set<String> = []
         for id in ids {
-            if let b = await store.getBookmarkById(id: id) {
+            // A failed read must not look like "already gone": the cloud delete would be skipped
+            // for a row the local delete then removes, and the next pull would bring it back.
+            let found: Bookmark?
+            do {
+                found = try await store.fetchBookmark(id: id)
+            } catch {
+                Self.logger.error("Delete aborted; could not read \(id, privacy: .private): \(error.localizedDescription)")
+                return
+            }
+            if let b = found {
                 toDelete.append((b.userId, b.id))
                 affectedUsers.insert(b.userId)
             }
         }
-        await store.deleteBookmarks(ids: ids)
+        guard await persist("deleteBookmarks", { try await store.deleteBookmarks(ids: ids) }) else { return }
         // Snapshot into immutable locals so the `@Sendable` background closure captures values, not
         // the mutable `var`s (Swift 6 strict concurrency).
         let deletions = toDelete
@@ -445,13 +467,13 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func updateCategoryForIds(ids: [String], category: String) async {
-        await store.updateCategoryForIds(ids: ids, category: category)
+        guard await persist("updateCategoryForIds", { try await store.updateCategoryForIds(ids: ids, category: category) }) else { return }
         for id in ids { mirrorToCloud(id) }
         notifyChange(forBookmarkIds: ids)
     }
 
     func updateCreatedAt(id: String, createdAt: Int64) async {
-        await store.updateCreatedAt(id: id, createdAt: createdAt)
+        guard await persist("updateCreatedAt", { try await store.updateCreatedAt(id: id, createdAt: createdAt) }) else { return }
         mirrorToCloud(id)
         notifyChange(forBookmarkId: id)
     }
@@ -459,7 +481,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// Atomically swaps two bookmarks' ordering timestamps inside a single DB transaction (the store
     /// performs both mutations then exactly one `save()` — TOCTOU guarantee preserved).
     func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {
-        await store.swapCreatedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2)
+        guard await persist("swapCreatedAt", { try await store.swapCreatedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2) }) else { return }
         mirrorToCloud(id1)
         mirrorToCloud(id2)
         notifyChange(forBookmarkIds: [id1, id2])
@@ -477,16 +499,18 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         sourceExtra: String?,
         referenceCount: Int
     ) async {
-        await store.updateSourceInfo(
-            id: id,
-            sourceType: sourceType?.rawValue,
-            sourceId: sourceId,
-            sourceTitle: sourceTitle,
-            sourceAuthors: sourceAuthors,
-            sourceAbstract: sourceAbstract,
-            sourceExtra: sourceExtra,
-            referenceCount: referenceCount
-        )
+        guard await persist("updateSourceInfo", {
+            try await store.updateSourceInfo(
+                id: id,
+                sourceType: sourceType?.rawValue,
+                sourceId: sourceId,
+                sourceTitle: sourceTitle,
+                sourceAuthors: sourceAuthors,
+                sourceAbstract: sourceAbstract,
+                sourceExtra: sourceExtra,
+                referenceCount: referenceCount
+            )
+        }) else { return }
         mirrorToCloud(id)
         notifyChange(forBookmarkId: id)
     }
@@ -494,7 +518,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// Increments the reference count for every row sharing `sourceId` for `userId`. NOT mirrored to
     /// cloud (matches Kotlin — no `mirrorToCloud` call).
     func incrementReferenceCount(sourceId: String, userId: String) async {
-        await store.incrementReferenceCount(sourceId: sourceId, userId: userId)
+        guard await persist("incrementReferenceCount", { try await store.incrementReferenceCount(sourceId: sourceId, userId: userId) }) else { return }
         notifyChange(userId: userId)
     }
 
@@ -526,9 +550,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         }
         guard !duplicates.isEmpty else { return keeper }
         let merged = BookmarkMerge.fold(keeper: keeper, duplicates: duplicates)
-        await store.insertBookmarks([merged])
         let droppedIds = duplicates.map(\.id)
-        await store.deleteBookmarks(ids: droppedIds)
+        // One save for fold + delete: a failure between two saves would leave the folded curation
+        // on the keeper AND the duplicates alive, and a retry would fold the same notes in twice.
+        guard await persist("mergeDuplicates", {
+            try await store.applyMerge(merged, deleting: droppedIds)
+        }) else { return nil }
         // The cloud must follow the local fold, or the next pull resurrects the dropped rows and
         // overwrites the keeper's merged curation. Same fire-and-forget mechanism as
         // `deleteBookmarks` / `mirrorToCloud`: never block the local merge on Firestore.
@@ -542,11 +569,13 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
         guard !bookmarks.isEmpty else { return }
-        await store.insertBookmarks(bookmarks)
+        guard await persist("restoreBookmarks", { try await store.insertBookmarks(bookmarks) }) else { return }
         // Undo must re-publish what it brings back: the delete / merge it reverses was mirrored.
         for id in Set(bookmarks.map(\.id)) { mirrorToCloud(id) }
         let updates = embeddings.map { ($0.key, $0.value) }
-        if !updates.isEmpty { await store.updateEmbeddings(updates: updates) }
+        if !updates.isEmpty {
+            _ = await persist("restoreEmbeddings", { try await store.updateEmbeddings(updates: updates) })
+        }
         var users = Set(bookmarks.map(\.userId))
         for id in embeddings.keys {
             if let row = await store.getBookmarkById(id: id) { users.insert(row.userId) }
@@ -562,12 +591,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     /// NOT mirrored to cloud (matches Kotlin — embeddings stay on-device).
     func updateEmbedding(id: String, embedding: Data) async {
-        await store.updateEmbedding(id: id, embedding: embedding)
+        guard await persist("updateEmbedding", { try await store.updateEmbedding(id: id, embedding: embedding) }) else { return }
     }
 
     /// Bulk-write embeddings in a single store transaction (exactly one `save()`). NOT mirrored.
     func updateEmbeddings(updates: [(String, Data)]) async {
-        await store.updateEmbeddings(updates: updates)
+        guard await persist("updateEmbeddings", { try await store.updateEmbeddings(updates: updates) }) else { return }
     }
 
     func getBookmarksWithEmbeddings(userId: String) async -> [(String, Data)] {
@@ -587,13 +616,13 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func clearAllEmbeddings() async {
-        await store.clearAllEmbeddings()
+        guard await persist("clearAllEmbeddings", { try await store.clearAllEmbeddings() }) else { return }
     }
 
     // MARK: - Phase 9 — deep analysis
 
     func updateDeepSummary(id: String, deepSummary: String) async {
-        await store.updateDeepSummary(id: id, deepSummary: deepSummary, isDeepAnalyzed: true)
+        guard await persist("updateDeepSummary", { try await store.updateDeepSummary(id: id, deepSummary: deepSummary, isDeepAnalyzed: true) }) else { return }
         mirrorToCloud(id)
         notifyChange(forBookmarkId: id)
     }
@@ -611,7 +640,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     func setFavorite(ids: [String], isFavorite: Bool) async {
         let targets = Array(Set(ids))
         guard !targets.isEmpty else { return }
-        await store.updateFavorite(ids: targets, isFavorite: isFavorite)
+        guard await persist("updateFavorite", { try await store.updateFavorite(ids: targets, isFavorite: isFavorite) }) else { return }
         for id in targets { mirrorToCloud(id) }
         notifyChange(forBookmarkIds: targets)
     }
@@ -619,7 +648,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     func setSavedForLater(ids: [String], isSavedForLater: Bool) async {
         let targets = Array(Set(ids))
         guard !targets.isEmpty else { return }
-        await store.updateSavedForLater(ids: targets, isSavedForLater: isSavedForLater)
+        guard await persist("updateSavedForLater", { try await store.updateSavedForLater(ids: targets, isSavedForLater: isSavedForLater) }) else { return }
         for id in targets { mirrorToCloud(id) }
         notifyChange(forBookmarkIds: targets)
     }
@@ -630,7 +659,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // Blank in → cleared (nil) so an empty editor removes the note rather than storing "".
         let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-        await store.updateNotes(id: id, notes: normalized)
+        guard await persist("updateNotes", { try await store.updateNotes(id: id, notes: normalized) }) else { return }
         notifyChange(forBookmarkId: id)
     }
 
@@ -716,7 +745,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // Resolve owner BEFORE deletion so we can re-emit the right user's bookmark + Space streams.
         let owner = await spaceStore.getSpaceById(id: id)?.userId
         // Unfile members first so no bookmark points at a removed Space.
-        await store.clearSpace(spaceId: id)
+        guard await persist("clearSpace", { try await store.clearSpace(spaceId: id) }) else { return }
         await spaceStore.deleteSpace(id: id)
         if let owner {
             notifyChange(userId: owner)
@@ -731,7 +760,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func assignToSpace(ids: [String], spaceId: String?) async {
-        await store.updateSpaceForIds(ids: ids, spaceId: spaceId)
+        guard await persist("updateSpaceForIds", { try await store.updateSpaceForIds(ids: ids, spaceId: spaceId) }) else { return }
         notifyChange(forBookmarkIds: ids)
     }
 
@@ -750,7 +779,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         else {
             return nil
         }
-        await store.updateSpaceForIds(ids: [bookmark.id], spaceId: match.id)
+        guard await persist("fileByRules", { try await store.updateSpaceForIds(ids: [bookmark.id], spaceId: match.id) }) else {
+            return nil
+        }
         notifyChange(userId: bookmark.userId)
         return match.id
     }
@@ -766,7 +797,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let candidates = await store.getRuleFilingCandidates(userId: space.userId)
         let matches = candidates.filter { rules.matches($0) }.map { $0.id }
         if !matches.isEmpty {
-            await store.updateSpaceForIds(ids: matches, spaceId: spaceId)
+            guard await persist("applySpaceRules", { try await store.updateSpaceForIds(ids: matches, spaceId: spaceId) }) else {
+                return 0
+            }
             notifyChange(userId: space.userId)
         }
         return matches.count
@@ -785,7 +818,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                 .filter({ $0.rules.matches(bookmark) })
                 .max(by: { $0.rules.matchScore(bookmark) < $1.rules.matchScore(bookmark) })
             else { continue }
-            await store.updateSpaceForIds(ids: [bookmark.id], spaceId: target.id)
+            guard await persist("applyRulesToLibrary", { try await store.updateSpaceForIds(ids: [bookmark.id], spaceId: target.id) }) else {
+                break
+            }
             filed += 1
         }
         if filed > 0 { notifyChange(userId: userId) }
@@ -834,7 +869,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         var touched = false
         for (category, items) in unfiledByCategory {
             guard let spaceId = await ensureCategorySpace(userId: userId, category: category) else { continue }
-            await store.updateSpaceForIds(ids: items.map { $0.id }, spaceId: spaceId)
+            guard await persist("backfillCategorySpaces", { try await store.updateSpaceForIds(ids: items.map { $0.id }, spaceId: spaceId) }) else {
+                continue
+            }
             touched = true
         }
         if touched {
@@ -872,7 +909,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         var autoFiled = 0
         let autoBySpace = Dictionary(grouping: plan.autoFile, by: { $0.spaceId })
         for (spaceId, items) in autoBySpace {
-            await store.updateSpaceForIds(ids: items.map { $0.bookmarkId }, spaceId: spaceId)
+            guard await persist("organizeByEmbedding", { try await store.updateSpaceForIds(ids: items.map { $0.bookmarkId }, spaceId: spaceId) }) else {
+                continue
+            }
             autoFiled += items.count
         }
 
@@ -881,7 +920,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             (await spaceStore.getSpacesDirect(userId: userId)).map { $0.name.lowercased() }
         )
         for (index, cluster) in plan.clusters.enumerated() {
-            let members = await store.getBookmarksByIds(ids: cluster.bookmarkIds)
+            // A failed read means the cluster can't be named or filed this pass; don't create an
+            // empty-named Space for members we could not see.
+            guard let members = try? await store.getBookmarksByIds(ids: cluster.bookmarkIds) else {
+                Self.logger.error("organizeByEmbedding: could not read cluster members; skipping cluster")
+                continue
+            }
             let name = Self.deriveClusterName(members: members, taken: takenNames, index: index)
             takenNames.insert(name.lowercased())
             let palette = Self.clusterPalette[index % Self.clusterPalette.count]
@@ -894,7 +938,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                 rules: .empty,
                 isPinned: false
             )
-            await store.updateSpaceForIds(ids: cluster.bookmarkIds, spaceId: space.id)
+            guard await persist("organizeByEmbedding", { try await store.updateSpaceForIds(ids: cluster.bookmarkIds, spaceId: space.id) }) else {
+                continue
+            }
             newSpaces += 1
         }
 
@@ -911,6 +957,24 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             return SpaceSuggestion(bookmarkId: a.bookmarkId, spaceId: a.spaceId, spaceName: nm, score: a.score)
         }
         return OrganizeResult(autoFiled: autoFiled, newSpaces: newSpaces, suggestions: suggestions)
+    }
+
+    // MARK: - Private — local writes
+
+    /// Runs one local store write. A failure (already rolled back by the store) is logged and
+    /// reported as `false` so the caller skips everything that assumes the write happened — the
+    /// cloud mirror, the follow-up re-emit and dependent work — instead of publishing a change the
+    /// device does not have. The protocol's mutators are non-throwing by contract (Kotlin parity);
+    /// the throwing entry points (`addBookmark`, `syncBookmarks`) call the store directly and
+    /// propagate instead.
+    private func persist(_ what: String, _ body: () async throws -> Void) async -> Bool {
+        do {
+            try await body()
+            return true
+        } catch {
+            Self.logger.error("Local write failed (\(what, privacy: .public)): \(error.localizedDescription)")
+            return false
+        }
     }
 
     // MARK: - Private — cloud mirror

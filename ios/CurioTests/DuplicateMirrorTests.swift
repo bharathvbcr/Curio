@@ -19,7 +19,7 @@ struct DuplicateMirrorTests {
 
     @Test func mergeDuplicatesCloudDeletesDroppedRowsAndMirrorsKeeper() async throws {
         let fx = try RepoFixture()
-        await fx.store.insertBookmarks([row("keep", createdAt: 10), row("d1", createdAt: 20, notes: "n1"), row("d2", createdAt: 30)])
+        try await fx.store.insertBookmarks([row("keep", createdAt: 10), row("d1", createdAt: 20, notes: "n1"), row("d2", createdAt: 30)])
 
         let merged = await fx.repo.mergeDuplicates(keeperId: "keep", duplicateIds: ["d1", "d2"])
         #expect(merged?.notes == "n1")
@@ -33,7 +33,7 @@ struct DuplicateMirrorTests {
 
     @Test func mergeDuplicatesWithNothingToDropTouchesNoCloud() async throws {
         let fx = try RepoFixture()
-        await fx.store.insertBookmarks([row("keep", createdAt: 10)])
+        try await fx.store.insertBookmarks([row("keep", createdAt: 10)])
         _ = await fx.repo.mergeDuplicates(keeperId: "keep", duplicateIds: ["keep", "missing"])
         try await Task.sleep(for: .milliseconds(100))
         #expect(await fx.mirror.deletedIds.isEmpty)
@@ -42,7 +42,7 @@ struct DuplicateMirrorTests {
 
     @Test func deduplicateBySourceCloudDeletesTheDroppedRows() async throws {
         let fx = try RepoFixture()
-        await fx.store.insertBookmarks([row("keep", createdAt: 10), row("drop", createdAt: 20, favorite: true)])
+        try await fx.store.insertBookmarks([row("keep", createdAt: 10), row("drop", createdAt: 20, favorite: true)])
 
         await fx.repo.deduplicateBySource(userId: "u")
 

@@ -102,7 +102,13 @@ actor LinkSweeper {
             // so was silent data loss whenever the device was offline.
             if await checkUrlIsBroken(urlString) {
                 Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
-                await store.deleteBookmarks(ids: [entity.id])
+                do {
+                    try await store.deleteBookmarks(ids: [entity.id])
+                } catch {
+                    // Not deleted locally ⇒ must not be deleted from the cloud either.
+                    Self.logger.error("Dead-link delete failed: \(error.localizedDescription)")
+                    continue
+                }
                 // Best-effort cloud mirror of the deletion; a Firestore failure is logged, not fatal.
                 await cloudMirror.deleteBookmarks(ids: [entity.id])
 

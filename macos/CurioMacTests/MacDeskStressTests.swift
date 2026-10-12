@@ -414,10 +414,10 @@ struct MacDeskStressTests {
                         createdAt: Int64(i * 10),
                         userId: "stress-user"
                     )
-                    await store.insertBookmarks([bm])
-                    await store.updateFavorite(id: "async_\(i)", isFavorite: (i % 2 == 0))
-                    await store.updateSavedForLater(id: "async_\(i)", isSavedForLater: (i % 3 == 0))
-                    await store.updateNotes(id: "async_\(i)", notes: "Note \(i)")
+                    try await store.insertBookmarks([bm])
+                    try await store.updateFavorite(id: "async_\(i)", isFavorite: (i % 2 == 0))
+                    try await store.updateSavedForLater(id: "async_\(i)", isSavedForLater: (i % 3 == 0))
+                    try await store.updateNotes(id: "async_\(i)", notes: "Note \(i)")
                     _ = await store.getBookmarkById(id: "async_\(i)")
                 }
             }

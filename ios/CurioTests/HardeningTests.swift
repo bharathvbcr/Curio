@@ -78,7 +78,7 @@ struct HardeningTests {
     @Test("HEAD says 404 but GET serves content — bookmark kept")
     func headFalsePositiveKeepsBookmark() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("keep1", url: "https://example.com/head-liar")])
+        try await store.insertBookmarks([bookmark("keep1", url: "https://example.com/head-liar")])
         StubURLProtocol.handler = { request in
             request.httpMethod == "HEAD" ? .status(404) : .status(200)
         }
@@ -96,7 +96,7 @@ struct HardeningTests {
     @Test("Confirmed dead link (404 on HEAD and GET) deletes and mirrors")
     func confirmedDeadLinkDeletes() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("dead1", url: "https://example.com/gone")])
+        try await store.insertBookmarks([bookmark("dead1", url: "https://example.com/gone")])
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
@@ -112,7 +112,7 @@ struct HardeningTests {
     @Test("Transport failure keeps the bookmark")
     func transportFailureKeepsBookmark() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("offline1", url: "https://example.com/offline")])
+        try await store.insertBookmarks([bookmark("offline1", url: "https://example.com/offline")])
         StubURLProtocol.handler = { _ in .fail(URLError(.notConnectedToInternet)) }
         defer { StubURLProtocol.handler = nil }
 
@@ -128,7 +128,7 @@ struct HardeningTests {
     @Test("Healthy link and URL-less rows are untouched")
     func healthyAndUrllessRowsUntouched() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([
+        try await store.insertBookmarks([
             bookmark("ok1", url: "https://example.com/fine"),
             bookmark("nourl", url: nil),
         ])

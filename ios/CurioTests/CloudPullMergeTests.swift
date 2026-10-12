@@ -159,7 +159,7 @@ struct CloudPullMergeTests {
         let cloudRow = local("m1", text: "", sourceExtra: nil, savedAt: 0)
         let zombie = local("zombie", text: "")
         let fixture = try RepoFixture(mirror: SpyCloudMirror(pull: [cloudRow, zombie]))
-        await fixture.store.insertBookmarks([
+        try await fixture.store.insertBookmarks([
             local("m1", text: "my manual note", deepSummary: "deep", isFavorite: true, savedAt: 777)
         ])
 
