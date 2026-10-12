@@ -45,19 +45,35 @@ object BookmarkMerge {
      * Rows with no type key under the empty type, so they group only with each other.
      */
     fun sourceKey(sourceType: String?, sourceId: String?, url: String?): String? {
-        val id = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val id = sourceId?.let(::trimLikeSwift)?.takeIf { it.isNotEmpty() } ?: return null
         return "${sourceType.orEmpty()}$KEY_SEPARATOR${huggingFaceKind(sourceType, url)}$KEY_SEPARATOR$id"
     }
 
+    /**
+     * Swift's `CharacterSet.whitespacesAndNewlines`, which iOS `sourceKey` trims with, enumerated
+     * over the BMP: U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200B, 2028, 2029, 202F, 205F, 3000.
+     * Kotlin's `trim()` is not the same set (it also strips U+001C-001F and keeps U+0085 and U+200B),
+     * so rows could group here that iOS keeps apart.
+     */
+    private fun isSwiftWhitespaceOrNewline(c: Char): Boolean =
+        c in '\u0009'..'\u000D' || c == ' ' || c == '\u0085' || c == ' ' || c == ' ' ||
+            c in ' '..'​' || c == ' ' || c == ' ' || c == ' ' || c == ' ' ||
+            c == '　'
+
+    private fun trimLikeSwift(s: String): String = s.trim(::isSwiftWhitespaceOrNewline)
+
     private fun huggingFaceKind(sourceType: String?, url: String?): String {
         if (sourceType != HUGGING_FACE) return ""
-        val link = url?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val link = url?.let(::trimLikeSwift)?.takeIf { it.isNotEmpty() } ?: return ""
         val absolute = when {
             link.startsWith("//") -> "https:$link"
             "://" in link -> link
             else -> "https://$link"
         }
         val uri = try { java.net.URI(absolute) } catch (e: java.net.URISyntaxException) { return "" }
+        // iOS normalizedURL yields nothing for any scheme but http(s), so no kind is read from one.
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return ""
         val host = uri.host?.lowercase() ?: return ""
         if (host != "huggingface.co" && !host.endsWith(".huggingface.co")) return ""
         val first = uri.path.orEmpty().split('/').firstOrNull { it.isNotEmpty() }.orEmpty()

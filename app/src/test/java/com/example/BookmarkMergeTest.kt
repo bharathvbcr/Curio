@@ -282,6 +282,47 @@ class BookmarkMergeTest {
     }
 
     @Test
+    fun `sourceKey reads the Hugging Face prefix only from http and https links`() {
+        // iOS DuplicateDetector.normalizedURL returns nil for any other scheme, so the kind stays a model.
+        val model = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", null)
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "http://huggingface.co/datasets/a/b"))
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "HTTP://HuggingFace.co/datasets/a/b"))
+        for (scheme in listOf("ftp", "file", "javascript", "ws", "data")) {
+            assertEquals(
+                "$scheme: must not be read as a dataset link",
+                model,
+                BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "$scheme://huggingface.co/datasets/a/b")
+            )
+        }
+    }
+
+    /**
+     * Swift's `CharacterSet.whitespacesAndNewlines`, enumerated over the BMP with `swift` on macOS:
+     * U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200B, 2028, 2029, 202F, 205F, 3000. Kotlin's `trim()`
+     * differs: it also trims U+001C-001F and does not trim U+0085 or U+200B.
+     */
+    @Test
+    fun `sourceKey trims the id with the same character set as iOS`() {
+        val bare = BookmarkMerge.sourceKey("ARXIV", "2401.00001", null)
+        val swiftWhitespace = listOf('\u0009', '\u000A', '\u000B', '\u000C', '\u000D', ' ', '\u0085', ' ',
+            ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
+            ' ', ' ', '​', ' ', ' ', ' ', ' ', '　')
+        for (c in swiftWhitespace) {
+            assertEquals("U+%04X must be trimmed".format(c.code), bare, BookmarkMerge.sourceKey("ARXIV", "$c 2401.00001$c", null))
+        }
+        // Not whitespace to Swift: Kotlin's trim() used to strip these and then group rows iOS keeps apart.
+        for (c in '\u001C'..'\u001F') {
+            assertNotEquals("U+%04X is not trimmed by Swift".format(c.code), bare, BookmarkMerge.sourceKey("ARXIV", "${c}2401.00001", null))
+        }
+        // A blank id after the Swift trim has no source at all.
+        assertNull(BookmarkMerge.sourceKey("ARXIV", "\u0085​", null))
+        // The link is trimmed with the same set before its scheme and host are read.
+        val data = BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "https://huggingface.co/datasets/a/b")
+        assertEquals(data, BookmarkMerge.sourceKey("HUGGING_FACE", "a/b", "\u0085https://huggingface.co/datasets/a/b​"))
+    }
+
+    @Test
     fun `the Hugging Face link never matters for other source types`() {
         assertEquals(
             BookmarkMerge.sourceKey("GITHUB", "a/b", null),
