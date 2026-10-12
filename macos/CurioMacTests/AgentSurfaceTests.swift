@@ -123,11 +123,25 @@ import Testing
         let text = try #require(reply)
         #expect(text.contains("app_unavailable"))
         #expect(text.contains("timeout"))
+        // Writes are not cooperative, so the client must be told the call may still land.
+        #expect(text.contains("may still complete"))
         #expect(elapsed < .seconds(8))
         for _ in 0..<50 where rig.listener.activeConnections > 0 {
             try await Task.sleep(for: .milliseconds(100))
         }
         #expect(rig.listener.activeConnections == 0)
+        #expect(rig.listener.auditLog.recent(limit: 10).contains {
+            $0.tool == "library_overview" && $0.outcome == "timeout"
+        })
+    }
+
+    @Test func liveResearchGetsItsLongerBudgetAndNothingElseDoes() {
+        let budget = AgentSocketListener.budget
+        #expect(budget("research_topic", 120, 280) == 280)
+        #expect(budget("research_topic", 300, 280) == 300)
+        #expect(budget("save_bookmark", 120, 280) == 120)
+        #expect(budget(nil, 120, 280) == 120)
+        #expect(AgentSocketListener.researchToolTimeout < 300)
     }
 
     @Test func aQuickToolCallIsUnaffectedByTheBound() async throws {

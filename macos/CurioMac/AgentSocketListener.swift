@@ -15,6 +15,12 @@ final class AgentSocketListener: @unchecked Sendable {
     static let responseWriteTimeout: TimeInterval = 10
     static let acceptPollMillis: Int32 = 200
     static let toolTimeout: TimeInterval = 120
+    /// Live research waits on xAI (up to 300 s per session), so it gets a longer budget — still
+    /// under curio-mcp's 300 s read so the bridge hears this listener's reply, not its own timeout.
+    static let researchToolTimeout: TimeInterval = 280
+    /// What a timed-out client is told. The tool task is cancelled, but library writes are not
+    /// cooperative, so the call may still land: a client must check before retrying a write.
+    static let timeoutPayload = "timeout: Curio did not finish in time. The request may still complete; check before retrying."
 
     private let api: LibraryAgentAPI
     private let socketURL: URL
@@ -23,6 +29,7 @@ final class AgentSocketListener: @unchecked Sendable {
     let auditLog: AgentAuditLog
     private let readTimeout: TimeInterval
     private let toolTimeout: TimeInterval
+    private let researchToolTimeout: TimeInterval
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var generation = 0
@@ -36,10 +43,12 @@ final class AgentSocketListener: @unchecked Sendable {
         token: @escaping @Sendable () -> String = { MacAgentPreferences.token() },
         auditLog: AgentAuditLog? = nil,
         readTimeout: TimeInterval = AgentSocketListener.requestReadTimeout,
-        toolTimeout: TimeInterval = AgentSocketListener.toolTimeout
+        toolTimeout: TimeInterval = AgentSocketListener.toolTimeout,
+        researchToolTimeout: TimeInterval = AgentSocketListener.researchToolTimeout
     ) {
         self.readTimeout = readTimeout
         self.toolTimeout = toolTimeout
+        self.researchToolTimeout = researchToolTimeout
         self.api = api
         self.socketURL = socketURL
         self.accessEnabled = accessEnabled
@@ -169,11 +178,25 @@ final class AgentSocketListener: @unchecked Sendable {
             reply.offer(await respond(to: line))
             done.signal()
         }
-        if done.wait(timeout: .now() + toolTimeout) == .timedOut {
+        let tool = AgentLine.parseRequest(line)?.tool
+        let budget = Self.budget(tool: tool, toolTimeout: toolTimeout, researchToolTimeout: researchToolTimeout)
+        if done.wait(timeout: .now() + budget) == .timedOut {
             work.cancel()
         }
-        let answer = reply.take() ?? AgentToolResult.failure(.appUnavailable, payload: "timeout").jsonText()
+        let answer: String
+        if let finished = reply.take() {
+            answer = finished
+        } else {
+            // Record what the client was told; a late completion audits its own outcome too.
+            audit(tool: tool ?? "(malformed)", arguments: "", tier: "", outcome: "timeout")
+            answer = AgentToolResult.failure(.appUnavailable, payload: Self.timeoutPayload).jsonText()
+        }
         AgentSocketIO.writeLine(answer, fd: client)
+    }
+
+    /// The wait budget for one tool call: live research gets its longer budget, never a shorter one.
+    static func budget(tool: String?, toolTimeout: TimeInterval, researchToolTimeout: TimeInterval) -> TimeInterval {
+        tool == "research_topic" ? max(toolTimeout, researchToolTimeout) : toolTimeout
     }
 
     private func finish(_ client: Int32) {
