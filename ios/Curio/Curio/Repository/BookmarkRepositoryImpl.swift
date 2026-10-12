@@ -527,7 +527,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         guard !duplicates.isEmpty else { return keeper }
         let merged = BookmarkMerge.fold(keeper: keeper, duplicates: duplicates)
         await store.insertBookmarks([merged])
-        await store.deleteBookmarks(ids: duplicates.map(\.id))
+        let droppedIds = duplicates.map(\.id)
+        await store.deleteBookmarks(ids: droppedIds)
+        // The cloud must follow the local fold, or the next pull resurrects the dropped rows and
+        // overwrites the keeper's merged curation. Same fire-and-forget mechanism as
+        // `deleteBookmarks` / `mirrorToCloud`: never block the local merge on Firestore.
+        spawnBackground { [firebaseSyncManager] in
+            await firebaseSyncManager.deleteBookmarks(ids: droppedIds)
+        }
+        mirrorToCloud(merged.id)
         notifyChange(userId: keeper.userId)
         return merged
     }
@@ -535,6 +543,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
         guard !bookmarks.isEmpty else { return }
         await store.insertBookmarks(bookmarks)
+        // Undo must re-publish what it brings back: the delete / merge it reverses was mirrored.
+        for id in Set(bookmarks.map(\.id)) { mirrorToCloud(id) }
         let updates = embeddings.map { ($0.key, $0.value) }
         if !updates.isEmpty { await store.updateEmbeddings(updates: updates) }
         var users = Set(bookmarks.map(\.userId))
