@@ -10,8 +10,11 @@ import Foundation
 ///   bound). A single payload is truncated to `maxPayloadLength` characters.
 /// - **Durable until ingested.** The reader removes a payload only after the bookmark it became was
 ///   persisted (`removeFirst(_:)`), so killing the app mid-drain, or draining while signed out,
-///   loses nothing. The cost is at-least-once delivery: a kill between the bookmark write and the
-///   removal re-ingests that one payload on the next drain.
+///   does not drop queued payloads. The cost is at-least-once delivery: a kill between the bookmark
+///   write and the removal re-ingests that one payload on the next drain.
+/// - **Not lossless across processes.** Every mutation is a read-modify-write of App Group
+///   UserDefaults, which is not atomic between the extension and the app, so an append that lands
+///   in the instant the app rewrites the queue can be lost (the cap's oldest-drop is silent too).
 ///
 /// The key and suite name are a hand-off contract with `CurioShareExtension.entitlements` /
 /// `Curio.entitlements`; renaming either silently breaks sharing.

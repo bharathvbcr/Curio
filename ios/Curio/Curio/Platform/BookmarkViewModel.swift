@@ -910,9 +910,11 @@ final class BookmarkViewModel {
     }
 
     /// Ingests everything in the persisted share queue, oldest first, once a user is signed in. A
-    /// payload leaves the queue only after its bookmark was persisted, so a kill mid-drain loses
-    /// nothing (it may re-ingest the one payload in flight). While signed out this is a no-op and
-    /// the queue is left untouched for `setUserId` to drain.
+    /// payload leaves the queue only after `addBookmark` returned, so a kill mid-drain re-ingests at
+    /// most the one payload in flight. Not a lossless queue: App Group UserDefaults is
+    /// read-modify-write across processes, so a share appended by the extension in the instant the
+    /// app rewrites the queue can still be dropped. While signed out this is a no-op and the queue is
+    /// left untouched for `setUserId` to drain.
     func drainSharedQueue() {
         guard userId != nil else { return }
         if shareDrainRunning {

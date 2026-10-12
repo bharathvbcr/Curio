@@ -262,8 +262,9 @@ struct CurioApp: App {
 
     /// Asks the view model to ingest the App-Group `pendingShares` FIFO written by the Share
     /// Extension. The queue itself is the durable store: a payload is removed only once its bookmark
-    /// is persisted, so a kill mid-drain, or a drain while signed out, loses nothing — signed out,
-    /// the queue is left untouched and `setUserId` drains it on sign-in (the Android "Sign in to
+    /// is persisted, so a kill mid-drain re-ingests at most one payload, and a drain while signed out
+    /// is a no-op (best-effort, not lossless: see `PendingShareQueue`) — signed out, the queue is
+    /// left untouched and `setUserId` drains it on sign-in (the Android "Sign in to
     /// Curio to finish saving" deferral). Order is FIFO and drains are single-flight.
     @MainActor
     private func drainPendingShares() {
