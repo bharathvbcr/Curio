@@ -111,6 +111,11 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
     }
 
     /// Port of `pushBookmarks`. Chunks of 500 committed via `WriteBatch`; resilient.
+    ///
+    /// Cancellation: the repository's `withTimeout` abandons (cancels, but does not wait for) a push
+    /// that outlives its budget, so the push checks for cancellation after the auth gate and before
+    /// each chunk — a timed-out push stops issuing writes instead of committing every remaining
+    /// chunk in the background. A chunk already committing is not interrupted.
     func pushBookmarks(userId: String, bookmarks: [Bookmark]) async {
         guard let authUid = await ensureAuthenticated() else {
             Self.logger.warning("Skipping Firestore op: not authenticated")
@@ -119,7 +124,9 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
         guard let db = firestoreInstance else { return }
         let userRef = userBookmarks(db, authUid)
         do {
+            try Task.checkCancellation()
             for chunk in bookmarks.chunked(into: 500) {
+                try Task.checkCancellation()
                 let batch = db.batch()
                 for bookmark in chunk {
                     let ref = userRef.document(bookmark.id)
@@ -128,6 +135,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
                 try await batch.commit()
             }
             Self.logger.debug("Bulk pushed \(bookmarks.count) bookmarks to Firestore.")
+        } catch is CancellationError {
+            Self.logger.debug("Bulk push cancelled; remaining chunks not written")
         } catch {
             Self.logger.error("Error bulk pushing bookmarks to Firestore")
         }

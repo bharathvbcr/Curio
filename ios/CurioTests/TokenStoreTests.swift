@@ -46,7 +46,7 @@ struct TokenStoreTests {
     // save with nil profile fields, encoding "nil means remove". That deleted the account name and
     // handle from the Keychain on the first background token refresh. Retired deliberately: nil now
     // means "not provided by this caller" (Android `saveTokens` twin); only `clear()` removes.
-    @Test("saveTokens with nil refreshToken stores empty and returns nil on read; nil profile keeps it")
+    @Test("saveTokens with nil refreshToken deletes the refresh slot (reads nil); nil profile keeps it")
     func nilRefreshToken() async throws {
         let store = makeIsolatedStore()
 
