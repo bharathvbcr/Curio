@@ -146,7 +146,11 @@ struct Bookmark: Identifiable, Hashable, Codable, Sendable {
         self.savedAt = savedAt
     }
 
-    func withSavedAt(_ savedAt: Int64) -> Bookmark {
+    func withSavedAt(_ savedAt: Int64) -> Bookmark { replacing(spaceId: spaceId, savedAt: savedAt) }
+
+    func withSpaceId(_ spaceId: String?) -> Bookmark { replacing(spaceId: spaceId, savedAt: savedAt) }
+
+    private func replacing(spaceId: String?, savedAt: Int64) -> Bookmark {
         Bookmark(
             id: id, text: text, createdAt: createdAt, userId: userId, title: title, url: url,
             summary: summary, tags: tags, category: category, imageUrl: imageUrl, ocrText: ocrText,

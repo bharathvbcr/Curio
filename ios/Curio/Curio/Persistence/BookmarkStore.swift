@@ -30,7 +30,10 @@ struct IdEmbeddingRow: Sendable {
 ///   `spaceId == nil || spaceId == ""`).
 /// - **Atomic batches**: `swapCreatedAt` and bulk embedding writes do all mutations then exactly
 ///   **one** `save()` (TOCTOU + O(1) WAL flush).
-/// - **userId scoping** vs deliberate **device-wide** sweeps (`observeAll`, `getAllBookmarksDirect`,
+/// - **Write failures are loud**: every writer `throws`; a failed `save()` rolls the context back
+///   (no half-applied edit survives to ride along with a later save) and rethrows. Reads that feed
+///   a merge (`getBookmarksByIds`, `fetchBookmark`) throw too, so "could not read" is never "empty".
+/// - **userId scoping** vs deliberate **device-wide** sweeps (`getAllBookmarksDirect`,
 ///   `clearAllEmbeddings`).
 @ModelActor
 actor BookmarkStore {
@@ -41,15 +44,6 @@ actor BookmarkStore {
     func getBookmarks(userId: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
-    }
-
-    /// `SELECT * FROM bookmarks ORDER BY createdAt DESC` — **all users** (device-wide sweep).
-    func observeAll() -> [Bookmark] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
         descriptor.includePendingChanges = true
@@ -119,7 +113,7 @@ actor BookmarkStore {
 
     /// `SELECT * FROM bookmarks WHERE id = ?` (single, any user).
     func getBookmarkById(id: String) -> Bookmark? {
-        firstModel(id: id)?.toDomain()
+        (try? firstModel(id: id))?.toDomain()
     }
 
     /// `SELECT * … WHERE sourceId = ? AND userId = ? LIMIT 1`.
@@ -154,24 +148,16 @@ actor BookmarkStore {
         return fetchDomain(descriptor)
     }
 
-    /// `SELECT * FROM bookmarks WHERE id IN (:ids)`.
-    func getBookmarksByIds(ids: [String]) -> [Bookmark] {
+    /// `SELECT * FROM bookmarks WHERE id IN (:ids)`. Throws on a fetch error: the sync merge reads
+    /// local rows through this, and "could not read" must never look like "no local rows" (the
+    /// cloud copy would then overwrite everything it could not see).
+    func getBookmarksByIds(ids: [String]) throws -> [Bookmark] {
         guard !ids.isEmpty else { return [] }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        return fetchDomain(descriptor)
-    }
-
-    /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
-    func getUnfiledBookmarks(userId: String) -> [Bookmark] {
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate {
-                $0.userId == userId && ($0.spaceId == nil || $0.spaceId == "")
-            }
-        )
-        return fetchDomain(descriptor)
+        return try fetchRows(descriptor).map { $0.toDomain() }
     }
 
     /// Unfiled bookmarks plus those in AI category Spaces — eligible for Smart-Space rule filing.
@@ -183,43 +169,104 @@ actor BookmarkStore {
     // MARK: - Writes (upsert / clear)
 
     /// `@Insert(onConflict = REPLACE)` of a batch. Upsert per id (whole-row REPLACE), one `save()`.
-    func insertBookmarks(_ bookmarks: [Bookmark]) {
-        for b in bookmarks {
-            if let existing = firstModel(id: b.id) {
-                existing.apply(b)
-            } else {
-                modelContext.insert(BookmarkModel.from(b))
+    func insertBookmarks(_ bookmarks: [Bookmark]) throws {
+        try atomically {
+            for b in bookmarks {
+                if let existing = try firstModel(id: b.id) {
+                    existing.apply(b)
+                } else {
+                    modelContext.insert(BookmarkModel.from(b))
+                }
             }
+            try commit()
         }
-        try? modelContext.save()
+    }
+
+    /// Read → merge → write in ONE actor turn. Fetches the current rows for `ids`, hands them to
+    /// `merge` (synchronous, so the actor is never released in between), upserts what it returns
+    /// and saves once. Callers that read with one store call and write with another let a local
+    /// edit land in the gap and then overwrite it with a row built from the pre-edit copy.
+    /// Throws (after rolling back) on a read or save failure; `merge` is not called if the read
+    /// failed. Returns the rows written.
+    @discardableResult
+    func mergeUpsert(
+        ids: [String],
+        merge: @Sendable ([String: Bookmark]) -> [Bookmark]
+    ) async throws -> [Bookmark] {
+        #if DEBUG
+        // Test seam only (compiled out of Release): the one place this method may suspend, strictly
+        // BEFORE the read, so everything from the read to the save below stays one actor turn.
+        if let hook = interleaveHook { await hook() }
+        #endif
+        return try atomically {
+            var current: [String: Bookmark] = [:]
+            if !ids.isEmpty {
+                let idSet = Set(ids)
+                let descriptor = FetchDescriptor<BookmarkModel>(
+                    predicate: #Predicate { idSet.contains($0.id) }
+                )
+                for model in try fetchRows(descriptor) { current[model.id] = model.toDomain() }
+            }
+            let merged = merge(current)
+            guard !merged.isEmpty else { return merged }
+            for b in merged {
+                if let existing = try firstModel(id: b.id) {
+                    existing.apply(b)
+                } else {
+                    modelContext.insert(BookmarkModel.from(b))
+                }
+            }
+            try commit()
+            return merged
+        }
+    }
+
+    /// Upserts the folded `merged` row and deletes the rows it absorbed under ONE `save()`, so a
+    /// failure leaves the pre-merge state intact instead of a half-folded library.
+    func applyMerge(_ merged: Bookmark, deleting ids: [String]) throws {
+        try atomically {
+            if let existing = try firstModel(id: merged.id) {
+                existing.apply(merged)
+            } else {
+                modelContext.insert(BookmarkModel.from(merged))
+            }
+            if !ids.isEmpty {
+                let idSet = Set(ids)
+                let descriptor = FetchDescriptor<BookmarkModel>(
+                    predicate: #Predicate { idSet.contains($0.id) }
+                )
+                for row in try fetchRows(descriptor) { modelContext.delete(row) }
+            }
+            try commit()
+        }
     }
 
     /// `DELETE FROM bookmarks WHERE userId = ?`.
-    func clearBookmarks(userId: String) {
+    func clearBookmarks(userId: String) throws {
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.userId == userId }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { modelContext.delete(row) }
-        try? modelContext.save()
+        try commit()
     }
 
     /// `DELETE FROM bookmarks WHERE id IN (:ids)`.
-    func deleteBookmarks(ids: [String]) {
+    func deleteBookmarks(ids: [String]) throws {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { modelContext.delete(row) }
-        try? modelContext.save()
+        try commit()
     }
 
     // MARK: - Targeted column updates
 
     /// `UPDATE … SET summary, tags, category, isAnalyzed, entities WHERE id = ?`.
-    /// `tags` here is the CSV string exactly as Room stores it (callers pass the joined CSV).
+    /// `tags` here is the encoded column value (`TagCodec.encode`), passed through verbatim.
     func updateAnalysis(
         id: String,
         summary: String?,
@@ -227,75 +274,75 @@ actor BookmarkStore {
         category: String?,
         isAnalyzed: Bool,
         entities: String?
-    ) {
-        guard let row = firstModel(id: id) else { return }
+    ) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.summary = summary
         row.tags = tags
         row.category = category
         row.isAnalyzed = isAnalyzed
         row.entities = entities
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET ocrText, isOcrScheduled WHERE id = ?`.
-    func updateOcr(id: String, ocrText: String?, isOcrScheduled: Bool) {
-        guard let row = firstModel(id: id) else { return }
+    func updateOcr(id: String, ocrText: String?, isOcrScheduled: Bool) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.ocrText = ocrText
         row.isOcrScheduled = isOcrScheduled
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET category WHERE id IN (:ids)`.
-    func updateCategoryForIds(ids: [String], category: String) {
+    func updateCategoryForIds(ids: [String], category: String) throws {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { row.category = category }
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET spaceId WHERE id IN (:ids)` — files (or unfiles, when `spaceId == nil`).
-    func updateSpaceForIds(ids: [String], spaceId: String?) {
+    func updateSpaceForIds(ids: [String], spaceId: String?) throws {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { idSet.contains($0.id) }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { row.spaceId = spaceId }
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET spaceId = NULL WHERE spaceId = ?` — clears membership when a Space is deleted
     /// (manual cascade; there is no FK cascade — CONVENTIONS §6).
-    func clearSpace(spaceId: String) {
+    func clearSpace(spaceId: String) throws {
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.spaceId == spaceId }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { row.spaceId = nil }
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET createdAt WHERE id = ?`.
-    func updateCreatedAt(id: String, createdAt: Int64) {
-        guard let row = firstModel(id: id) else { return }
+    func updateCreatedAt(id: String, createdAt: Int64) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.createdAt = createdAt
-        try? modelContext.save()
+        try commit()
     }
 
     /// Atomically swaps two bookmarks' `createdAt` timestamps inside one transaction (both mutations
     /// then exactly **one** `save()`) so a concurrent reader never observes the intermediate state
     /// where both share a timestamp — the Room `@Transaction` TOCTOU guarantee (CONVENTIONS §5).
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) {
-        let row1 = firstModel(id: id1)
-        let row2 = firstModel(id: id2)
+    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) throws {
+        let row1 = try firstModel(id: id1)
+        let row2 = try firstModel(id: id2)
         row1?.createdAt = ts2
         row2?.createdAt = ts1
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET sourceType, sourceId, sourceTitle, sourceAuthors, sourceAbstract, sourceExtra,
@@ -309,8 +356,8 @@ actor BookmarkStore {
         sourceAbstract: String?,
         sourceExtra: String?,
         referenceCount: Int
-    ) {
-        guard let row = firstModel(id: id) else { return }
+    ) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.sourceType = sourceType
         row.sourceId = sourceId
         row.sourceTitle = sourceTitle
@@ -318,49 +365,40 @@ actor BookmarkStore {
         row.sourceAbstract = sourceAbstract
         row.sourceExtra = sourceExtra
         row.referenceCount = referenceCount
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET referenceCount = referenceCount + 1 WHERE sourceId = ? AND userId = ?`.
     /// Fetch-and-increment then save (atomic-increment analogue). Affects every row with that
     /// `sourceId` for the user (Room updates all matching rows).
-    func incrementReferenceCount(sourceId: String, userId: String) {
+    func incrementReferenceCount(sourceId: String, userId: String) throws {
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.sourceId == sourceId && $0.userId == userId }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { row.referenceCount += 1 }
-        try? modelContext.save()
+        try commit()
     }
 
     // MARK: - Embeddings
 
     /// `UPDATE … SET embedding WHERE id = ?`.
-    func updateEmbedding(id: String, embedding: Data?) {
-        guard let row = firstModel(id: id) else { return }
+    func updateEmbedding(id: String, embedding: Data?) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.embedding = embedding
-        try? modelContext.save()
+        try commit()
     }
 
     /// Bulk-write embeddings inside a single transaction (perf-14): all mutations then exactly **one**
     /// `save()`. Mirrors `updateEmbeddings(updates: List<Pair<String, ByteArray>>)`.
-    func updateEmbeddings(updates: [(String, Data)]) {
+    func updateEmbeddings(updates: [(String, Data)]) throws {
         guard !updates.isEmpty else { return }
-        for (id, vec) in updates {
-            firstModel(id: id)?.embedding = vec
+        try atomically {
+            for (id, vec) in updates {
+                try firstModel(id: id)?.embedding = vec
+            }
+            try commit()
         }
-        try? modelContext.save()
-    }
-
-    /// Parallel-list batch variant (build-16 / Task 4) — same O(1) WAL-flush guarantee. Mirrors
-    /// `batchUpdateEmbeddings(ids, embeddings)` (zips the two lists). Extra elements in the longer
-    /// list are ignored (Kotlin `zip` truncates to the shorter).
-    func batchUpdateEmbeddings(ids: [String], embeddings: [Data]) {
-        guard !ids.isEmpty, !embeddings.isEmpty else { return }
-        for (id, emb) in zip(ids, embeddings) {
-            firstModel(id: id)?.embedding = emb
-        }
-        try? modelContext.save()
     }
 
     /// `SELECT id, embedding … WHERE userId = ? AND embedding IS NOT NULL`. Projection fetch to avoid
@@ -411,77 +449,150 @@ actor BookmarkStore {
 
     /// `UPDATE bookmarks SET embedding = NULL` — **device-wide** (all users), used when switching
     /// embedding model / vector dimensions.
-    func clearAllEmbeddings() {
+    func clearAllEmbeddings() throws {
         let descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.embedding != nil }
         )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let rows = try fetchRows(descriptor)
         for row in rows { row.embedding = nil }
-        try? modelContext.save()
+        try commit()
     }
 
     // MARK: - Deep analysis / curation
 
     /// `UPDATE … SET isDeepAnalyzed, deepSummary WHERE id = ?`.
-    func updateDeepSummary(id: String, deepSummary: String?, isDeepAnalyzed: Bool) {
-        guard let row = firstModel(id: id) else { return }
+    func updateDeepSummary(id: String, deepSummary: String?, isDeepAnalyzed: Bool) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.deepSummary = deepSummary
         row.isDeepAnalyzed = isDeepAnalyzed
-        try? modelContext.save()
+        try commit()
     }
 
     /// `UPDATE … SET isFavorite WHERE id = ?`.
-    func updateFavorite(id: String, isFavorite: Bool) {
-        updateFavorite(ids: [id], isFavorite: isFavorite)
+    func updateFavorite(id: String, isFavorite: Bool) throws {
+        try updateFavorite(ids: [id], isFavorite: isFavorite)
     }
 
     /// One save for a bulk star or unstar.
-    func updateFavorite(ids: [String], isFavorite: Bool) {
-        var changed = false
-        for id in ids {
-            guard let row = firstModel(id: id), row.isFavorite != isFavorite else { continue }
-            row.isFavorite = isFavorite
-            changed = true
+    func updateFavorite(ids: [String], isFavorite: Bool) throws {
+        try atomically {
+            var changed = false
+            for id in ids {
+                guard let row = try firstModel(id: id), row.isFavorite != isFavorite else { continue }
+                row.isFavorite = isFavorite
+                changed = true
+            }
+            if changed { try commit() }
         }
-        if changed { try? modelContext.save() }
     }
 
     /// `UPDATE … SET isSavedForLater WHERE id = ?`.
-    func updateSavedForLater(id: String, isSavedForLater: Bool) {
-        updateSavedForLater(ids: [id], isSavedForLater: isSavedForLater)
+    func updateSavedForLater(id: String, isSavedForLater: Bool) throws {
+        try updateSavedForLater(ids: [id], isSavedForLater: isSavedForLater)
     }
 
     /// One save for a bulk read-later change.
-    func updateSavedForLater(ids: [String], isSavedForLater: Bool) {
-        var changed = false
-        for id in ids {
-            guard let row = firstModel(id: id), row.isSavedForLater != isSavedForLater else { continue }
-            row.isSavedForLater = isSavedForLater
-            changed = true
+    func updateSavedForLater(ids: [String], isSavedForLater: Bool) throws {
+        try atomically {
+            var changed = false
+            for id in ids {
+                guard let row = try firstModel(id: id), row.isSavedForLater != isSavedForLater else { continue }
+                row.isSavedForLater = isSavedForLater
+                changed = true
+            }
+            if changed { try commit() }
         }
-        if changed { try? modelContext.save() }
     }
 
     func embedding(id: String) -> Data? {
-        firstModel(id: id)?.embedding
+        (try? firstModel(id: id))?.embedding
     }
 
     /// `UPDATE … SET notes WHERE id = ?` (local-only; nil/blank clears at the repository boundary).
-    func updateNotes(id: String, notes: String?) {
-        guard let row = firstModel(id: id) else { return }
+    func updateNotes(id: String, notes: String?) throws {
+        guard let row = try firstModel(id: id) else { return }
         row.notes = notes
-        try? modelContext.save()
+        try commit()
     }
 
     // MARK: - Private helpers
 
-    /// Fetches the single model with the given unique `id` (nil when absent).
-    private func firstModel(id: String) -> BookmarkModel? {
+    #if DEBUG
+    // Test seams. Compiled out of Release (the test action builds Debug in both schemes), so a
+    // shipped binary has no injectable failure path.
+
+    /// When set, `commit()` fails with this error instead of saving, so write-failure handling can
+    /// be exercised deterministically (an in-memory SwiftData store never fails a save on its own).
+    private var injectedSaveFailure: Error?
+
+    func injectSaveFailure(_ error: Error?) { injectedSaveFailure = error }
+
+    /// When set, `fetchRows` fails with this error (see `injectSaveFailure`). With `once` the fault
+    /// is consumed by the first fetch it hits, so a test can fail exactly one read (the merge read)
+    /// and let every later fetch in the same operation succeed.
+    private var injectedFetchFailure: Error?
+    private var injectedFetchFailureIsOneShot = false
+
+    func injectFetchFailure(_ error: Error?, once: Bool = false) {
+        injectedFetchFailure = error
+        injectedFetchFailureIsOneShot = once
+    }
+
+    /// Awaited (actor released) by `mergeUpsert` before it reads, so a test can land a write at the
+    /// one point a sync merge can be interleaved with another writer.
+    private var interleaveHook: (@Sendable () async -> Void)?
+
+    func injectInterleaveHook(_ hook: (@Sendable () async -> Void)?) { interleaveHook = hook }
+    #endif
+
+    func fetchBookmark(id: String) throws -> Bookmark? { try firstModel(id: id)?.toDomain() }
+
+    /// Saves the pending changes. On failure the context is rolled back FIRST and the error is
+    /// rethrown: leaving the failed edits pending would let the next successful `save()` persist a
+    /// write the caller was told failed, and would let reads observe state that never reached disk.
+    private func commit() throws {
+        do {
+            #if DEBUG
+            if let injected = injectedSaveFailure { throw injected }
+            #endif
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
+    }
+
+    /// Runs a multi-step write; any error (a fetch failing mid-loop included, not only a failed
+    /// save) rolls back everything the body already applied before it propagates.
+    private func atomically<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
+    }
+
+    /// Fetch used by every write path. A fetch error is thrown, never folded into "no rows": a
+    /// writer that mistook "could not read" for "not there" would insert duplicates or skip edits.
+    private func fetchRows(_ descriptor: FetchDescriptor<BookmarkModel>) throws -> [BookmarkModel] {
+        #if DEBUG
+        if let injected = injectedFetchFailure {
+            if injectedFetchFailureIsOneShot { injectedFetchFailure = nil }
+            throw injected
+        }
+        #endif
+        return try modelContext.fetch(descriptor)
+    }
+
+    /// Fetches the single model with the given unique `id` (nil when absent). Throws on a fetch
+    /// error so absence and failure stay distinguishable.
+    private func firstModel(id: String) throws -> BookmarkModel? {
         var descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.id == id }
         )
         descriptor.fetchLimit = 1
-        return try? modelContext.fetch(descriptor).first
+        return try fetchRows(descriptor).first
     }
 
     /// Runs a fetch and maps every row to a domain `Bookmark` (the `Sendable` value crossing the

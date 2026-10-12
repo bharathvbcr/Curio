@@ -117,6 +117,9 @@ actor LinkSweeper {
 
             if await checkUrlIsBroken(entry.url), await isStillSweepable(entry) {
                 Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
+                // The repository owns the local delete (`BookmarkStore.deleteBookmarks` throws), the
+                // cloud delete and the change notification. A failed local delete is logged there
+                // and the cloud delete is skipped, so nothing is removed remotely that is still local.
                 await deleter.deleteBookmarks(ids: [entry.bookmark.id])
 
                 // NOTE: AI enrichment (summarize / classify / tag) is intentionally NOT run here. It

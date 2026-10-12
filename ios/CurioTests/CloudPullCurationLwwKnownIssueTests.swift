@@ -5,8 +5,9 @@ import Testing
 
 /// Known issue ft-7e89188: a cloud pull never adopts a newer curation edit made on another device.
 ///
-/// `BookmarkRepositoryImpl.mergeCloudPull` keeps the LOCAL `notes` and `spaceId` unconditionally and
-/// OR-merges the favourite flag, so device A holds its stale note, Space and star even when the cloud
+/// `BookmarkRepositoryImpl.mergeCloudPull` keeps the LOCAL `notes`, `spaceId` and `isFavorite`
+/// unconditionally (local wins; the flags are not OR-merged), so device A holds its stale note,
+/// Space and star even when the cloud
 /// document carries a later edit from device B. The design is in
 /// `docs/design/sync-last-writer-wins.md`. Mirrors Android's `CloudPullCurationLwwKnownIssueTest`.
 ///
@@ -21,8 +22,8 @@ import Testing
 /// same change; that compile break is a second tripwire.
 ///
 /// Three independent known issues so each flips on its own: notes and Space together (as on
-/// Android), and the star separately because iOS OR-merges flags while Android keeps local flags,
-/// and the design note leaves the flag rule as a decision.
+/// Android), and the star separately because the design note leaves the flag rule as a decision
+/// (both platforms keep the local flag today).
 @Suite("Cloud pull curation LWW (known issue ft-7e89)", .serialized)
 struct CloudPullCurationLwwKnownIssueTests {
 
@@ -58,7 +59,7 @@ struct CloudPullCurationLwwKnownIssueTests {
             firebaseSyncManager: LwwScriptedCloudMirror(cloud: [cloud]),
             authApi: LwwIdleAuthAPI()
         )
-        await bookmarks.insertBookmarks([deviceALocalRow()])
+        try await bookmarks.insertBookmarks([deviceALocalRow()])
         try await repo.syncBookmarks(userId: userId, fetchNextPage: false)
         let merged = try #require(await bookmarks.getBookmarkById(id: "lwwc1"))
         // The pull really merged this row (cloud content adopted); otherwise a known issue below

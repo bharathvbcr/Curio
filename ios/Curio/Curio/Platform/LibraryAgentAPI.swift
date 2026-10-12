@@ -55,13 +55,6 @@ enum AgentLookup {
         return Array(bookmarks.filter { keywordMatches($0, query: query) }.prefix(cap))
     }
 
-    /// `nil` means the search may rank. A failure means the caller must not substitute recency.
-    static func semanticGate(modelInstalled: Bool, storedCount: Int, queryEmbedded: Bool) -> AgentFailure? {
-        if !modelInstalled || !queryEmbedded { return .embeddingModelMissing }
-        if storedCount == 0 { return .indexEmpty }
-        return nil
-    }
-
     static func unknownCitations(claimIds: [String], allowed: Set<String>) -> [String] {
         claimIds.filter { !allowed.contains($0) }
     }

@@ -68,8 +68,8 @@ Shared conventions ALL modules MUST follow. These are binding rules; `DESIGN.md`
   - Background: `EmbeddingIndexer` is an `actor`.
 - **`Sendable`:** all domain value types (`Bookmark`, `Space`, `SpaceRule(s)`, `AuthState`, `AuthChallenge`, `SourceType`, DTOs) are `struct`/`enum` and conform to `Sendable`. Protocols that cross actor boundaries (`BookmarkRepository`, `AuthRepository`, `EmbeddingProvider`, `TextGenerator`) declare `: Sendable`.
 - **`@Model` is NOT `Sendable`:** never pass a SwiftData model across actor/context boundaries. Hand off `persistentModelID` (`PersistentIdentifier`) and re-fetch with `context.model(for:)`. Stores convert `@Model` → domain `struct` before returning across boundaries (mappers in `ModelMappers.swift`).
-- **Transaction atomicity:** `swapCreatedAt` and bulk `updateEmbeddings`/`batchUpdateEmbeddings` perform all mutations then **exactly one** `try modelContext.save()` (SwiftData save is atomic — preserves the TOCTOU guarantee and O(1) WAL flush). Never save per item.
-- **Bounded calls:** Firebase pull/push (15s) use a `withTimeout` helper (`withThrowingTaskGroup` racing `Task.sleep`) returning `nil` on timeout (never a hard failure).
+- **Transaction atomicity:** `swapCreatedAt` and bulk `updateEmbeddings` perform all mutations then **exactly one** `try modelContext.save()` (SwiftData save is atomic — preserves the TOCTOU guarantee and O(1) WAL flush). Never save per item.
+- **Bounded calls:** Firebase pull/push (15s) use a `withTimeout` helper (a rendezvous: the operation runs in an unstructured `Task` and the caller's continuation is resumed by a one-shot race of operation, deadline and caller cancellation — never a task group, which would wait on a hung operation; an operation that ignores cancellation is abandoned, so it must only talk to the cloud mirror) returning `nil` on timeout (never a hard failure). Abandoned operations must observe cancellation themselves (e.g. `Task.checkCancellation()` between chunks).
 - **Fire-and-forget mirror:** detached `Task { try? await … }` not awaited by the writer; tracked for cancellation in `close()`/`deinit`. A timed-out/failed mirror must never mask a real X error (X-authoritative precedence).
 - **Main-actor boundary only at SwiftUI/VM:** data-layer methods are `nonisolated async` or actor-isolated; only VMs/controllers and views are `@MainActor`.
 
@@ -86,7 +86,7 @@ Shared conventions ALL modules MUST follow. These are binding rules; `DESIGN.md`
 - **No relationships / no cascade:** `spaceId` is a loose `String?`, NOT a SwiftData `@Relationship`. Deleting a Space does NOT cascade — the caller manually nulls membership (`clearSpace`) in the same actor op. Do not add a `.cascade` rule.
 - **Migrations:** `VersionedSchema` per Room version (6→11), `SchemaMigrationPlan` with `.lightweight` stages (additive columns with defaults + index declarations). Store file `curio_database` in Application Support. DEBUG: delete-store-and-rebuild on incompatible store; RELEASE: propagate/`fatalError` (never silently wipe).
 - **Search semantics:** Room `LIKE … COLLATE NOCASE` is ASCII-only. Use a non-localized case-insensitive `range(of:options:.caseInsensitive)` over a `FetchDescriptor` + closure filter (NOT `localizedStandardContains`) across `text/title/summary/ocrText` OR'd. `categories` distinct = fetch non-nil → `Set` → sort. `fetchLimit = 200` for `getUnembedded`; `propertiesToFetch` projection for `getIdsAndEmbeddings`.
-- **userId scoping** on nearly every query; device-wide sweeps (`observeAll`, `getAllBookmarksDirect`, `clearAllEmbeddings`) deliberately span all users — keep that distinction.
+- **userId scoping** on nearly every query; device-wide sweeps (`getAllBookmarksDirect`, `clearAllEmbeddings`) deliberately span all users — keep that distinction.
 
 ---
 

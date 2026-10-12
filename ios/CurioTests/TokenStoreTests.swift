@@ -42,10 +42,21 @@ struct TokenStoreTests {
         #expect(await store.getUserId() == nil)
     }
 
-    @Test("saveTokens with nil refreshToken stores empty and returns nil on read")
+    // The pre-D13 version of this test asserted `getUsername() == nil` / `getName() == nil` after a
+    // save with nil profile fields, encoding "nil means remove". That deleted the account name and
+    // handle from the Keychain on the first background token refresh. Retired deliberately: nil now
+    // means "not provided by this caller" (Android `saveTokens` twin); only `clear()` removes.
+    @Test("saveTokens with nil refreshToken deletes the refresh slot (reads nil); nil profile keeps it")
     func nilRefreshToken() async throws {
         let store = makeIsolatedStore()
 
+        try await store.saveTokens(
+            accessToken: "test_access_first",
+            refreshToken: "test_refresh_first",
+            userId: "uid_only",
+            username: "curious_user",
+            name: "Curious User"
+        )
         try await store.saveTokens(
             accessToken: "test_access_only",
             refreshToken: nil,
@@ -58,9 +69,20 @@ struct TokenStoreTests {
         #expect(await store.getAccessToken() == "test_access_only")
         #expect(await store.getRefreshToken() == nil)
         #expect(await store.getUserId() == "uid_only")
+        #expect(await store.getUsername() == "curious_user")
+        #expect(await store.getName() == "Curious User")
+
+        try await store.clear()
         #expect(await store.getUsername() == nil)
         #expect(await store.getName() == nil)
+    }
 
+    @Test("a fresh store with nil profile fields has no profile")
+    func freshNilProfileStaysNil() async throws {
+        let store = makeIsolatedStore()
+        try await store.saveTokens(accessToken: "a", refreshToken: nil, userId: "u", username: nil, name: nil)
+        #expect(await store.getUsername() == nil)
+        #expect(await store.getName() == nil)
         try await store.clear()
     }
 

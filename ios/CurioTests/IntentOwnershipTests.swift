@@ -31,14 +31,14 @@ struct IntentOwnershipTests {
             try await tokens.saveTokens(accessToken: "acc", refreshToken: "ref", userId: userId)
         }
         let repo = BookmarkRepositoryImpl(
-            api: IdleBookmarksAPI(),
+            api: IntentIdleBookmarksAPI(),
             store: store,
             spaceStore: spaces,
             tokenStore: tokens,
             firebaseSyncManager: NoOpBookmarkCloudMirror(),
-            authApi: IdleAuthAPI()
+            authApi: IntentIdleAuthAPI()
         )
-        await store.insertBookmarks([
+        try await store.insertBookmarks([
             Bookmark(id: "mine", text: "my text", createdAt: 10, userId: "u1"),
             Bookmark(
                 id: "theirs", text: "their private text", createdAt: 20, userId: "u2",
@@ -117,13 +117,13 @@ struct IntentOwnershipTests {
     }
 }
 
-private struct IdleBookmarksAPI: XBookmarksApi {
+private struct IntentIdleBookmarksAPI: XBookmarksApi {
     func getBookmarks(
         authHeader: String, userId: String, maxResults: Int, paginationToken: String?
     ) async throws -> BookmarksResponse { throw CancellationError() }
 }
 
-private struct IdleAuthAPI: XAuthApi {
+private struct IntentIdleAuthAPI: XAuthApi {
     func exchangeToken(
         grantType: String, clientId: String, redirectUri: String, code: String, codeVerifier: String
     ) async throws -> TokenResponse { throw CancellationError() }

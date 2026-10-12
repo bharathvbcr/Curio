@@ -78,7 +78,7 @@ struct HardeningTests {
     @Test("HEAD says 404 but GET serves content — bookmark kept")
     func headFalsePositiveKeepsBookmark() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("keep1", url: "https://example.com/head-liar")])
+        try await store.insertBookmarks([bookmark("keep1", url: "https://example.com/head-liar")])
         StubURLProtocol.handler = { request in
             request.httpMethod == "HEAD" ? .status(404) : .status(200)
         }
@@ -97,7 +97,7 @@ struct HardeningTests {
     @Test("Confirmed dead link (404 on HEAD and GET) deletes and mirrors")
     func confirmedDeadLinkDeletes() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("dead1", url: "https://example.com/gone")])
+        try await store.insertBookmarks([bookmark("dead1", url: "https://example.com/gone")])
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
@@ -115,7 +115,7 @@ struct HardeningTests {
     @Test("Deletion goes through the deleter, never straight to the store")
     func deletionRoutesThroughDeleter() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("dead2", url: "https://example.com/gone")])
+        try await store.insertBookmarks([bookmark("dead2", url: "https://example.com/gone")])
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
@@ -143,7 +143,7 @@ struct HardeningTests {
     func curatedAndManualRowsAreProtected() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks([
+        try await store.insertBookmarks([
             curated("manual_abc"),
             curated("2001", notes: "remember this"),
             curated("2002", favorite: true),
@@ -169,7 +169,7 @@ struct HardeningTests {
     func blankCurationFieldsAreNotCuration() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks([curated("3001", notes: "   "), curated("3002", spaceId: "")])
+        try await store.insertBookmarks([curated("3001", notes: "   "), curated("3002", spaceId: "")])
         StubURLProtocol.handler = { _ in .status(404) }
         defer { StubURLProtocol.handler = nil }
 
@@ -192,7 +192,7 @@ struct HardeningTests {
         ]
         var rows = blocked.enumerated().map { index, url in bookmark("n\(index)", url: url) }
         rows.append(bookmark("pub1", url: "https://example.com/pub1"))
-        await store.insertBookmarks(rows)
+        try await store.insertBookmarks(rows)
         let log = RequestLog()
         StubURLProtocol.handler = { request in log.record(request); return .status(404) }
         defer { StubURLProtocol.handler = nil }
@@ -210,7 +210,7 @@ struct HardeningTests {
     func redirectIntoPrivateHostKeepsBookmark() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks([bookmark("r1", url: "https://example.com/moved")])
+        try await store.insertBookmarks([bookmark("r1", url: "https://example.com/moved")])
         let log = RequestLog()
         StubURLProtocol.handler = { request in
             log.record(request)
@@ -306,7 +306,7 @@ struct HardeningTests {
     func malformedUrlsAreSkipped() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks([
+        try await store.insertBookmarks([
             bookmark("m1", url: "not a url"), bookmark("m2", url: "http://[bad"),
             bookmark("m3", url: nil), bookmark("m4", url: "   "),
             bookmark("m5", url: "https://example.com/m5"),
@@ -342,7 +342,7 @@ struct HardeningTests {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
         let ids = (0..<120).map { String(format: "9%03d", $0) }
-        await store.insertBookmarks(ids.map { bookmark($0, url: "https://example.com/\($0)") })
+        try await store.insertBookmarks(ids.map { bookmark($0, url: "https://example.com/\($0)") })
         let log = RequestLog()
         StubURLProtocol.handler = { request in log.record(request); return .status(200) }
         defer { StubURLProtocol.handler = nil }
@@ -369,7 +369,7 @@ struct HardeningTests {
     func rotationSurvivesDeletedCursorRow() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks(["8001", "8002", "8003"].map { bookmark($0, url: "https://example.com/\($0)") })
+        try await store.insertBookmarks(["8001", "8002", "8003"].map { bookmark($0, url: "https://example.com/\($0)") })
         let log = RequestLog()
         StubURLProtocol.handler = { request in
             log.record(request)
@@ -395,7 +395,7 @@ struct HardeningTests {
     @Test("Transport failure keeps the bookmark")
     func transportFailureKeepsBookmark() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([bookmark("offline1", url: "https://example.com/offline")])
+        try await store.insertBookmarks([bookmark("offline1", url: "https://example.com/offline")])
         StubURLProtocol.handler = { _ in .fail(URLError(.notConnectedToInternet)) }
         defer { StubURLProtocol.handler = nil }
 
@@ -412,7 +412,7 @@ struct HardeningTests {
     @Test("Healthy link and URL-less rows are untouched")
     func healthyAndUrllessRowsUntouched() async throws {
         let store = try makeStore()
-        await store.insertBookmarks([
+        try await store.insertBookmarks([
             bookmark("ok1", url: "https://example.com/fine"),
             bookmark("nourl", url: nil),
         ])
@@ -515,7 +515,8 @@ final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
 
     func deleteBookmarks(ids: [String]) async {
         state.withLock { $0 += ids }
-        await store?.deleteBookmarks(ids: ids)
+        // A failed local delete is logged by the real repository, not surfaced to the sweeper.
+        try? await store?.deleteBookmarks(ids: ids)
     }
 }
 

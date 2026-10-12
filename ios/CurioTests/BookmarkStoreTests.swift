@@ -70,10 +70,10 @@ struct BookmarkStoreTests {
     /// Kotlin: `upsert and observe round-trip`. Upsert (REPLACE) updates the existing row rather
     /// than duplicating — the store's fetch-by-unique-`id`-then-overwrite path.
     @Test("upsert and observe round-trip")
-    func upsertAndObserveRoundTrip() async {
-        await store.insertBookmarks([entity("1"), entity("2")])
+    func upsertAndObserveRoundTrip() async throws {
+        try await store.insertBookmarks([entity("1"), entity("2")])
         // Upsert (REPLACE) updates the existing row rather than duplicating.
-        await store.insertBookmarks([entity("1", text: "updated")])
+        try await store.insertBookmarks([entity("1", text: "updated")])
         let all = await store.getBookmarks(userId: uid)
         #expect(all.count == 2)
         #expect(all.first(where: { $0.id == "1" })?.text == "updated")
@@ -81,8 +81,8 @@ struct BookmarkStoreTests {
 
     /// Kotlin: `search matches text, ocr and summary`.
     @Test("search matches text, ocr and summary")
-    func searchMatchesTextOcrAndSummary() async {
-        await store.insertBookmarks([
+    func searchMatchesTextOcrAndSummary() async throws {
+        try await store.insertBookmarks([
             entity("1", text: "Mamba selective state spaces"),
             entity("2", text: "unrelated", ocrText: "FlashAttention kernel"),
             entity("3", text: "unrelated", summary: "About PagedAttention serving")
@@ -94,8 +94,8 @@ struct BookmarkStoreTests {
 
     /// Kotlin: `byCategory and categories`.
     @Test("byCategory and categories")
-    func byCategoryAndCategories() async {
-        await store.insertBookmarks([
+    func byCategoryAndCategories() async throws {
+        try await store.insertBookmarks([
             entity("1", category: "training"),
             entity("2", category: "training"),
             entity("3", category: "inference-opt"),
@@ -107,8 +107,8 @@ struct BookmarkStoreTests {
 
     /// Kotlin: `unenriched returns only un-analyzed or un-summarized`.
     @Test("unenriched returns only un-analyzed or un-summarized")
-    func unenrichedReturnsOnlyUnAnalyzedOrUnSummarized() async {
-        await store.insertBookmarks([
+    func unenrichedReturnsOnlyUnAnalyzedOrUnSummarized() async throws {
+        try await store.insertBookmarks([
             entity("1", summary: "done", isAnalyzed: true),
             entity("2", isAnalyzed: false),
             entity("3", summary: nil, isAnalyzed: true)

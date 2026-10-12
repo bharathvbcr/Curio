@@ -5,9 +5,9 @@ import SwiftData
 /// stores call these to convert before crossing an actor boundary (a `@Model` is NOT `Sendable`).
 ///
 /// Two shape conversions are load-bearing:
-/// - **tags CSV ↔ `[String]`**: `BookmarkModel.tags` is a single CSV string; `Bookmark.tags` is a
-///   real `[String]`. Split on `,`, trim each element, drop empties. Join with `,` on the way back;
-///   an empty array serializes to `nil` (not `""`) so an unset CSV stays unset.
+/// - **tags column ↔ `[String]`**: `BookmarkModel.tags` is a single string column; `Bookmark.tags`
+///   is a real `[String]`. Written as a JSON array, read as JSON with a legacy-CSV fallback (see
+///   `TagCodec`); an empty array serializes to `nil` (not `""`) so an unset column stays unset.
 /// - **`sourceType` String ↔ `SourceType`**: guarded `SourceType(rawValue:)` — an unknown raw value
 ///   maps to `nil` (never crashes).
 /// - **rulesJson ↔ `SpaceRules`**: via the tolerant `SpaceRules.fromJson` / `toJson` (Domain).
@@ -15,26 +15,79 @@ import SwiftData
 /// `Space.count` is a derived/transient field — it is NOT persisted on `SpaceModel`; the stores fill
 /// it via a query (default `0` when mapping straight from a model).
 
-// MARK: - Tags CSV helpers
+// MARK: - Tag column codec
 
-enum TagsCsv {
-    /// CSV → `[String]`: split on `,`, trim whitespace, drop blanks. Mirrors the Kotlin
-    /// `split(",").map { it.trim() }.filter { it.isNotBlank() }`.
-    static func decode(_ csv: String?) -> [String] {
-        guard let csv, !csv.isEmpty else { return [] }
-        return csv
-            .split(separator: ",", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    /// `[String]` → CSV: join non-blank, trimmed tags with `,`. An empty result becomes `nil` (an
-    /// unset CSV stays unset — the `'' vs nil` distinction is preserved by never emitting `""`).
+/// Canonical owner of the bookmark `tags` column encoding (port of Android `TagCodec`).
+///
+/// Tags were historically stored as comma-separated CSV, which silently corrupts any tag that
+/// itself contains a comma (LLM analyzers emit such tags regularly): `"ml, transformers"` stored
+/// next to `"ai"` round-trips as three tags. New writes are JSON arrays; the decoder still reads
+/// legacy CSV rows, so no migration or data rewrite is needed. Every writer of the column goes
+/// through `encode` (the model mapper and `BookmarkRepositoryImpl.updateAnalysisAndTags`).
+enum TagCodec {
+    /// `[String]` → JSON array of trimmed, non-blank tags. An effectively-empty list becomes `nil`
+    /// (the column stays unset — the `'' vs nil` distinction is preserved by never emitting `""`).
     static func encode(_ tags: [String]) -> String? {
         let cleaned = tags
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        return cleaned.isEmpty ? nil : cleaned.joined(separator: ",")
+        guard !cleaned.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(cleaned) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Stored value → `[String]`: a JSON array of strings first (current format), legacy CSV
+    /// otherwise.
+    ///
+    /// A leading `[` does not make a value JSON — a legacy CSV row may start with a bracketed tag
+    /// (`[WIP],x`, `[1,2]`). `encode` only ever writes `["…` or `[]`, so only a value that opens
+    /// that way is treated as JSON; if such a value then fails to parse it is a truncated or
+    /// corrupt write and degrades to an empty list rather than turning JSON debris into tags.
+    /// (Port of Android `TagCodec.looksLikeJsonArray`.)
+    static func decode(_ raw: String?) -> [String] {
+        guard let raw else { return [] }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if looksLikeJsonArray(trimmed) {
+            guard !hasTrailingComma(trimmed),
+                  let data = trimmed.data(using: .utf8),
+                  let array = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+            return clean(array)
+        }
+        return clean(trimmed.split(separator: ",", omittingEmptySubsequences: false).map(String.init))
+    }
+
+    /// True when a `,` is followed (past whitespace) by `]` outside any string. Foundation's parser
+    /// tolerates `["a",]`, but that is not a shape `encode` writes and not valid JSON, so it is
+    /// corrupt like every other unparseable write instead of depending on the parser's leniency.
+    private static func hasTrailingComma(_ json: String) -> Bool {
+        var inString = false
+        var escaped = false
+        var pendingComma = false
+        for ch in json {
+            if inString {
+                if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }
+                continue
+            }
+            if ch.isWhitespace { continue }
+            if ch == "]", pendingComma { return true }
+            pendingComma = ch == ","
+            if ch == "\"" { inString = true }
+        }
+        return false
+    }
+
+    /// The shape `encode` writes: `[` followed by a quoted string, or an empty array.
+    private static func looksLikeJsonArray(_ trimmed: String) -> Bool {
+        guard trimmed.hasPrefix("[") else { return false }
+        let afterBracket = trimmed.dropFirst().drop(while: { $0.isWhitespace })
+        return afterBracket.hasPrefix("\"") || afterBracket.hasPrefix("]")
+    }
+
+    private static func clean(_ tags: [String]) -> [String] {
+        tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 }
 
@@ -52,7 +105,7 @@ extension BookmarkModel {
             title: title,
             url: url,
             summary: summary,
-            tags: TagsCsv.decode(tags),
+            tags: TagCodec.decode(tags),
             category: category,
             imageUrl: imageUrl,
             ocrText: ocrText,
@@ -88,7 +141,7 @@ extension BookmarkModel {
         title = b.title
         url = b.url
         summary = b.summary
-        tags = TagsCsv.encode(b.tags)
+        tags = TagCodec.encode(b.tags)
         category = b.category
         imageUrl = b.imageUrl
         ocrText = b.ocrText
@@ -128,7 +181,7 @@ extension BookmarkModel {
             title: b.title,
             url: b.url,
             summary: b.summary,
-            tags: TagsCsv.encode(b.tags),
+            tags: TagCodec.encode(b.tags),
             category: b.category,
             imageUrl: b.imageUrl,
             ocrText: b.ocrText,
