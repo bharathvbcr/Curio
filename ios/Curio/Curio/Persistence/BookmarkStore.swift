@@ -33,7 +33,7 @@ struct IdEmbeddingRow: Sendable {
 /// - **Write failures are loud**: every writer `throws`; a failed `save()` rolls the context back
 ///   (no half-applied edit survives to ride along with a later save) and rethrows. Reads that feed
 ///   a merge (`getBookmarksByIds`, `fetchBookmark`) throw too, so "could not read" is never "empty".
-/// - **userId scoping** vs deliberate **device-wide** sweeps (`observeAll`, `getAllBookmarksDirect`,
+/// - **userId scoping** vs deliberate **device-wide** sweeps (`getAllBookmarksDirect`,
 ///   `clearAllEmbeddings`).
 @ModelActor
 actor BookmarkStore {
@@ -44,15 +44,6 @@ actor BookmarkStore {
     func getBookmarks(userId: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
-    }
-
-    /// `SELECT * FROM bookmarks ORDER BY createdAt DESC` — **all users** (device-wide sweep).
-    func observeAll() -> [Bookmark] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
         descriptor.includePendingChanges = true
@@ -169,16 +160,6 @@ actor BookmarkStore {
         let rows = try fetchRows(descriptor).map { $0.toDomain() }
         if let hook = interleaveHook { await hook() }
         return rows
-    }
-
-    /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
-    func getUnfiledBookmarks(userId: String) -> [Bookmark] {
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate {
-                $0.userId == userId && ($0.spaceId == nil || $0.spaceId == "")
-            }
-        )
-        return fetchDomain(descriptor)
     }
 
     /// Unfiled bookmarks plus those in AI category Spaces — eligible for Smart-Space rule filing.
@@ -415,19 +396,6 @@ actor BookmarkStore {
         try atomically {
             for (id, vec) in updates {
                 try firstModel(id: id)?.embedding = vec
-            }
-            try commit()
-        }
-    }
-
-    /// Parallel-list batch variant (build-16 / Task 4) — same O(1) WAL-flush guarantee. Mirrors
-    /// `batchUpdateEmbeddings(ids, embeddings)` (zips the two lists). Extra elements in the longer
-    /// list are ignored (Kotlin `zip` truncates to the shorter).
-    func batchUpdateEmbeddings(ids: [String], embeddings: [Data]) throws {
-        guard !ids.isEmpty, !embeddings.isEmpty else { return }
-        try atomically {
-            for (id, emb) in zip(ids, embeddings) {
-                try firstModel(id: id)?.embedding = emb
             }
             try commit()
         }
