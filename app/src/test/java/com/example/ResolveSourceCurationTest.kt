@@ -214,11 +214,15 @@ class ResolveSourceCurationTest {
         assertEquals("o/r", kept.sourceId)
 
         val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline && !(mirror.deleted.contains("dup") && mirror.pushed.any { it.id == "keep" })) {
+        // Wait for the post-merge push specifically: an earlier push of "keep" (before the fold) also
+        // matches a bare id check, and reading it raced the merge's own re-push.
+        while (System.currentTimeMillis() < deadline &&
+            !(mirror.deleted.contains("dup") && synchronized(mirror.pushed) { mirror.pushed.any { it.id == "keep" && it.isFavorite } })
+        ) {
             Thread.sleep(20)
         }
         assertTrue("dropped document deleted from the mirror", mirror.deleted.contains("dup"))
-        val pushedKeeper = mirror.pushed.last { it.id == "keep" }
+        val pushedKeeper = synchronized(mirror.pushed) { mirror.pushed.last { it.id == "keep" } }
         assertEquals("keeper re-pushed with the merged curation", true, pushedKeeper.isFavorite)
     }
 
