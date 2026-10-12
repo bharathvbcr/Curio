@@ -44,6 +44,10 @@ the cited code but was not run; **[unverified]** a claim about external behaviou
    background embedding write would make a stale local row look newer than a genuine remote edit. iOS
    has no `updatedAt` at all (`BookmarkModel.swift`; the "no updatedAt column" TODO is at
    `BookmarkRepositoryImpl.swift:185`). Curation needs its own stamps, set by application code.
+   *Update:* the insert trigger now stamps only a row inserted unstamped (`updatedAt <= 0`), so a
+   cloud-pull or X-sync write that carries a stamp keeps it (`StampSemanticsTriggersOnTest`); the
+   "any touch" meaning of `updatedAt` for UPDATEs and creations is unchanged, so it is still not a
+   curation clock.
 
 ## 1. Current behaviour
 
