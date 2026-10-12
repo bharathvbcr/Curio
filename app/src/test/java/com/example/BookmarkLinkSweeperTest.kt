@@ -179,6 +179,33 @@ class BookmarkLinkSweeperTest {
     }
 
     @Test
+    fun blankNotesAndSpaceMadeOfAsciiWhitespaceAreSweptNotJustSpaces() {
+        // One rule at selection AND at delete: space, tab, LF and CR are all "blank".
+        insert(
+            row("3101", notes = "\n"), row("3102", notes = "\t"), row("3103", notes = " "),
+            row("3104", notes = " \r\n\t "), row("3105", spaceId = "\n")
+        )
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(emptySet<String>(), ids())
+    }
+
+    @Test
+    fun otherUnicodeWhitespaceCountsAsContentAndIsNeverProbedOrDeleted() {
+        // The chosen rule is ASCII whitespace only; NBSP / EM SPACE are text, so the row is kept
+        // (the fail-safe direction) by selection and delete alike.
+        insert(row("3201", notes = " "), row("3202", notes = " "), row("3203", spaceId = " "))
+        respond = { dead() }
+
+        runCycle()
+
+        assertEquals(setOf("3201", "3202", "3203"), ids())
+        assertTrue("content-bearing rows must not be probed: $requests", requests.isEmpty())
+    }
+
+    @Test
     fun loopbackHostIsNeverRequested() {
         // The MockWebServer itself listens on loopback, so the DEFAULT host policy must refuse it.
         insert(row("4001"), row("4002", url = "http://localhost:${server.port}/4002"))
@@ -411,6 +438,32 @@ class BookmarkLinkSweeperTest {
         assertEquals(1, dao.deleteIfStillSweepable("5701", plain.url!!))
         assertEquals(1, dao.deleteIfStillSweepable("manualX2", lookalike.url!!))
         assertEquals(setOf("manual_1", "5702", "5703"), ids())
+    }
+
+    @Test
+    fun selectionAndDeleteAgreeOnEveryRowShape() = runBlocking {
+        // One SQL predicate backs both, so a row is selectable exactly when the conditional delete
+        // would take it - for blank (space / tab / LF / CR / VT / FF) and non-blank (NBSP) alike.
+        val dao = db.bookmarkDao()
+        val rows = listOf(
+            row("9001"), row("9002", notes = ""), row("9003", notes = " "), row("9004", notes = "\n"),
+            row("9005", notes = "\t"), row("9006", notes = "\r"), row("9007", notes = "\u000B\u000C"),
+            row("9008", notes = " "), row("9009", notes = "x"), row("9010", spaceId = "\t"),
+            row("9011", spaceId = " "), row("9012", spaceId = "space_1"), row("9013", isFavorite = true),
+            row("9014", isSavedForLater = true), row("manual_9015"), row("manualX9016"),
+            row("9017", url = null)
+        )
+        dao.insertBookmarks(rows)
+
+        val selected = dao.getSweepableBookmarks().map { it.id }.toSet()
+        val deletable = rows.filter { it.url != null && dao.deleteIfStillSweepable(it.id, it.url!!) == 1 }
+            .map { it.id }.toSet()
+
+        assertEquals(selected, deletable)
+        assertEquals(
+            setOf("9001", "9002", "9003", "9004", "9005", "9006", "9007", "9010", "manualX9016"),
+            selected
+        )
     }
 
     @Test

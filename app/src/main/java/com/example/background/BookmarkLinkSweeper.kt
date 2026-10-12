@@ -105,7 +105,7 @@ class BookmarkLinkSweeper(
 
     /** The next window of sweepable rows (with their parsed URLs), in id order starting after the cursor. */
     private suspend fun nextBatch(): List<Pair<BookmarkEntity, HttpUrl>> {
-        val sweepable = dao.getAllBookmarksDirect()
+        val sweepable = dao.getSweepableBookmarks()
             .mapNotNull { entity -> sweepableUrl(entity)?.let { entity to it } }
             .sortedBy { it.first.id }
         if (sweepable.isEmpty()) return emptyList()
@@ -114,14 +114,9 @@ class BookmarkLinkSweeper(
         return List(minOf(maxChecksPerCycle, sweepable.size)) { sweepable[(start + it) % sweepable.size] }
     }
 
-    private fun sweepableUrl(entity: BookmarkEntity): HttpUrl? {
-        if (entity.id.startsWith(MANUAL_ID_PREFIX) || isCurated(entity)) return null
-        val url = entity.url?.toHttpUrlOrNull() ?: return null
-        return url.takeIf(isPublicUrl)
-    }
-
-    private fun isCurated(entity: BookmarkEntity): Boolean =
-        !entity.notes.isNullOrBlank() || entity.isFavorite || entity.isSavedForLater || !entity.spaceId.isNullOrBlank()
+    /** Curation is decided in SQL ([com.example.data.local.SWEEPABLE_ROW_SQL]); here only the URL is vetted. */
+    private fun sweepableUrl(entity: BookmarkEntity): HttpUrl? =
+        entity.url?.toHttpUrlOrNull()?.takeIf(isPublicUrl)
 
     /**
      * `true` ONLY for a link confirmed dead by BOTH a HEAD and a GET on HTTP 404/410. Connection
@@ -176,9 +171,6 @@ class BookmarkLinkSweeper(
 
     companion object {
         private const val TAG = "BookmarkLinkSweeper"
-
-        /** Mirrors `BookmarkRepositoryImpl.MANUAL_BOOKMARK_PREFIX` (private there). */
-        private const val MANUAL_ID_PREFIX = "manual_"
 
         // Bound work per cycle and pace requests so a large library can't fire a burst of requests.
         const val MAX_CHECKS_PER_CYCLE = 50

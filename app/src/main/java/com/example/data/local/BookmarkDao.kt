@@ -21,6 +21,30 @@ internal const val SQLITE_IN_CHUNK = 500
  */
 internal const val ADDED_AT_DESC = "CASE WHEN savedAt != 0 THEN savedAt ELSE createdAt END DESC"
 
+/** Id prefix of bookmarks the user added by hand (not imported from X). The one owner of this literal. */
+internal const val MANUAL_BOOKMARK_ID_PREFIX = "manual_"
+
+/**
+ * The characters `TRIM` strips when deciding a note / Space id is "blank": space, tab, LF, VT, FF,
+ * CR. This is the ONE blank rule for the sweeper. Any other Unicode whitespace (NBSP, EM SPACE,
+ * U+0085, the U+001C..U+001F separators) is content, so a row holding only those counts as curated
+ * and is kept — the fail-safe direction for an irreversible delete.
+ */
+private const val BLANK_CHARS = "' ' || char(9, 10, 11, 12, 13)"
+
+/**
+ * The single definition of "the stale-link sweeper may probe and delete this row": not a favourite,
+ * not saved for later, no note, no Space, and not a `manual_` row. [BookmarkDao.getSweepableBookmarks]
+ * (selection) and [BookmarkDao.deleteIfStillSweepable] (the re-check at delete time) both embed it,
+ * so the two can never disagree about a row. `SUBSTR` + `<>` rather than `LIKE` because `_` is a
+ * LIKE wildcard.
+ */
+internal const val SWEEPABLE_ROW_SQL =
+    "isFavorite = 0 AND isSavedForLater = 0 " +
+        "AND (notes IS NULL OR TRIM(notes, $BLANK_CHARS) = '') " +
+        "AND (spaceId IS NULL OR TRIM(spaceId, $BLANK_CHARS) = '') " +
+        "AND SUBSTR(id, 1, LENGTH('$MANUAL_BOOKMARK_ID_PREFIX')) <> '$MANUAL_BOOKMARK_ID_PREFIX'"
+
 @Dao
 interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY $ADDED_AT_DESC")
@@ -88,16 +112,19 @@ interface BookmarkDao {
     suspend fun deleteBookmarks(ids: List<String>)
 
     /**
-     * The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
-     * (same [url]) and still uncurated — no favourite / saved flag, note or Space, and not a
-     * `manual_` row. The selection happens minutes before the delete, so this re-checks atomically.
-     * Returns the number of rows removed (0 or 1). `manual_` mirrors `BookmarkRepositoryImpl.MANUAL_BOOKMARK_PREFIX`.
+     * The stale-link sweeper's candidates: every row with a URL that [SWEEPABLE_ROW_SQL] allows it
+     * to probe (the sweeper still filters by URL scheme / public host).
      */
-    @Query(
-        "DELETE FROM bookmarks WHERE id = :id AND url = :url AND isFavorite = 0 AND isSavedForLater = 0 " +
-            "AND (notes IS NULL OR TRIM(notes) = '') AND (spaceId IS NULL OR TRIM(spaceId) = '') " +
-            "AND SUBSTR(id, 1, 7) <> 'manual_'"
-    )
+    @Query("SELECT * FROM bookmarks WHERE url IS NOT NULL AND $SWEEPABLE_ROW_SQL")
+    suspend fun getSweepableBookmarks(): List<BookmarkEntity>
+
+    /**
+     * The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
+     * (same [url]) and still satisfies [SWEEPABLE_ROW_SQL] — the very predicate that selected it.
+     * The selection happens minutes before the delete, so this re-checks atomically.
+     * Returns the number of rows removed (0 or 1).
+     */
+    @Query("DELETE FROM bookmarks WHERE id = :id AND url = :url AND $SWEEPABLE_ROW_SQL")
     suspend fun deleteIfStillSweepable(id: String, url: String): Int
 
     @Query("UPDATE bookmarks SET category = :category WHERE id IN (:ids)")
