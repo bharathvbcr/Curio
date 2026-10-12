@@ -203,6 +203,26 @@ actor BookmarkStore {
         ids: [String],
         merge: @Sendable ([String: Bookmark]) -> [Bookmark]
     ) async throws -> [Bookmark] {
+        try await mergeUpsert(ids: ids, savedAtExtremesFor: nil) { current, _ in merge(current) }
+    }
+
+    /// The stored non-zero `savedAt` extremes of one user's whole library.
+    struct SavedAtExtremes: Sendable, Equatable {
+        let oldest: Int64?
+        let newest: Int64?
+    }
+
+    /// `mergeUpsert` that also hands `merge` the library's oldest / newest stored `savedAt` for
+    /// `userId`, read in the SAME actor turn (Android reads `oldestSavedAt` / `newestSavedAt` inside
+    /// `upsertMerged`, `BookmarkRepositoryImpl.kt:398`). A page's own ids are mostly new, so without
+    /// the library's extremes `SavedAtAssigner` would anchor page 2 / "Load Older" to "now" and land
+    /// it above page 1.
+    @discardableResult
+    func mergeUpsert(
+        ids: [String],
+        savedAtExtremesFor userId: String?,
+        merge: @Sendable ([String: Bookmark], SavedAtExtremes) -> [Bookmark]
+    ) async throws -> [Bookmark] {
         #if DEBUG
         // Test seam only (compiled out of Release): the one place this method may suspend, strictly
         // BEFORE the read, so everything from the read to the save below stays one actor turn.
@@ -217,7 +237,16 @@ actor BookmarkStore {
                 )
                 for model in try fetchRows(descriptor) { current[model.id] = model.toDomain() }
             }
-            let merged = merge(current)
+            var extremes = SavedAtExtremes(oldest: nil, newest: nil)
+            if let userId {
+                var stamped = FetchDescriptor<BookmarkModel>(
+                    predicate: #Predicate { $0.userId == userId && $0.savedAt != 0 }
+                )
+                stamped.propertiesToFetch = [\.savedAt]
+                let values = try fetchRows(stamped).map(\.savedAt)
+                extremes = SavedAtExtremes(oldest: values.min(), newest: values.max())
+            }
+            let merged = merge(current, extremes)
             guard !merged.isEmpty else { return merged }
             for b in merged {
                 if let existing = try firstModel(id: b.id) {

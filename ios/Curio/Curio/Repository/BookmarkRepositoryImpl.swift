@@ -356,10 +356,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         // Persist each page as it arrives so partial progress survives a later
                         // rate-limit or network error mid-pagination. Read, merge and write happen
                         // in one store turn (see the cloud-pull merge above).
-                        let merged = try await store.mergeUpsert(ids: entities.map { $0.id }) { existingById in
+                        let merged = try await store.mergeUpsert(
+                            ids: entities.map { $0.id }, savedAtExtremesFor: userId
+                        ) { existingById, extremes in
                             let assigned = SavedAtAssigner.assign(
                                 orderedIds: entities.map(\.id),
-                                existingSavedAt: existingById.mapValues(\.savedAt),
+                                existingSavedAt: Self.savedAtLookup(existingById: existingById, extremes: extremes),
                                 now: Self.nowMillis(),
                                 loadingOlder: loadingOlder
                             )
@@ -1374,6 +1376,24 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             notes: existing.notes,
             savedAt: existing.savedAt != 0 ? existing.savedAt : fresh.savedAt
         )
+    }
+
+    /// Synthetic `existingSavedAt` keys carrying the library's stored `savedAt` extremes into
+    /// `SavedAtAssigner` (Android `SAVED_AT_ANCHOR_OLDEST/NEWEST`, `BookmarkRepositoryImpl.kt:116`).
+    /// X ids are numeric, so these can never collide with a real bookmark id.
+    static let savedAtAnchorOldest = "anchor:oldest-savedAt"
+    static let savedAtAnchorNewest = "anchor:newest-savedAt"
+
+    /// The assigner's `existingSavedAt` input: the page's stored rows plus the library's extremes.
+    /// The assigner derives its oldest/newest anchors from this map, but a page's own ids are mostly
+    /// new — so without the extremes page 2 anchors to "now" and lands ABOVE page 1.
+    static func savedAtLookup(
+        existingById: [String: Bookmark], extremes: BookmarkStore.SavedAtExtremes
+    ) -> [String: Int64] {
+        var lookup = existingById.mapValues(\.savedAt)
+        if let oldest = extremes.oldest { lookup[savedAtAnchorOldest] = oldest }
+        if let newest = extremes.newest { lookup[savedAtAnchorNewest] = newest }
+        return lookup
     }
 
     /// X-fetch merge: fresh wins for media/author, but title/url keep the LOCAL value where present,
