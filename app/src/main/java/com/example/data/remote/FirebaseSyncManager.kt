@@ -14,7 +14,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.google.android.gms.tasks.Task
 
-class FirebaseSyncManager(private val context: Context) {
+class FirebaseSyncManager(private val context: Context) : BookmarkCloudMirror {
 
     companion object {
         @Volatile private var persistenceConfigured = false
@@ -116,13 +116,15 @@ class FirebaseSyncManager(private val context: Context) {
         "sourceType" to bookmark.sourceType?.name,
         "sourceId" to bookmark.sourceId,
         "title" to bookmark.title,
-        "url" to bookmark.url
+        "url" to bookmark.url,
+        // 0 = "unset" travels as 0; see [mapDocument] for the shared missing-field rule.
+        "savedAt" to bookmark.savedAt
     )
 
     /**
      * Push or update a single bookmark to Firebase Firestore.
      */
-    suspend fun pushBookmark(userId: String, bookmark: Bookmark) {
+    override suspend fun pushBookmark(userId: String, bookmark: Bookmark) {
         val authUid = ensureAuthenticated() ?: run {
             Log.w("FirebaseSyncManager", "Skipping Firestore op: not authenticated")
             return
@@ -142,7 +144,7 @@ class FirebaseSyncManager(private val context: Context) {
     /**
      * Bulk upload bookmark list to Firestore using WriteBatch (max 500 per batch).
      */
-    suspend fun pushBookmarks(userId: String, bookmarks: List<Bookmark>) {
+    override suspend fun pushBookmarks(userId: String, bookmarks: List<Bookmark>) {
         val authUid = ensureAuthenticated() ?: run {
             Log.w("FirebaseSyncManager", "Skipping Firestore op: not authenticated")
             return
@@ -164,13 +166,6 @@ class FirebaseSyncManager(private val context: Context) {
         }
     }
 
-    /** One pull result: rows plus each document's server-side modification stamp (for LWW). */
-    data class CloudPullSnapshot(
-        val bookmarks: List<Bookmark>,
-        /** doc id → Firestore `updatedAt` epoch ms; entries without a timestamp are absent. */
-        val updatedAtById: Map<String, Long>
-    )
-
     /**
      * Pull all bookmarks associated with a specific user from Firebase Firestore.
      *
@@ -178,7 +173,7 @@ class FirebaseSyncManager(private val context: Context) {
      * fixed-size pages instead of one unbounded response held fully in memory, and hard-capped
      * at [MAX_PULL_DOCS] so even a runaway subtree cannot balloon past a known bound.
      */
-    suspend fun pullBookmarks(userId: String): CloudPullSnapshot {
+    override suspend fun pullBookmarks(userId: String): CloudPullSnapshot {
         val authUid = ensureAuthenticated() ?: run {
             Log.w("FirebaseSyncManager", "Skipping Firestore op: not authenticated")
             return CloudPullSnapshot(emptyList(), emptyMap())
@@ -216,7 +211,17 @@ class FirebaseSyncManager(private val context: Context) {
         }
     }
 
-    /** Maps one Firestore document to a domain Bookmark; null when the doc lacks an id. */
+    /**
+     * Maps one Firestore document to a domain Bookmark; null when the doc lacks an id.
+     *
+     * `savedAt` missing-field rule (identical on iOS, `FirebaseSyncManager.bookmark(from:userId:)`):
+     * an absent field reads as `0` — the local "unset" sentinel — and is NEVER back-filled from
+     * `createdAt`. Readers already resolve date-added as `savedAt != 0 ? savedAt : createdAt`
+     * ([Bookmark.addedAt]), so display is identical, whereas a fabricated non-zero value would
+     * (a) stick, because pull reconciliation keeps any non-zero local `savedAt`, blocking a real
+     * date from another copy, and (b) pollute [com.example.domain.model.SavedAtAssigner]'s
+     * oldest/newest anchors with ancient tweet-post times.
+     */
     private fun mapDocument(userId: String, doc: com.google.firebase.firestore.DocumentSnapshot): Bookmark? {
         val id = doc.getString("id") ?: return null
         val text = doc.getString("text") ?: ""
@@ -250,7 +255,8 @@ class FirebaseSyncManager(private val context: Context) {
             referenceCount = doc.getLong("referenceCount")?.toInt() ?: 1,
             entities = doc.getString("entities"),
             isDeepAnalyzed = doc.getBoolean("isDeepAnalyzed") ?: false,
-            deepSummary = doc.getString("deepSummary")
+            deepSummary = doc.getString("deepSummary"),
+            savedAt = doc.getLong("savedAt") ?: 0L
         )
     }
 
@@ -261,7 +267,7 @@ class FirebaseSyncManager(private val context: Context) {
      * RPCs. WriteBatch coalesces up to 500 deletes per commit, reducing network round-trips to
      * O(N/500) and cutting Firestore billing units proportionally.
      */
-    suspend fun deleteBookmarks(ids: List<String>) {
+    override suspend fun deleteBookmarks(ids: List<String>) {
         if (ids.isEmpty()) return
         val authUid = ensureAuthenticated() ?: run {
             Log.w("FirebaseSyncManager", "Skipping Firestore op: not authenticated")
