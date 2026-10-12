@@ -10,12 +10,15 @@ import javax.xml.parsers.DocumentBuilderFactory
 /**
  * The Room database holds the user's private library (notes, OCR text, AI summaries, Spaces), so
  * it is deliberately kept out of Google Drive backup and device transfer (commit 0e15273). The
- * SQLite write-ahead-log sidecars must be excluded with it, otherwise a restore could bring back
- * part of the database. These rules are plain XML the OS reads, so the test reads the same files.
+ * SQLite sidecars (write-ahead log, shared memory, and the rollback journal used on low-RAM
+ * devices) must be excluded with it, otherwise a restore could bring back part of the database. These rules are plain XML the OS reads, so the test reads the same files.
  */
 class BackupRulesTest {
 
-    private val excludedDatabaseFiles = setOf("curio_database", "curio_database-wal", "curio_database-shm")
+    // -journal is the rollback journal Room uses instead of the WAL (TRUNCATE mode) on low-RAM devices.
+    private val excludedDatabaseFiles = setOf(
+        "curio_database", "curio_database-wal", "curio_database-shm", "curio_database-journal"
+    )
     private val tokenStore = "datastore/curio_tokens.preferences_pb"
 
     private fun parse(name: String): Element {

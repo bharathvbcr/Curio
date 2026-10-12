@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?><!--
    Auto Backup rules for API < 31 (legacy; minSdk is 31 so data_extraction_rules.xml
    is the effective one, but this is kept consistent). Excludes the credential
-   DataStore and the Room database (curio_database plus its -wal/-shm sidecars) from
+   DataStore and the Room database (curio_database plus its -wal/-shm/-journal sidecars) from
    cloud auto-backup; see data_extraction_rules.xml for the rationale.
    https://developer.android.com/guide/topics/data/autobackup
 -->
@@ -10,4 +10,5 @@
     <exclude domain="database" path="curio_database"/>
     <exclude domain="database" path="curio_database-wal"/>
     <exclude domain="database" path="curio_database-shm"/>
+    <exclude domain="database" path="curio_database-journal"/>
 </full-backup-content>
