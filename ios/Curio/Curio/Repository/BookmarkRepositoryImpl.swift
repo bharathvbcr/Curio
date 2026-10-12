@@ -278,7 +278,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         )
 
                         let entities: [Bookmark] = (response.data ?? []).map { dto in
-                            let epochMs = dto.createdAt.map { parseRfc3339ToEpoch($0) }
+                            // A present-but-malformed timestamp falls back to now (not 1970).
+                            let epochMs = dto.createdAt.flatMap { Self.parseRfc3339ToEpoch($0) }
                                 ?? Self.nowMillis()
                             // Prefer the long-form note_tweet body over the truncated `text`.
                             let bodyText: String = {
@@ -1220,33 +1221,20 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     // MARK: - Private — parsing helpers
 
-    /// Shared ISO-8601 / RFC-3339 parser with fractional seconds. Created once (actor-isolated, so no
-    /// data race on the non-`Sendable` formatter).
-    private let rfc3339Formatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    /// Fallback ISO-8601 parser WITHOUT fractional seconds (X `created_at` is e.g.
-    /// `2021-01-06T18:40:40.000Z` — has fractions — but a no-fraction value must still parse, matching
-    /// `java.time.Instant.parse` which accepts both).
-    private let rfc3339FormatterNoFraction: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    /// Parses an RFC-3339 timestamp to epoch milliseconds; returns 0 on failure (matches the Kotlin
-    /// `Instant.parse(...).toEpochMilli()` / `catch → 0L`).
-    private func parseRfc3339ToEpoch(_ iso: String) -> Int64 {
-        if let date = rfc3339Formatter.date(from: iso) {
-            return Int64(date.timeIntervalSince1970 * 1000)
-        }
-        if let date = rfc3339FormatterNoFraction.date(from: iso) {
-            return Int64(date.timeIntervalSince1970 * 1000)
-        }
-        return 0
+    /// Parses an RFC-3339 timestamp to epoch milliseconds, or `nil` when it is malformed — callers
+    /// supply their own fallback. A `0` sentinel used to leak through and date the bookmark
+    /// 1970-01-01 (sorting + citation exports). Port of Android `parseRfc3339ToEpoch`.
+    ///
+    /// Tries fractional seconds first (X `created_at` is e.g. `2021-01-06T18:40:40.000Z`) and then
+    /// without, matching `java.time.Instant.parse`, which accepts both. Formatters are built per
+    /// call: `ISO8601DateFormatter` is not `Sendable` and this is a pure static function.
+    static func parseRfc3339ToEpoch(_ iso: String) -> Int64? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let withoutFraction = ISO8601DateFormatter()
+        withoutFraction.formatOptions = [.withInternetDateTime]
+        guard let date = withFraction.date(from: iso) ?? withoutFraction.date(from: iso) else { return nil }
+        return Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     /// Extracts the first URL and a title snippet from free text. Byte-faithful port of the Kotlin
