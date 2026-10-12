@@ -522,15 +522,22 @@ final class BookmarkViewModel {
     /// A small rotating set of older, not-yet-starred saves with a source link — items worth
     /// revisiting. Oldest-first; `shuffleRediscover` rotates the window. Port of `rediscoverPicks`.
     var rediscoverPicks: [Bookmark] {
-        let cutoff = Self.nowMillis() - Self.rediscoverMinAgeMs
-        let candidates = rawBookmarks
-            .filter { !$0.isFavorite && !($0.url?.isBlankVM ?? true) && $0.createdAt <= cutoff }
-            .sorted { $0.createdAt < $1.createdAt }
+        let candidates = Self.rediscoverCandidates(rawBookmarks, now: Self.nowMillis())
         if candidates.isEmpty { return [] }
         let start = rediscoverOffset % candidates.count
         return (0..<min(Self.rediscoverBatch, candidates.count)).map {
             candidates[(start + $0) % candidates.count]
         }
+    }
+
+    /// The saves worth resurfacing at `now`: not starred, with a source link, saved at least
+    /// `rediscoverMinAgeMs` ago, oldest first. "Saved" is `addedAt` (the date the card shows), not
+    /// the post's `createdAt`. Port of Android `rediscoverCandidates` (`BookmarkViewModel.kt:1393`).
+    static func rediscoverCandidates(_ all: [Bookmark], now: Int64) -> [Bookmark] {
+        let cutoff = now - rediscoverMinAgeMs
+        return all
+            .filter { !$0.isFavorite && !($0.url?.isBlankVM ?? true) && $0.addedAt <= cutoff }
+            .sorted { $0.addedAt < $1.addedAt }
     }
 
     /// Rotates to the next batch of rediscovery picks. Port of `shuffleRediscover`.
@@ -1316,8 +1323,8 @@ final class BookmarkViewModel {
             if index > 0 {
                 let upper = list[index - 1]
                 // Single transaction: both UPDATEs are atomic — no TOCTOU window.
-                await self.repository.swapCreatedAt(
-                    id1: bookmark.id, ts1: bookmark.createdAt, id2: upper.id, ts2: upper.createdAt
+                await self.repository.swapAddedAt(
+                    id1: bookmark.id, ts1: bookmark.addedAt, id2: upper.id, ts2: upper.addedAt
                 )
             }
         }
@@ -1330,8 +1337,8 @@ final class BookmarkViewModel {
             guard let index = list.firstIndex(where: { $0.id == bookmark.id }) else { return }
             if index != -1 && index < list.count - 1 {
                 let lower = list[index + 1]
-                await self.repository.swapCreatedAt(
-                    id1: bookmark.id, ts1: bookmark.createdAt, id2: lower.id, ts2: lower.createdAt
+                await self.repository.swapAddedAt(
+                    id1: bookmark.id, ts1: bookmark.addedAt, id2: lower.id, ts2: lower.addedAt
                 )
             }
         }

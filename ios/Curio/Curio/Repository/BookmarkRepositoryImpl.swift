@@ -76,6 +76,11 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// `mirrorScope.cancel()` makes subsequent `launch`es no-ops).
     private var isClosed = false
 
+    /// Longest an awaited cloud delete (`deleteBookmarks(ids:awaitingCloud:)`) blocks its caller:
+    /// the same bound as every other Firebase call (`Const.firebaseTimeoutMs`).
+    static let defaultCloudDeleteTimeoutMs: Int64 = 15_000
+    private let cloudDeleteTimeoutMs: Int64
+
     // MARK: - Constants (companion object)
 
     private enum Const {
@@ -105,8 +110,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         spaceStore: SpaceStore,
         tokenStore: TokenStore,
         firebaseSyncManager: any BookmarkCloudMirror,
-        authApi: XAuthApi
+        authApi: XAuthApi,
+        cloudDeleteTimeoutMs: Int64 = BookmarkRepositoryImpl.defaultCloudDeleteTimeoutMs
     ) {
+        self.cloudDeleteTimeoutMs = cloudDeleteTimeoutMs
         self.api = api
         self.store = store
         self.spaceStore = spaceStore
@@ -356,10 +363,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         // Persist each page as it arrives so partial progress survives a later
                         // rate-limit or network error mid-pagination. Read, merge and write happen
                         // in one store turn (see the cloud-pull merge above).
-                        let merged = try await store.mergeUpsert(ids: entities.map { $0.id }) { existingById in
+                        let merged = try await store.mergeUpsert(
+                            ids: entities.map { $0.id }, savedAtExtremesFor: userId
+                        ) { existingById, extremes in
                             let assigned = SavedAtAssigner.assign(
                                 orderedIds: entities.map(\.id),
-                                existingSavedAt: existingById.mapValues(\.savedAt),
+                                existingSavedAt: Self.savedAtLookup(existingById: existingById, extremes: extremes),
                                 now: Self.nowMillis(),
                                 loadingOlder: loadingOlder
                             )
@@ -505,6 +514,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func deleteBookmarks(ids: [String]) async {
+        await deleteBookmarks(ids: ids, awaitingCloud: false)
+    }
+
+    func deleteBookmarks(ids: [String], awaitingCloud: Bool) async {
         // Capture the (userId, id) pairs BEFORE the local delete so the fire-and-forget cloud delete
         // can target the right per-user paths (mirrors the Kotlin pre-fetch of entities).
         var toDelete: [(userId: String, id: String)] = []
@@ -529,12 +542,43 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // the mutable `var`s (Swift 6 strict concurrency).
         let deletions = toDelete
         // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
-        spawnBackground { [firebaseSyncManager] in
+        let cloud = spawnBackground { [firebaseSyncManager] in
             for entry in deletions {
                 await firebaseSyncManager.deleteBookmarks(ids: [entry.id])
             }
         }
         for user in affectedUsers { notifyChange(userId: user) }
+        if awaitingCloud { await awaitCloudDelete(cloud) }
+    }
+
+    /// Port of `BookmarkDao.deleteIfStillSweepable` (`BookmarkDao.kt:127`) + the sweeper's cloud
+    /// delete (`BookmarkLinkSweeper.kt:89`): the local delete is conditional and atomic; only a row
+    /// that was actually removed is cloud-deleted and announced.
+    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool {
+        var removed: Bookmark?
+        guard await persist("deleteIfStillSweepable", {
+            removed = try await store.deleteIfStillSweepable(id: id, url: url)
+        }), let removed else { return false }
+        let cloud = spawnBackground { [firebaseSyncManager] in
+            await firebaseSyncManager.deleteBookmarks(ids: [removed.id])
+        }
+        notifyChange(userId: removed.userId)
+        if awaitingCloud { await awaitCloudDelete(cloud) }
+        return true
+    }
+
+    /// Waits for a spawned cloud delete, bounded: Firestore's write completion is documented not to
+    /// fire offline, so an unbounded wait would hold a BGTask open until the system kills it.
+    /// A timeout leaves the delete running in the background (it is tracked and cancelled on `close()`).
+    private func awaitCloudDelete(_ cloud: Task<Void, Never>?) async {
+        guard let cloud else { return }
+        do {
+            if try await withTimeout(cloudDeleteTimeoutMs, { await cloud.value }) == nil {
+                Self.logger.warning("Cloud delete still pending after \(self.cloudDeleteTimeoutMs)ms; continuing")
+            }
+        } catch {
+            Self.logger.debug("Cloud delete wait cancelled")
+        }
     }
 
     func updateCategoryForIds(ids: [String], category: String) async {
@@ -549,10 +593,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(forBookmarkId: id)
     }
 
-    /// Atomically swaps two bookmarks' ordering timestamps inside a single DB transaction (the store
+    /// Atomically swaps two bookmarks' date-added position (`savedAt`) inside a single DB transaction (the store
     /// performs both mutations then exactly one `save()` — TOCTOU guarantee preserved).
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {
-        guard await persist("swapCreatedAt", { try await store.swapCreatedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2) }) else { return }
+    func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {
+        guard await persist("swapAddedAt", { try await store.swapAddedAt(id1: id1, ts1: ts1, id2: id2, ts2: ts2) }) else { return }
         mirrorToCloud(id1)
         mirrorToCloud(id2)
         notifyChange(forBookmarkIds: [id1, id2])
@@ -593,49 +637,54 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(userId: userId)
     }
 
-    /// Collapses duplicate bookmarks that resolved to the same primary source: keeps the oldest
-    /// (`min createdAt`) as canonical with `referenceCount = group.size`, bulk-deletes the rest.
+    /// Collapses duplicate bookmarks that resolved to the same primary source into the oldest one
+    /// (`createdAt`, then `id`), folding the dropped rows' curation into it via `BookmarkMerge`.
+    /// Read, fold and delete are ONE store turn and one save (`BookmarkStore.foldBySource`), so an
+    /// edit made while the library is being folded is never overwritten by a stale copy. Rows with a
+    /// blank `sourceId` have no source and are skipped. Port of Android `deduplicateBySource`.
     func deduplicateBySource(userId: String) async {
-        let withSource = await store.getBookmarksWithSourceId(userId: userId)
-        var grouped: [String?: [Bookmark]] = [:]
-        for b in withSource { grouped[b.sourceId, default: []].append(b) }
-
-        for (sourceId, group) in grouped {
-            guard let sourceId, group.count > 1 else { continue }
-            guard let canonical = group.min(by: { $0.createdAt < $1.createdAt }) else { continue }
-            let duplicateIds = group.filter { $0.id != canonical.id }.map(\.id)
-            _ = await mergeDuplicates(keeperId: canonical.id, duplicateIds: duplicateIds)
-            Self.logger.debug("Deduped \(sourceId): kept \(canonical.id), merging \(duplicateIds.count) duplicate(s)")
+        var applied = BookmarkFoldPlan.empty
+        guard await persist("deduplicateBySource", {
+            applied = try await store.foldBySource(userId: userId, plan: BookmarkMerge.planSourceFold)
+        }) else { return }
+        mirrorFold(applied)
+        if !applied.keepers.isEmpty {
+            Self.logger.debug("Deduped \(applied.keepers.count) source group(s), dropped \(applied.dropIds.count) row(s)")
+            notifyChange(userId: userId)
         }
-        notifyChange(userId: userId)
     }
 
+    /// `keeperId` absorbs `duplicateIds` (rows of another user are never folded). Read, fold and
+    /// delete are ONE store turn and one save (`BookmarkStore.foldByIds`): a failure between two
+    /// saves would leave the folded curation on the keeper AND the duplicates alive, and a retry
+    /// would fold the same notes in twice; rows read in an earlier turn would lose an interleaved edit.
     func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
-        let others = Array(Set(duplicateIds.filter { $0 != keeperId }))
-        guard let keeper = await store.getBookmarkById(id: keeperId) else { return nil }
-        if others.isEmpty { return keeper }
-        var duplicates: [Bookmark] = []
-        duplicates.reserveCapacity(others.count)
-        for id in others {
-            if let row = await store.getBookmarkById(id: id) { duplicates.append(row) }
-        }
-        guard !duplicates.isEmpty else { return keeper }
-        let merged = BookmarkMerge.fold(keeper: keeper, duplicates: duplicates)
-        let droppedIds = duplicates.map(\.id)
-        // One save for fold + delete: a failure between two saves would leave the folded curation
-        // on the keeper AND the duplicates alive, and a retry would fold the same notes in twice.
+        let others = duplicateIds.filter { $0 != keeperId }
+        guard !others.isEmpty else { return await store.getBookmarkById(id: keeperId) }
+        var applied = BookmarkFoldPlan.empty
         guard await persist("mergeDuplicates", {
-            try await store.applyMerge(merged, deleting: droppedIds)
+            applied = try await store.foldByIds(
+                keeperId: keeperId, duplicateIds: others,
+                plan: { BookmarkMerge.planPairFold(keeperId: keeperId, rows: $0) }
+            )
         }) else { return nil }
-        // The cloud must follow the local fold, or the next pull resurrects the dropped rows and
-        // overwrites the keeper's merged curation. Same fire-and-forget mechanism as
-        // `deleteBookmarks` / `mirrorToCloud`: never block the local merge on Firestore.
-        spawnBackground { [firebaseSyncManager] in
-            await firebaseSyncManager.deleteBookmarks(ids: droppedIds)
-        }
-        mirrorToCloud(merged.id)
-        notifyChange(userId: keeper.userId)
+        mirrorFold(applied)
+        guard let merged = applied.keepers.first else { return await store.getBookmarkById(id: keeperId) }
+        notifyChange(userId: merged.userId)
         return merged
+    }
+
+    /// Tells the cloud mirror what a committed fold did, or the next pull resurrects the dropped
+    /// rows and overwrites the keepers' merged curation: keepers re-pushed, dropped documents
+    /// deleted. Same fire-and-forget mechanism as `deleteBookmarks` / `mirrorToCloud`: never block
+    /// the local merge on Firestore.
+    private func mirrorFold(_ plan: BookmarkFoldPlan) {
+        guard !plan.dropIds.isEmpty else { return }
+        let dropped = plan.dropIds
+        spawnBackground { [firebaseSyncManager] in
+            await firebaseSyncManager.deleteBookmarks(ids: dropped)
+        }
+        for keeper in plan.keepers { mirrorToCloud(keeper.id) }
     }
 
     func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {
@@ -1062,8 +1111,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     /// Spawns a tracked detached task; logs+swallows (resilient), rethrow-aware of cancellation. The
     /// task removes itself from `backgroundTasks` on completion. No-op once `isClosed`.
-    private func spawnBackground(_ body: @escaping @Sendable () async -> Void) {
-        guard !isClosed else { return }
+    @discardableResult
+    private func spawnBackground(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never>? {
+        guard !isClosed else { return nil }
         let id = UUID()
         let task = Task.detached { [weak self] in
             await body()
@@ -1072,6 +1122,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         // No suspension between the spawn above and this insert (actor-isolated sync code), so the
         // task's self-removal — which must hop back onto this actor — can never precede the insert.
         backgroundTasks[id] = task
+        return task
     }
 
     /// Removes a completed mirror task so the tracking map doesn't grow unbounded.
@@ -1325,8 +1376,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     ///   recency cannot be compared): content fields use [pick]; `isFavorite` / `isSavedForLater`
     ///   keep the local value (explicit user intent; an OR-merge resurrected unfavourited items
     ///   forever); `isDeepAnalyzed` / `isOcrScheduled` / `isAnalyzed` are monotonic; `referenceCount`
-    ///   takes the max; `spaceId`, `notes`, `createdAt` (the manual-reorder key) and a non-zero
-    ///   `savedAt` are local-only and never overwritten.
+    ///   takes the max; `spaceId` and `notes` are local-only and never overwritten; a non-zero
+    ///   `savedAt` and a non-zero `createdAt` (the post time) stay local too, the cloud only fills a
+    ///   zero one (docs/design/sync-last-writer-wins.md, "createdAt rule").
     /// This is the cloud-pull half of the merge-bias asymmetry (see [mergeXFetch]).
     static func mergeCloudPull(existingById: [String: Bookmark], fresh: [Bookmark], userId: String) -> [Bookmark] {
         fresh.compactMap { cloud in
@@ -1344,7 +1396,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         Bookmark(
             id: fresh.id,
             text: pick(existing.text, fresh.text) ?? "",
-            createdAt: existing.createdAt,
+            createdAt: existing.createdAt != 0 ? existing.createdAt : fresh.createdAt,
             userId: userId,
             title: pick(existing.title, fresh.title),
             url: pick(existing.url, fresh.url),
@@ -1374,6 +1426,24 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             notes: existing.notes,
             savedAt: existing.savedAt != 0 ? existing.savedAt : fresh.savedAt
         )
+    }
+
+    /// Synthetic `existingSavedAt` keys carrying the library's stored `savedAt` extremes into
+    /// `SavedAtAssigner` (Android `SAVED_AT_ANCHOR_OLDEST/NEWEST`, `BookmarkRepositoryImpl.kt:116`).
+    /// X ids are numeric, so these can never collide with a real bookmark id.
+    static let savedAtAnchorOldest = "anchor:oldest-savedAt"
+    static let savedAtAnchorNewest = "anchor:newest-savedAt"
+
+    /// The assigner's `existingSavedAt` input: the page's stored rows plus the library's extremes.
+    /// The assigner derives its oldest/newest anchors from this map, but a page's own ids are mostly
+    /// new — so without the extremes page 2 anchors to "now" and lands ABOVE page 1.
+    static func savedAtLookup(
+        existingById: [String: Bookmark], extremes: BookmarkStore.SavedAtExtremes
+    ) -> [String: Int64] {
+        var lookup = existingById.mapValues(\.savedAt)
+        if let oldest = extremes.oldest { lookup[savedAtAnchorOldest] = oldest }
+        if let newest = extremes.newest { lookup[savedAtAnchorNewest] = newest }
+        return lookup
     }
 
     /// X-fetch merge: fresh wins for media/author, but title/url keep the LOCAL value where present,

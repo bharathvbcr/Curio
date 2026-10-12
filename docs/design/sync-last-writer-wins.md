@@ -68,6 +68,22 @@ local even when cloud is newer", `:155-170`) locks local-wins, the merge KDoc at
 explains why (the old OR-merge resurrected unfavourited items), while iOS still OR-merges.
 ft-7e89 must settle one rule (section 3) and update that test.
 
+### 1a. `createdAt` rule on cloud pull (implemented, both platforms)
+
+`createdAt` is the post time. It is not a curation field, carries no LWW stamp, and the same rule
+applies on both platforms: **a non-zero local `createdAt` wins; the cloud value fills a zero (or
+missing) local one.** A cloud `createdAt` of 0 never erases a local value.
+
+| | Rule | Where |
+|---|---|---|
+| Android | `createdAt = if (existing.createdAt != 0L) existing.createdAt else cloud.createdAt` | `BookmarkRepositoryImpl.kt` `mergeCloudPull` |
+| iOS | `createdAt: existing.createdAt != 0 ? existing.createdAt : fresh.createdAt` | `BookmarkRepositoryImpl.swift` `mergeCloudPull(fresh:existing:userId:)`; tests in `CloudPullMergeTests` ("createdAt rule") |
+
+Reason: the X sync is the authority for the post time and a user reorder never touches it
+(reorder moves `savedAt`, section 2), so an existing local value is already correct; only a row
+that never had one needs filling. Before this, iOS kept `existing.createdAt` unconditionally, so a
+local 0 stayed 0, while Android took the cloud value unconditionally.
+
 ## 2. What counts as a curation edit
 
 A *curation edit* is a deliberate user change to data that exists only because the user made it

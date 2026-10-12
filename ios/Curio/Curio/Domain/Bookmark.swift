@@ -7,8 +7,9 @@ import Foundation
 /// mirrors the Kotlin parameter default so call sites can omit the same arguments.
 ///
 /// Notes on the type mapping (see CONVENTIONS §6 / §10):
-/// - `createdAt` is Unix epoch **milliseconds** as `Int64`; it doubles as the manual-reorder sort
-///   key (`swapCreatedAt`). Kotlin `Long` → Swift `Int64`.
+/// - `createdAt` is Unix epoch **milliseconds** as `Int64` (the post time). The library order and
+///   the manual-reorder key is `addedAt` (`savedAt`, else `createdAt`; `swapAddedAt` writes
+///   `savedAt`). Kotlin `Long` → Swift `Int64`.
 /// - `tags` is a real `[String]` here in the domain layer (default `[]`). The persistence layer
 ///   stores it as a single CSV `String?`; the wire/DTO layers split/join — domain never sees CSV.
 /// - `entities`, `sourceExtra`, `deepSummary` are **opaque JSON `String?`** payloads decoded by

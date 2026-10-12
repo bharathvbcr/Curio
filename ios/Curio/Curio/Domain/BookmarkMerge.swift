@@ -130,3 +130,53 @@ enum BookmarkMerge {
         return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
+
+/// What a fold changes: the folded keepers to write and the rows they absorbed, to delete.
+struct BookmarkFoldPlan: Sendable, Equatable {
+    var keepers: [Bookmark]
+    var dropIds: [String]
+
+    static let empty = BookmarkFoldPlan(keepers: [], dropIds: [])
+}
+
+/// Pure planning for the fold writers; `BookmarkStore` runs a plan in the same actor turn that read
+/// the rows. Port of Android `planSourceFold` / `planPairFold` (`BookmarkRepositoryImpl.kt:652-700`).
+extension BookmarkMerge {
+    /// Groups rows by `DuplicateDetector.sourceKey` (the same `(sourceType, Hugging Face kind,
+    /// trimmed sourceId)`, never the id alone, so a GitHub repo and a Hugging Face model with one
+    /// `org/name` stay apart); rows with a blank id have no source and are skipped. Per group of 2+,
+    /// the keeper is the oldest row (`createdAt`, then `id`, so ties are deterministic) and the
+    /// others, in that same order, are folded into it. Groups come out in keeper order.
+    static func planSourceFold(_ rows: [Bookmark]) -> BookmarkFoldPlan {
+        var groups: [String: [Bookmark]] = [:]
+        for row in rows {
+            guard let key = DuplicateDetector.sourceKey(row) else { continue }
+            groups[key, default: []].append(row)
+        }
+        var folds: [(keeper: Bookmark, merged: Bookmark, dropped: [String])] = []
+        for group in groups.values where group.count > 1 {
+            let ordered = group.sorted { lhs, rhs in
+                lhs.createdAt != rhs.createdAt ? lhs.createdAt < rhs.createdAt : lhs.id < rhs.id
+            }
+            let keeper = ordered[0]
+            let duplicates = Array(ordered.dropFirst())
+            folds.append((keeper, fold(keeper: keeper, duplicates: duplicates), duplicates.map(\.id)))
+        }
+        folds.sort { lhs, rhs in
+            lhs.keeper.createdAt != rhs.keeper.createdAt
+                ? lhs.keeper.createdAt < rhs.keeper.createdAt : lhs.keeper.id < rhs.keeper.id
+        }
+        return BookmarkFoldPlan(keepers: folds.map(\.merged), dropIds: folds.flatMap(\.dropped))
+    }
+
+    /// `keeperId` absorbs every other row of `rows` that belongs to the keeper's user (a row of
+    /// another user is never folded or deleted). A missing keeper or nothing to absorb plans nothing.
+    static func planPairFold(keeperId: String, rows: [Bookmark]) -> BookmarkFoldPlan {
+        guard let keeper = rows.first(where: { $0.id == keeperId }) else { return .empty }
+        let duplicates = rows.filter { $0.id != keeperId && $0.userId == keeper.userId }
+        guard !duplicates.isEmpty else { return .empty }
+        return BookmarkFoldPlan(
+            keepers: [fold(keeper: keeper, duplicates: duplicates)], dropIds: duplicates.map(\.id)
+        )
+    }
+}
