@@ -38,19 +38,52 @@ enum TagCodec {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Stored value → `[String]`. JSON array first (current format); anything that is not a JSON
-    /// array of strings falls back to the legacy CSV reading, so a legacy row such as `"[WIP],x"`
-    /// or `"[1]"` (which starts with `[` but is CSV) keeps its tags instead of decoding to empty.
+    /// Stored value → `[String]`: a JSON array of strings first (current format), legacy CSV
+    /// otherwise.
+    ///
+    /// A leading `[` does not make a value JSON — a legacy CSV row may start with a bracketed tag
+    /// (`[WIP],x`, `[1,2]`). `encode` only ever writes `["…` or `[]`, so only a value that opens
+    /// that way is treated as JSON; if such a value then fails to parse it is a truncated or
+    /// corrupt write and degrades to an empty list rather than turning JSON debris into tags.
+    /// (Port of Android `TagCodec.looksLikeJsonArray`.)
     static func decode(_ raw: String?) -> [String] {
         guard let raw else { return [] }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        if trimmed.hasPrefix("["),
-           let data = trimmed.data(using: .utf8),
-           let array = try? JSONDecoder().decode([String].self, from: data) {
+        if looksLikeJsonArray(trimmed) {
+            guard !hasTrailingComma(trimmed),
+                  let data = trimmed.data(using: .utf8),
+                  let array = try? JSONDecoder().decode([String].self, from: data) else { return [] }
             return clean(array)
         }
         return clean(trimmed.split(separator: ",", omittingEmptySubsequences: false).map(String.init))
+    }
+
+    /// True when a `,` is followed (past whitespace) by `]` outside any string. Foundation's parser
+    /// tolerates `["a",]`, but that is not a shape `encode` writes and not valid JSON, so it is
+    /// corrupt like every other unparseable write instead of depending on the parser's leniency.
+    private static func hasTrailingComma(_ json: String) -> Bool {
+        var inString = false
+        var escaped = false
+        var pendingComma = false
+        for ch in json {
+            if inString {
+                if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }
+                continue
+            }
+            if ch.isWhitespace { continue }
+            if ch == "]", pendingComma { return true }
+            pendingComma = ch == ","
+            if ch == "\"" { inString = true }
+        }
+        return false
+    }
+
+    /// The shape `encode` writes: `[` followed by a quoted string, or an empty array.
+    private static func looksLikeJsonArray(_ trimmed: String) -> Bool {
+        guard trimmed.hasPrefix("[") else { return false }
+        let afterBracket = trimmed.dropFirst().drop(while: { $0.isWhitespace })
+        return afterBracket.hasPrefix("\"") || afterBracket.hasPrefix("]")
     }
 
     private static func clean(_ tags: [String]) -> [String] {

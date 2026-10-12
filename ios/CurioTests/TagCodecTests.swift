@@ -43,6 +43,44 @@ struct TagCodecTests {
         #expect(TagCodec.decode("[broken") == ["[broken"])
     }
 
+    /// Port of Android's `looksLikeJsonArray` gate: `encode` only ever writes `["…` or `[]`, so a
+    /// value that opens that way is JSON; if it then fails to parse it is a truncated or corrupt
+    /// write and decodes to empty rather than turning JSON debris into CSV tags. (Swift parses
+    /// strictly, so the two near-miss shapes with a non-string element or a trailing comma are
+    /// corrupt here too; Android's lenient `org.json` would salvage them.)
+    @Test(arguments: [
+        #"["a""#,
+        #"["a"]x"#,
+        #"["a",1]"#,
+        #"["a","#,
+        #"["a",]"#,
+        #"["a","b"#,
+        #"["a"] trailing"#,
+        #"["broken"#,
+        "[  \"a",
+    ])
+    func jsonShapedButUnparseableValuesDecodeToEmptyNotCsvDebris(raw: String) {
+        #expect(TagCodec.decode(raw).isEmpty, "\(raw) is a corrupt JSON write, not CSV tags")
+    }
+
+    @Test(arguments: [
+        ("[WIP],x", ["[WIP]", "x"]),
+        ("[a],[b]", ["[a]", "[b]"]),
+        ("[draft,x", ["[draft", "x"]),
+        ("[]", []),
+        (#"[""]"#, []),
+        (#"["a\",b"]"#, [#"a",b"#]),
+        ("[1,2]", ["[1", "2]"]),
+        ("[null]", ["[null]"]),
+        ("[2024] review,paper", ["[2024] review", "paper"]),
+        (#"  ["a, b","c"]  "#, ["a, b", "c"]),
+        (#"[ "a" ]"#, ["a"]),
+        (#"["a,]","b"]"#, ["a,]", "b"]),
+    ] as [(String, [String])])
+    func jsonGateTable(raw: String, expected: [String]) {
+        #expect(TagCodec.decode(raw) == expected)
+    }
+
     @Test func jsonWithBlankAndWhitespaceElementsIsCleaned() {
         #expect(TagCodec.decode(#"["a"," ","b ",""]"#) == ["a", "b"])
     }
