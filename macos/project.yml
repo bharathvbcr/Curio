@@ -116,6 +116,7 @@ targets:
       - path: CurioMacTests/CaptureAndQueryTests.swift
       - path: CurioMacTests/DeskQueryDayTests.swift
       - path: CurioMacTests/SaveDedupeParityTests.swift
+      - path: CurioMacTests/LibraryPipelineBudgetTests.swift
       - path: CurioMacTests/AgentSurfaceTests.swift
       - path: ../ios/CurioTests/CurationLossTests.swift
       - path: ../ios/CurioTests/BibtexExporterTests.swift
