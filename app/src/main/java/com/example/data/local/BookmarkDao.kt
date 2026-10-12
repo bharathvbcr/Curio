@@ -166,7 +166,10 @@ interface BookmarkDao {
         updateSavedAt(id2, ts1)
     }
 
-    /** Every bookmark on the device, across users — only for the device-wide background sweep. */
+    /**
+     * Every bookmark on the device, across users, unfiltered. The stale-link sweeper no longer
+     * uses this (it reads [getSweepableBookmarks]); it remains for tests that need the raw table.
+     */
     @Query("SELECT * FROM bookmarks")
     suspend fun getAllBookmarksDirect(): List<BookmarkEntity>
 
