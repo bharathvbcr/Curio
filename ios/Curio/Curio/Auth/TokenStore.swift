@@ -26,7 +26,8 @@ import os
 /// - `saveTokens(refreshToken: nil)` writes an empty string for the refresh slot (Kotlin
 ///   `refreshToken?.let { encrypt(it) } ?: ""`), so a later `getRefreshToken()` returns `nil`
 ///   (empty → treated as absent, see `getRefreshToken`).
-/// - `saveTokens(username: nil)` / `name: nil` **removes** that item (Kotlin `preferences.remove`).
+/// - `saveTokens(username: nil)` / `name: nil` leave that item untouched (nil = "not provided");
+///   only `clear()` removes the profile. Token refresh goes through `rotateTokens` (compare-and-set).
 /// - `saveXaiKey("")` / blank **deletes** the xAI item (Kotlin `if (key.isBlank()) remove`).
 /// - `clear()` removes ONLY the X-session items (access/refresh/userId/username/name); the HF token
 ///   and xAI key intentionally survive (Kotlin `clear` leaves `KEY_HF_TOKEN` / `KEY_XAI_KEY`).
@@ -150,11 +151,17 @@ actor TokenStore {
 
     // MARK: - Session writes
 
-    /// Saves credentials. Throws if the access token, refresh token, or user id cannot be
-    /// written, so a sign-in is not reported as successful when the Keychain rejected it.
-    /// Display name and handle are best-effort. Mirrors the Kotlin write transaction:
+    /// Saves a NEW sign-in's credentials. Throws if the access token, refresh token, or user id
+    /// cannot be written, so a sign-in is not reported as successful when the Keychain rejected it,
+    /// and `TokenStoreError.invalidUserId` for a blank user id (nothing is written: a session
+    /// without an identity would be bound to whatever account the next request resolves to).
+    /// Display name and handle are best-effort. Semantics (port of the Android twin):
     /// - refresh token: persisted, or empty string when `nil`;
-    /// - username / name: written when non-nil, otherwise the item is **removed**.
+    /// - username / name: written (and emitted) only when non-nil. `nil` means "not provided by
+    ///   this caller", NOT "remove" — only [clear] removes the profile at sign-out.
+    ///
+    /// Token *refresh* must NOT come through here; use [rotateTokens], which cannot resurrect a
+    /// signed-out session or rebind tokens to another account.
     func saveTokens(
         accessToken: String,
         refreshToken: String?,
@@ -162,26 +169,45 @@ actor TokenStore {
         username: String? = nil,
         name: String? = nil
     ) throws {
+        guard !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TokenStoreError.invalidUserId
+        }
         try Self.write(account: Account.accessToken, value: accessToken, service: service)
         try Self.write(account: Account.refreshToken, value: refreshToken ?? "", service: service)
         try Self.write(account: Account.userId, value: userId, service: service)
 
-        if let username {
-            try? Self.write(account: Account.username, value: username, service: service)
-        } else {
-            Self.tryDelete(account: Account.username, service: service)
-        }
-
-        if let name {
-            try? Self.write(account: Account.name, value: name, service: service)
-        } else {
-            Self.tryDelete(account: Account.name, service: service)
-        }
-
-        // Re-emit identity (mirrors DataStore Flow re-emission on edit).
+        // Re-emit identity (mirrors DataStore Flow re-emission on edit) — only what was written.
         userIdSubject.send(userId)
-        usernameSubject.send(username)
-        nameSubject.send(name)
+        if let username, (try? Self.write(account: Account.username, value: username, service: service)) != nil {
+            usernameSubject.send(username)
+        }
+        if let name, (try? Self.write(account: Account.name, value: name, service: service)) != nil {
+            nameSubject.send(name)
+        }
+    }
+
+    /// Compare-and-set rotation for the OAuth refresh flow. Writes the new access token (and the
+    /// new refresh token, or keeps the consumed one when the server did not rotate it) ONLY if the
+    /// stored refresh token still equals `consumedRefresh`, the one the refresh request spent.
+    /// Returns whether it wrote.
+    ///
+    /// Refresh runs for seconds between reading the stored token and persisting the result. If the
+    /// user signed out ([clear]) or signed in as someone else in that window, the stored refresh
+    /// token no longer matches, so the late result is dropped: no credential survives sign-out
+    /// and a token minted for account A is never written next to account B's identity. Never
+    /// touches the user id or profile, and runs without suspension, so the actor makes the
+    /// check-and-write atomic against every other `TokenStore` call.
+    @discardableResult
+    func rotateTokens(consumedRefresh: String, access: String, refresh: String?) throws -> Bool {
+        guard !consumedRefresh.isEmpty,
+              Self.readString(account: Account.refreshToken, service: service) == consumedRefresh else {
+            return false
+        }
+        // Refresh first: if the access write then fails, the next 401 can still recover from the
+        // newer refresh token, whereas the consumed one is already dead server-side.
+        try Self.write(account: Account.refreshToken, value: refresh ?? consumedRefresh, service: service)
+        try Self.write(account: Account.accessToken, value: access, service: service)
+        return true
     }
 
     // MARK: - Hugging Face token (survives clear())
@@ -396,11 +422,15 @@ actor TokenStore {
 
 enum TokenStoreError: Error, LocalizedError, Sendable {
     case keychain(OSStatus)
+    /// A session must carry the account it belongs to; a blank id is refused before any write.
+    case invalidUserId
 
     var errorDescription: String? {
         switch self {
         case let .keychain(status):
             return "Could not save the sign-in (Keychain \(KeychainFailure.describe(status)))."
+        case .invalidUserId:
+            return "Could not save the sign-in (the account has no user id)."
         }
     }
 }

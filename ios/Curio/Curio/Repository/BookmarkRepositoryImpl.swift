@@ -1146,13 +1146,19 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                 clientId: clientId,
                 refreshToken: refresh
             )
-            let userId = await tokenStore.getUserId() ?? ""
-            // X rotates refresh tokens; persist the new one (fall back to the old if absent).
-            try await tokenStore.saveTokens(
-                accessToken: resp.accessToken,
-                refreshToken: resp.refreshToken ?? refresh,
-                userId: userId
+            // X rotates refresh tokens; persist the new one (the consumed one stays if the server
+            // did not rotate). Compare-and-set against the refresh token this request spent: if the
+            // user signed out or switched account while the request was in flight, the result is
+            // dropped instead of resurrecting the session or binding it to another account.
+            let stored = try await tokenStore.rotateTokens(
+                consumedRefresh: refresh,
+                access: resp.accessToken,
+                refresh: resp.refreshToken
             )
+            guard stored else {
+                Self.logger.warning("Token refresh result discarded: the session changed while refreshing")
+                return nil
+            }
             Self.logger.debug("X access token refreshed")
             return resp.accessToken
         } catch is CancellationError {
