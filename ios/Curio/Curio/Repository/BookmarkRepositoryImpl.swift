@@ -1376,8 +1376,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     ///   recency cannot be compared): content fields use [pick]; `isFavorite` / `isSavedForLater`
     ///   keep the local value (explicit user intent; an OR-merge resurrected unfavourited items
     ///   forever); `isDeepAnalyzed` / `isOcrScheduled` / `isAnalyzed` are monotonic; `referenceCount`
-    ///   takes the max; `spaceId`, `notes`, `createdAt` (the manual-reorder key) and a non-zero
-    ///   `savedAt` are local-only and never overwritten.
+    ///   takes the max; `spaceId` and `notes` are local-only and never overwritten; a non-zero
+    ///   `savedAt` and a non-zero `createdAt` (the post time) stay local too, the cloud only fills a
+    ///   zero one (docs/design/sync-last-writer-wins.md, "createdAt rule").
     /// This is the cloud-pull half of the merge-bias asymmetry (see [mergeXFetch]).
     static func mergeCloudPull(existingById: [String: Bookmark], fresh: [Bookmark], userId: String) -> [Bookmark] {
         fresh.compactMap { cloud in
@@ -1395,7 +1396,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         Bookmark(
             id: fresh.id,
             text: pick(existing.text, fresh.text) ?? "",
-            createdAt: existing.createdAt,
+            createdAt: existing.createdAt != 0 ? existing.createdAt : fresh.createdAt,
             userId: userId,
             title: pick(existing.title, fresh.title),
             url: pick(existing.url, fresh.url),

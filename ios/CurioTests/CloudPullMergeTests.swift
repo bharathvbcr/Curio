@@ -162,6 +162,27 @@ struct CloudPullMergeTests {
         #expect(BookmarkRepositoryImpl.mergeCloudPull(existingById: [:], fresh: [], userId: "u1").isEmpty)
     }
 
+    // MARK: createdAt rule: a non-zero local post time wins, the cloud only fills a zero one
+
+    private func withCreatedAt(_ createdAt: Int64, id: String = "b1") -> Bookmark {
+        Bookmark(id: id, text: "t", createdAt: createdAt, userId: "u1")
+    }
+
+    @Test func aNonZeroLocalCreatedAtIsKeptOverTheCloudsDifferentOne() {
+        let merged = merge(local: withCreatedAt(1_000), cloud: withCreatedAt(9_000))
+        #expect(merged.createdAt == 1_000)
+    }
+
+    @Test func aZeroLocalCreatedAtIsFilledFromTheCloud() {
+        let merged = merge(local: withCreatedAt(0), cloud: withCreatedAt(9_000))
+        #expect(merged.createdAt == 9_000)
+    }
+
+    @Test func aZeroCloudCreatedAtNeverErasesALocalOne() {
+        #expect(merge(local: withCreatedAt(1_000), cloud: withCreatedAt(0)).createdAt == 1_000)
+        #expect(merge(local: withCreatedAt(0), cloud: withCreatedAt(0)).createdAt == 0)
+    }
+
     // MARK: end to end through syncBookmarks
 
     @Test func syncDoesNotBlankLocalBodyOrDropFlagsAndSkipsZombieRows() async throws {
