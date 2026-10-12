@@ -67,6 +67,7 @@ struct PublicHostPolicyTests {
         ("http://192.168.1/", false),
         ("http://10.1/", false),
         ("http://0xa9fea9fe/", false),
+        ("http://0x7f.1/", false),
         ("http://134744072/", true),
         // IPv6 literals.
         ("http://[::1]/", false),
@@ -139,6 +140,7 @@ struct PublicHostPolicyTests {
         ("::256.1.1.1", false),
         ("1.2.3.4.5", false),
         ("0x.0.0.1", false),
+        ("0x7f.1", false),
         ("+1.2.3.4", false),
         ("nas", false),
         ("134744072", true),
@@ -182,6 +184,20 @@ struct PublicHostPolicyTests {
             let actual = URL(string: text).map(PublicHostPolicy.isPublicHTTPURL) ?? false
             #expect(actual == expected, "\(text) expected public=\(expected) got \(actual)")
         }
+    }
+
+    /// `http://127.0.0.1\@example.com/` is the one input the two platforms parse differently, so it is
+    /// deliberately NOT a shared vector (the Kotlin twin pins the opposite host). Foundation's `URL`
+    /// keeps `127.0.0.1\` as user-info and connects to example.com; OkHttp ends the authority at the
+    /// backslash and connects to 127.0.0.1. Each platform's policy must judge the host ITS client
+    /// dials: here `URL.host`, which is what URLSession connects to.
+    @Test("Backslash before '@' is judged on the host URLSession dials")
+    func backslashBeforeAtSignIsJudgedOnTheDialledHost() throws {
+        let url = try #require(URL(string: "http://127.0.0.1\\@example.com/"))
+
+        #expect(url.host == "example.com")
+        #expect(PublicHostPolicy.isPublicHTTPURL(url) == PublicHostPolicy.isPublicHost("example.com"))
+        #expect(PublicHostPolicy.isPublicHTTPURL(url))
     }
 
     @Test("Host golden vectors")

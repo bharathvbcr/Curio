@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.net.PublicHostPolicy
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -70,6 +71,7 @@ class PublicHostPolicyTest {
         "http://192.168.1/" to false,
         "http://10.1/" to false,
         "http://0xa9fea9fe/" to false,
+        "http://0x7f.1/" to false,
         "http://134744072/" to true,
         // IPv6 literals.
         "http://[::1]/" to false,
@@ -142,6 +144,7 @@ class PublicHostPolicyTest {
         "::256.1.1.1" to false,
         "1.2.3.4.5" to false,
         "0x.0.0.1" to false,
+        "0x7f.1" to false,
         "+1.2.3.4" to false,
         "nas" to false,
         "134744072" to true,
@@ -184,6 +187,23 @@ class PublicHostPolicyTest {
         for ((url, expected) in urlVectors) {
             assertEquals("$url expected public=$expected", expected, PublicHostPolicy.isPublicHttpUrl(url))
         }
+    }
+
+    /**
+     * `http://127.0.0.1\@example.com/` is the one input the two platforms parse differently, so it
+     * is deliberately NOT a shared vector (the iOS twin pins the opposite host). OkHttp follows the
+     * WHATWG rule that `\` ends the authority of an http(s) URL, so the connection goes to
+     * 127.0.0.1 and `@example.com/` is path; Foundation's `URL` keeps `127.0.0.1\` as user-info and
+     * connects to example.com. Each platform's policy must judge the host ITS client dials: here
+     * that is loopback, so the URL is refused.
+     */
+    @Test
+    fun backslashBeforeAtSignIsJudgedOnTheHostOkHttpDials() {
+        val text = "http://127.0.0.1\\@example.com/"
+
+        assertEquals("127.0.0.1", text.toHttpUrl().host)
+        assertEquals(false, PublicHostPolicy.isPublicHttpUrl(text))
+        assertEquals(false, PublicHostPolicy.isPublicHttpUrl(text.toHttpUrl()))
     }
 
     @Test
