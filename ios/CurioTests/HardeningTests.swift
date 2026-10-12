@@ -235,16 +235,19 @@ struct HardeningTests {
     /// Runs one cycle in which the first request for `id` first applies `edit` to the stored row
     /// and then answers 404 — the user changing the row while the sweeper is mid-probe.
     private func sweepWhileEditing(
-        _ rows: [Bookmark], id: String, edit: @escaping @Sendable (BookmarkStore) async -> Void
+        _ rows: [Bookmark], id: String, edit: @escaping @Sendable (BookmarkStore) async throws -> Void
     ) async throws -> (store: BookmarkStore, mirror: MirrorSpy) {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
-        await store.insertBookmarks(rows)
+        try await store.insertBookmarks(rows)
         let fired = OSAllocatedUnfairLock(initialState: false)
         StubURLProtocol.handler = { request in
             if request.url?.path == "/\(id)", fired.withLock({ let was = $0; $0 = true; return !was }) {
                 let done = DispatchSemaphore(value: 0)
-                Task { await edit(store); done.signal() }
+                Task {
+                    do { try await edit(store) } catch { Issue.record(error, "the mid-cycle edit itself failed") }
+                    done.signal()
+                }
                 done.wait()
             }
             return .status(404)
@@ -261,7 +264,7 @@ struct HardeningTests {
     @Test("A row starred while the cycle runs survives and is not deleted")
     func rowFavouritedMidCycleSurvives() async throws {
         let (store, mirror) = try await sweepWhileEditing([bookmark("e1", url: "https://example.com/e1")], id: "e1") {
-            await $0.updateFavorite(id: "e1", isFavorite: true)
+            try await $0.updateFavorite(id: "e1", isFavorite: true)
         }
         #expect(await store.getAllBookmarksDirect().map(\.id) == ["e1"])
         #expect(mirror.deleted.isEmpty)
@@ -270,13 +273,13 @@ struct HardeningTests {
     @Test("A row given a note, saved for later or filed while the cycle runs survives")
     func rowCuratedMidCycleSurvives() async throws {
         let notes = try await sweepWhileEditing([bookmark("e2", url: "https://example.com/e2")], id: "e2") {
-            await $0.updateNotes(id: "e2", notes: "keep this")
+            try await $0.updateNotes(id: "e2", notes: "keep this")
         }
         let saved = try await sweepWhileEditing([bookmark("e3", url: "https://example.com/e3")], id: "e3") {
-            await $0.updateSavedForLater(id: "e3", isSavedForLater: true)
+            try await $0.updateSavedForLater(id: "e3", isSavedForLater: true)
         }
         let filed = try await sweepWhileEditing([bookmark("e4", url: "https://example.com/e4")], id: "e4") {
-            await $0.updateSpaceForIds(ids: ["e4"], spaceId: "space_1")
+            try await $0.updateSpaceForIds(ids: ["e4"], spaceId: "space_1")
         }
         #expect(notes.mirror.deleted.isEmpty && saved.mirror.deleted.isEmpty && filed.mirror.deleted.isEmpty)
         #expect(await notes.store.getAllBookmarksDirect().count == 1)
@@ -287,7 +290,7 @@ struct HardeningTests {
     @Test("A row whose URL changed while the cycle runs is not deleted")
     func rowUrlChangedMidCycleSurvives() async throws {
         let (store, mirror) = try await sweepWhileEditing([bookmark("e5", url: "https://example.com/e5")], id: "e5") {
-            await $0.insertBookmarks([Bookmark(id: "e5", text: "text e5", createdAt: 1_700_000_000_000,
+            try await $0.insertBookmarks([Bookmark(id: "e5", text: "text e5", createdAt: 1_700_000_000_000,
                                                userId: "u1", url: "https://example.com/other")])
         }
         #expect(await store.getAllBookmarksDirect().map(\.id) == ["e5"])
@@ -297,7 +300,7 @@ struct HardeningTests {
     @Test("A row that vanished while the cycle runs is not handed to the deleter")
     func rowRemovedMidCycleIsNotDeletedAgain() async throws {
         let (_, mirror) = try await sweepWhileEditing([bookmark("e6", url: "https://example.com/e6")], id: "e6") {
-            await $0.deleteBookmarks(ids: ["e6"])
+            try await $0.deleteBookmarks(ids: ["e6"])
         }
         #expect(mirror.deleted.isEmpty)
     }
