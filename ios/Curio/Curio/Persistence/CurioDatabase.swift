@@ -8,7 +8,8 @@ import os
 /// Mirrors the Android setup point-for-point:
 /// - Store file named **`curio_database`** (same as the Room db name), placed in **Application
 ///   Support** (the iOS analogue of the app's internal database dir).
-/// - The `Schema` carries both `@Model`s (`BookmarkModel`, `SpaceModel`).
+/// - The `Schema` is the plan's current `SchemaV13` (`BookmarkModel`, `SpaceModel`,
+///   `SemanticCacheEntry`, `SavedAtEpoch`).
 /// - The `CurioMigrationPlan` (v6→v11 lightweight stages) is applied — the analogue of Room's
 ///   `.addMigrations(MIGRATION_6_7 … MIGRATION_10_11)`.
 /// - **DEBUG destructive fallback** (Room `fallbackToDestructiveMigration()` gated on
@@ -33,13 +34,14 @@ final class CurioDatabase: Sendable {
 
     private static let logger = Logger(subsystem: "com.example.curio", category: "Persistence")
 
+    /// The container's schema IS the migration plan's current version, so the model list and the
+    /// plan's last stage can never drift apart.
+    static func makeSchema() -> Schema {
+        Schema(versionedSchema: SchemaV13.self)
+    }
+
     private init() {
-        let schema = Schema([
-            BookmarkModelSchema.persistentModel,
-            SpaceModelSchema.persistentModel,
-            SemanticCacheEntrySchema.persistentModel,
-            SavedAtEpoch.self,
-        ])
+        let schema = Self.makeSchema()
         if Self.isRunningUnderTesting {
             let url = Self.testingStoreURL()
             let configuration = ModelConfiguration(url: url)
@@ -139,7 +141,7 @@ final class CurioDatabase: Sendable {
 
     /// Deletes the SwiftData store and its sidecar files (`-wal`, `-shm`) for the destructive
     /// DEBUG fallback. Best-effort — missing files are ignored.
-    private static func deleteStore(at url: URL) {
+    static func deleteStore(at url: URL) {
         let target = url.standardizedFileURL.path
         let temp = FileManager.default.temporaryDirectory.standardizedFileURL.path
         if isRunningUnderTesting && !target.hasPrefix(temp) {
@@ -147,9 +149,10 @@ final class CurioDatabase: Sendable {
             return
         }
         let fm = FileManager.default
-        let sidecars = [url, url.appendingPathExtension("wal"), url.appendingPathExtension("shm")]
-        for file in sidecars {
-            try? fm.removeItem(at: file)
+        // SQLite names its sidecars by appending to the full file name (`<store>-wal`, `<store>-shm`),
+        // not by swapping an extension.
+        for suffix in ["", "-wal", "-shm"] {
+            try? fm.removeItem(at: URL(fileURLWithPath: url.path + suffix))
         }
         // SwiftData may also create a same-named directory for external storage / journals; remove it
         // too if present so the rebuild starts from a truly clean slate.

@@ -45,12 +45,13 @@ final class ShareViewController: UIViewController {
     /// App Group identifier — MUST match `CurioShareExtension.entitlements` *and*
     /// the main app's `Curio.entitlements` (`group.com.curio.app`). Renaming this
     /// silently breaks the share hand-off.
-    static let appGroupIdentifier = "group.com.curio.app"
+    static let appGroupIdentifier = PendingShareQueue.appGroupIdentifier
 
     /// Key under which the FIFO array of pending shared-text payloads lives in the
-    /// App-Group `UserDefaults`. The main app reads + clears this on `.active` and
-    /// feeds each entry through `BookmarkViewModel.captureSharedText(_:)`.
-    static let pendingSharesKey = "pendingShares"
+    /// App-Group `UserDefaults`. The main app ingests each entry (removing it only once the
+    /// bookmark is persisted) via `BookmarkViewModel.drainSharedQueue()`. The queue rules live in
+    /// `PendingShareQueue`, compiled into both targets.
+    static let pendingSharesKey = PendingShareQueue.defaultsKey
 
     // MARK: - Type identifiers we accept (mirrors the Info.plist activation rule)
 
@@ -209,16 +210,14 @@ final class ShareViewController: UIViewController {
 
     // MARK: - Enqueue into the App Group
 
-    /// Appends `payload` to the App-Group `pendingShares` FIFO queue. The main app drains and
-    /// clears this on `.active`. We re-read → append → write so concurrent shares (rare, but a
-    /// user can fire several in quick succession before the app foregrounds) accumulate rather
-    /// than clobber. Best-effort: if the suite is unavailable the share is silently dropped
-    /// (no crash inside the extension sandbox).
+    /// Appends `payload` to the App-Group `pendingShares` FIFO queue. The main app drains it on
+    /// `.active` and removes each payload only after the bookmark is persisted. The queue is
+    /// bounded (`PendingShareQueue.maxEntries`, oldest dropped first; each payload truncated to
+    /// `PendingShareQueue.maxPayloadLength`) so a burst of shares while the app is never opened
+    /// can't grow the App-Group plist without limit. Best-effort: if the suite is unavailable the
+    /// share is silently dropped (no crash inside the extension sandbox).
     static func enqueue(payload: String) {
-        guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else { return }
-        var queue = defaults.stringArray(forKey: pendingSharesKey) ?? []
-        queue.append(payload)
-        defaults.set(queue, forKey: pendingSharesKey)
+        PendingShareQueue.appGroup()?.append(payload)
     }
 
     // MARK: - Completion
