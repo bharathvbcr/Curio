@@ -127,7 +127,7 @@ struct MacDeskView: View {
             let controller = MacHotKeyController.shared
             controller.setOnFire { [model] in
                 let text = NSPasteboard.general.string(forType: .string) ?? ""
-                Task { await model?.saveClipboard(text) }
+                model?.beginSave(text)
             }
             controller.setEnabled(hotkeyEnabled)
         }
@@ -163,7 +163,7 @@ struct MacDeskView: View {
         }
         .sheet(isPresented: $showingNewBookmark) {
             DeskNewBookmarkSheet { text in
-                Task { await addBookmark(text) }
+                model?.beginSave(text)
             }
             .curioTheme()
         }
@@ -938,7 +938,6 @@ struct MacDeskView: View {
     private func file(_ targets: [Bookmark], into spaceId: String?) async { await model?.file(targets, into: spaceId) }
     private func deleteBookmarks(_ targets: [Bookmark]) async { await model?.deleteBookmarks(targets) }
     private func persistNote(_ draft: String, for id: String) async { await model?.persistNote(draft, for: id) }
-    private func addBookmark(_ raw: String) async { await model?.addBookmark(raw) }
     private func deleteSpace(_ space: Space) async { await model?.deleteSpace(space) }
 
     private func flushNote(leaving old: Set<String>, for new: Set<String>) {

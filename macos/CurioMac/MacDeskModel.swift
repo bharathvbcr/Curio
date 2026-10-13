@@ -69,6 +69,11 @@ final class MacDeskModel {
     private var researchTask: Task<Void, Never>?
     private var pipelineTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
+    private var saveTasks: [UUID: Task<Void, Never>] = [:]
+    /// Normalized URL (or text) → session generation that claimed it, so a second save of the same
+    /// link cannot insert before the first await returns. A later session does not inherit the claim.
+    private var inFlightSaves: [String: UInt] = [:]
+    private var sessionGeneration: UInt = 0
     private var undoStack: [(@MainActor () async -> Void)] = []
     private var undoing = false
 
@@ -132,10 +137,13 @@ final class MacDeskModel {
 
     func start(userId: String) {
         signedInId = userId
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
         loadTask?.cancel()
         loadTask = Task { [weak self] in
             guard let self else { return }
             await self.reload()
+            guard !Task.isCancelled, self.signedInId == userId, self.sessionGeneration == generation else { return }
             await self.refreshDuplicates()
         }
     }
@@ -160,13 +168,17 @@ final class MacDeskModel {
         if let bookmark = selected, MacDeskLibrary.notesChanged(draft: notesDraft, saved: bookmark.notes) {
             await repository.updateNotes(id: bookmark.id, notes: blankToNil(notesDraft))
         }
+        sessionGeneration &+= 1
         syncTask?.cancel()
         researchTask?.cancel()
         pipelineTask?.cancel()
         loadTask?.cancel()
+        for task in saveTasks.values { task.cancel() }
+        saveTasks.removeAll()
         syncTask = nil
         researchTask = nil
         pipelineTask = nil
+        loadTask = nil
         isSyncing = false
         isResearching = false
         signedInId = ""
@@ -344,32 +356,62 @@ final class MacDeskModel {
         if selected?.id == id { notesDraft = trimmed }
     }
 
+    /// Clipboard and the new-bookmark sheet must use this, not an unstructured `Task`, so sign-out
+    /// can cancel a title fetch that has not inserted yet.
+    @discardableResult
+    func beginSave(_ raw: String) -> Task<Void, Never> {
+        let id = UUID()
+        let task = Task { [weak self] in
+            await self?.addBookmark(raw)
+            self?.saveTasks[id] = nil
+        }
+        saveTasks[id] = task
+        return task
+    }
+
     func addBookmark(_ raw: String) async {
         guard let text = MacDeskLibrary.normalizedNewBookmark(raw) else {
             setStatus("Write something or paste a link to save.", error: true)
             return
         }
-        guard !signedInId.isEmpty else { return }
+        let userId = signedInId
+        guard !userId.isEmpty else { return }
         if let existing = MacDeskLibrary.existingBookmark(forText: text, in: bookmarks) {
             selection = [existing.id]
             setStatus("That link is already saved.")
             return
         }
-        var body = text
-        if let url = MacDeskLibrary.firstURL(in: text), url.hasPrefix("https://"), let title = await hooks.title(url) {
-            body = MacDeskLibrary.bodyWithTitle(body, title: title)
+        let key = inFlightSaveKey(text)
+        let generation = sessionGeneration
+        if inFlightSaves[key] == generation { return }
+        inFlightSaves[key] = generation
+        defer {
+            if inFlightSaves[key] == generation { inFlightSaves[key] = nil }
         }
+        var body = text
+        if let url = MacDeskLibrary.firstURL(in: text), url.hasPrefix("https://") {
+            let title = await hooks.title(url)
+            guard !Task.isCancelled, signedInId == userId else { return }
+            if let title {
+                body = MacDeskLibrary.bodyWithTitle(body, title: title)
+            }
+        }
+        guard !Task.isCancelled, signedInId == userId else { return }
         do {
-            let saved = try await repository.addBookmark(userId: signedInId, text: body)
+            let saved = try await repository.addBookmark(userId: userId, text: body)
+            guard !Task.isCancelled, signedInId == userId else { return }
             if case let .space(id) = scope {
                 await repository.assignToSpace(ids: [saved.id], spaceId: id)
+                guard !Task.isCancelled, signedInId == userId else { return }
             }
             await reload()
+            guard !Task.isCancelled, signedInId == userId else { return }
             query = ""
             selection = [saved.id]
             setStatus("Saved.")
             runPipeline()
         } catch {
+            guard !Task.isCancelled, signedInId == userId else { return }
             let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             setStatus(message.isEmpty ? "Couldn’t save the bookmark." : message, error: true)
         }
@@ -543,16 +585,25 @@ final class MacDeskModel {
     }
 
     func reload() async {
-        guard !signedInId.isEmpty else { return }
-        bookmarks = await repository.searchBookmarks(userId: signedInId, query: "")
+        let userId = signedInId
+        let generation = sessionGeneration
+        guard !userId.isEmpty else { return }
+        let rows = await repository.searchBookmarks(userId: userId, query: "")
+        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
+        bookmarks = rows
         await reloadSpaces()
+        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
         reconcileSelection()
         rebuild()
     }
 
     private func reloadSpaces() async {
-        guard !signedInId.isEmpty else { return }
-        spaces = await hooks.loadSpaces(signedInId)
+        let userId = signedInId
+        let generation = sessionGeneration
+        guard !userId.isEmpty else { return }
+        let next = await hooks.loadSpaces(userId)
+        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
+        spaces = next
         rebuild()
     }
 
@@ -640,6 +691,13 @@ final class MacDeskModel {
             }
         }
         return out
+    }
+
+    private func inFlightSaveKey(_ text: String) -> String {
+        if let link = MacDeskLibrary.firstURL(in: text), let normalized = DuplicateDetector.normalizedURL(link) {
+            return "url\u{1f}" + normalized
+        }
+        return "text\u{1f}" + text
     }
 
     private func blankToNil(_ text: String) -> String? {
