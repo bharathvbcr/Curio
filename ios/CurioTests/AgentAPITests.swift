@@ -83,6 +83,33 @@ struct AgentAPITests {
         Bookmark(id: id, text: text, createdAt: 1, userId: "user", title: id, tags: tags, notes: notes)
     }
 
+    private func makeAPI(_ library: FakeAgentLibrary) -> LibraryAgentAPI {
+        LibraryAgentAPI(
+            library: library,
+            synthesizer: ScriptedSynthesizer(briefToReturn: ResearchBrief(answer: "", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "")),
+            privateContextBudget: 1_500
+        )
+    }
+
+    private func toolReply(_ text: String) throws -> (ok: Bool, code: String, payload: String) {
+        let object = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        return (
+            ok: object["ok"] as? Bool ?? false,
+            code: object["code"] as? String ?? "",
+            payload: object["payload"] as? String ?? ""
+        )
+    }
+
+    private func researchCard(id: String, answer: String, userId: String = "") -> ResearchCard {
+        ResearchCard(
+            id: id,
+            question: "owned-question",
+            brief: ResearchBrief(answer: answer, claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved"),
+            createdAt: 1,
+            userId: userId
+        )
+    }
+
     @Test("availability probe is injectable")
     func availabilityProbe() {
         let gate = GenAiAvailability(probe: { .AVAILABLE })
@@ -329,6 +356,100 @@ struct AgentAPITests {
         #expect(curio["command"] as? String == macosBinary.path)
         let env = try #require(curio["env"] as? [String: Any])
         #expect(env["CURIO_AGENT_TOKEN"] as? String == "tok\"en")
+    }
+
+    @Test("signed-out read of a research card is not signed in")
+    func signedOutResearchRead() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = nil
+        library.allowWrites = true
+        let id = "research_11111111-1111-1111-1111-111111111111"
+        library.saved = [researchCard(id: id, answer: "owned-answer-token", userId: "account-a")]
+        let api = makeAPI(library)
+        let reply = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(reply.ok == false)
+        #expect(reply.code == AgentFailure.notSignedIn.rawValue)
+        #expect(reply.payload.contains("owned-answer-token") == false)
+        let save = try toolReply(await api.call(tool: "save_research", argumentsJSON: "{\"question\":\"q\",\"answer\":\"should-not-save\",\"ids\":[]}"))
+        #expect(save.ok == false)
+        #expect(save.code == AgentFailure.notSignedIn.rawValue)
+        #expect(library.saved.count == 1)
+        #expect(library.saved.contains { $0.brief.answer == "should-not-save" } == false)
+    }
+
+    @Test("a research card is visible only to the account that saved it")
+    func researchCardIsAccountScoped() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-a"
+        library.allowWrites = true
+        let api = makeAPI(library)
+        let saved = try toolReply(await api.call(tool: "save_research", argumentsJSON: "{\"question\":\"owned-question\",\"answer\":\"owned-answer-token\",\"ids\":[]}"))
+        #expect(saved.ok)
+        let card = try #require(JSONSerialization.jsonObject(with: Data(saved.payload.utf8)) as? [String: Any])
+        let id = try #require(card["id"] as? String)
+        #expect(card["userId"] as? String == "account-a")
+        #expect(library.saved.count == 1)
+        #expect(library.saved.first?.userId == "account-a")
+
+        let owner = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(owner.ok)
+        #expect(owner.payload.contains("owned-answer-token"))
+
+        library.userId = "account-b"
+        let other = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(other.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(other.payload == "not_found")
+        #expect(other.payload.contains("owned-answer-token") == false)
+        #expect(library.saved.count == 1)
+    }
+
+    @Test("a research card with no owner is not returned")
+    func legacyResearchCardIsHidden() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-a"
+        let id = "research_22222222-2222-2222-2222-222222222222"
+        library.saved = [researchCard(id: id, answer: "legacy-answer-token", userId: "")]
+        let api = makeAPI(library)
+        let reply = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(reply.ok == false)
+        #expect(reply.code == AgentFailure.notFound.rawValue)
+        #expect(reply.payload == "not_found")
+        #expect(reply.payload.contains("legacy-answer-token") == false)
+        #expect(library.saved.count == 1)
+    }
+
+    @Test("a research card file without userId decodes as unowned")
+    func legacyResearchCardJSON() throws {
+        let json = """
+        {"id":"research_x","question":"q","createdAt":1,"brief":{"answer":"legacy-answer-token","caveats":"","citationURLs":[],"claimBookmarkIds":[],"readingList":[],"tier":"saved"}}
+        """
+        let card = try JSONDecoder().decode(ResearchCard.self, from: Data(json.utf8))
+        #expect(card.userId == "")
+        #expect(card.question == "q")
+        #expect(card.brief.answer == "legacy-answer-token")
+        let again = try JSONDecoder().decode(ResearchCard.self, from: JSONEncoder().encode(card))
+        #expect(again == card)
+    }
+
+    @Test("get_bookmark rejects another account and a signed-out caller")
+    func bookmarkOwnerGate() async throws {
+        let library = FakeAgentLibrary()
+        library.bookmarks = [bookmark("a", text: "secret-bookmark-body")]
+        let api = makeAPI(library)
+
+        library.userId = "other"
+        let other = try toolReply(await api.call(tool: "get_bookmark", argumentsJSON: "{\"id\":\"a\"}"))
+        #expect(other.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(other.payload == "not_found")
+        #expect(other.payload.contains("secret-bookmark-body") == false)
+
+        library.userId = nil
+        let signedOut = try toolReply(await api.call(tool: "get_bookmark", argumentsJSON: "{\"id\":\"a\"}"))
+        #expect(signedOut.ok == false)
+        #expect(signedOut.code == AgentFailure.notSignedIn.rawValue)
+        #expect(signedOut.payload.contains("secret-bookmark-body") == false)
     }
 
     @Test("the helper finds the app bundle from either embed location")
