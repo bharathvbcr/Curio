@@ -12,7 +12,9 @@ import Combine
 /// - `suspend fun completeLogin(...): Result<Unit>` → `async throws` (the one auth path that
 ///   surfaces a typed failure to the UI — see CONVENTIONS §"Resilience contract").
 /// - plain `suspend fun currentUserId(): String?` → `async` (NO throws).
-/// - plain `suspend fun logout()` → `async` (NO throws).
+/// - `logout()` is `async throws`. The Kotlin function did not throw; iOS surfaces a keychain
+///   rejection so a failed sign-out is not reported as success. `.signedOut` is still published
+///   when the access token is already gone.
 ///
 /// `Sendable` because the repository is used across actor boundaries.
 protocol AuthRepository: Sendable {
@@ -29,6 +31,7 @@ protocol AuthRepository: Sendable {
     /// Resolves the currently active user's numeric ID (for retrieving bookmarks safely).
     func currentUserId() async -> String?
 
-    /// Purges auth credentials silently, notifying all sessions.
-    func logout() async
+    /// Purges auth credentials. Throws when a keychain delete fails. Publishes `.signedOut` when
+    /// the access token is gone, and leaves the session signed in when that token remains.
+    func logout() async throws
 }

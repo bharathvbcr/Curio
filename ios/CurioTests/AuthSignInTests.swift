@@ -21,7 +21,7 @@ private final class FakeAuthRepository: AuthRepository, @unchecked Sendable {
         subject.send(.signedIn(userId: "user", username: "ada", name: "Ada"))
     }
     func currentUserId() async -> String? { nil }
-    func logout() async { subject.send(.signedOut) }
+    func logout() async throws { subject.send(.signedOut) }
 }
 
 private extension Result where Success == Void, Failure == Error {

@@ -145,6 +145,270 @@ struct TokenStoreTests {
         #expect(published.withLock { $0.last } == "uid-keep")
     }
 
+    @Test("a fault on mutation 2 restores the previous session and does not publish the new user id")
+    func faultOnSecondMutationRestoresPreviousSession() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.mutation2", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            userId: "old-id",
+            username: "old-user",
+            name: "Old"
+        )
+        let published = Mutex<[String?]>([])
+        let subscription = store.userIdPublisher.sink { value in
+            published.withLock { $0.append(value) }
+        }
+        defer { subscription.cancel() }
+        keychain.arm(failingMutation: 2)
+        await #expect(throws: TokenStoreError.self) {
+            try await store.saveTokens(
+                accessToken: "new-access",
+                refreshToken: "new-refresh",
+                userId: "new-id",
+                username: "new-user",
+                name: "New"
+            )
+        }
+        #expect(await store.getAccessToken() == "old-access")
+        #expect(await store.getRefreshToken() == "old-refresh")
+        #expect(await store.getUserId() == "old-id")
+        #expect(await store.getUsername() == "old-user")
+        #expect(published.withLock { $0.contains("new-id") } == false)
+        #expect(published.withLock { $0.last } == "old-id")
+    }
+
+    @Test("a fault on mutation 3 rolls back the refresh token that was already written")
+    func faultOnThirdMutationRollsBackWrittenRefresh() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.mutation3", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            userId: "old-id",
+            username: "old-user",
+            name: "Old"
+        )
+        let published = Mutex<[String?]>([])
+        let subscription = store.userIdPublisher.sink { value in
+            published.withLock { $0.append(value) }
+        }
+        defer { subscription.cancel() }
+        keychain.arm(failingMutation: 3)
+        await #expect(throws: TokenStoreError.self) {
+            try await store.saveTokens(
+                accessToken: "new-access",
+                refreshToken: "new-refresh",
+                userId: "new-id",
+                username: "new-user",
+                name: "New"
+            )
+        }
+        #expect(await store.getAccessToken() == "old-access")
+        #expect(await store.getRefreshToken() == "old-refresh")
+        #expect(await store.getRefreshToken() != "new-refresh")
+        #expect(await store.getUserId() == "old-id")
+        #expect(published.withLock { $0.contains("new-id") } == false)
+        #expect(published.withLock { $0.last } == "old-id")
+    }
+
+    @Test("rollback deletes a refresh token that was absent before the failed save")
+    func rollbackDeletesRefreshThatWasAbsent() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.absent-refresh", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "old-access",
+            refreshToken: nil,
+            userId: "old-id",
+            username: nil,
+            name: nil
+        )
+        keychain.arm(failingMutation: 3)
+        await #expect(throws: TokenStoreError.self) {
+            try await store.saveTokens(
+                accessToken: "new-access",
+                refreshToken: "new-refresh",
+                userId: "new-id"
+            )
+        }
+        #expect(await store.getAccessToken() == "old-access")
+        #expect(await store.getRefreshToken() == nil)
+        #expect(await store.getUserId() == "old-id")
+    }
+
+    @Test("a restore failure is not swallowed and does not publish the new user id")
+    func restoreFailureDoesNotPublish() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.restore", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            userId: "old-id"
+        )
+        let published = Mutex<[String?]>([])
+        let subscription = store.userIdPublisher.sink { value in
+            published.withLock { $0.append(value) }
+        }
+        defer { subscription.cancel() }
+        keychain.arm(failingMutation: 3)
+        keychain.failFollowingOperations(1)
+        await #expect(throws: ScriptedKeychainError.self) {
+            try await store.saveTokens(
+                accessToken: "new-access",
+                refreshToken: "new-refresh",
+                userId: "new-id"
+            )
+        }
+        #expect(published.withLock { $0.contains("new-id") } == false)
+    }
+
+    @Test("clear publishes nil when a delete fails after the access token is already gone")
+    func clearAfterAccessRemovedPublishesNil() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.clear", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "access",
+            refreshToken: "refresh",
+            userId: "uid",
+            username: "user",
+            name: "Name"
+        )
+        try await store.saveHuggingFaceToken("hf-keep")
+        try await store.saveXaiKey("xai-keep")
+        let userIds = Mutex<[String?]>([])
+        let usernames = Mutex<[String?]>([])
+        let names = Mutex<[String?]>([])
+        let userSub = store.userIdPublisher.sink { value in userIds.withLock { $0.append(value) } }
+        let usernameSub = store.usernamePublisher.sink { value in usernames.withLock { $0.append(value) } }
+        let nameSub = store.namePublisher.sink { value in names.withLock { $0.append(value) } }
+        defer {
+            userSub.cancel()
+            usernameSub.cancel()
+            nameSub.cancel()
+        }
+        keychain.armDeleteFailure(number: 2)
+        await #expect(throws: TokenStoreError.self) {
+            try await store.clear()
+        }
+        #expect(await store.getAccessToken() == nil)
+        #expect(await store.hasTokens() == false)
+        // `[String?].last` is `String??`; `.some(nil)` is a published nil, not a missing event.
+        #expect(userIds.withLock { $0.last ?? "not-published" } == nil)
+        #expect(usernames.withLock { $0.last ?? "not-published" } == nil)
+        #expect(names.withLock { $0.last ?? "not-published" } == nil)
+        #expect(await store.getHuggingFaceToken() == "hf-keep")
+        #expect(await store.getXaiKey() == "xai-keep")
+    }
+
+    @Test("a failed save keeps the restored account signed in")
+    func failedSaveKeepsRestoredAccount() async throws {
+        #expect(FailedSaveSession.authState(userId: "old-id", username: "old-user", name: "Old")
+            == .signedIn(userId: "old-id", username: "old-user", name: "Old"))
+        #expect(FailedSaveSession.authState(userId: nil, username: "new", name: "New") == .signedOut)
+        #expect(FailedSaveSession.authState(userId: "  ", username: nil, name: nil) == .signedOut)
+
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.auth-restore", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            userId: "old-id",
+            username: "old-user",
+            name: "Old"
+        )
+        let repo = AuthRepositoryImpl(
+            api: ScriptedAuthApi(access: "new-access", refresh: "new-refresh", userId: "new-id", username: "new-user", name: "New"),
+            tokenStore: store
+        )
+        let booted = await waitForAuthState(repo) { state in
+            if case .signedIn(let id, _, _) = state { return id == "old-id" }
+            return false
+        }
+        #expect(booted == .signedIn(userId: "old-id", username: "old-user", name: "Old"))
+        keychain.arm(failingMutation: 2)
+        await #expect(throws: AuthError.self) {
+            try await repo.completeLogin(code: "code", codeVerifier: "verifier")
+        }
+        #expect(currentAuthState(repo) == .signedIn(userId: "old-id", username: "old-user", name: "Old"))
+        #expect(await store.getAccessToken() == "old-access")
+        #expect(await store.getUserId() == "old-id")
+    }
+
+    @Test("a failed first save with nothing to restore publishes signed out")
+    func failedSaveWithNoStoredUserSignsOut() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.auth-empty", keychain: keychain)
+        let repo = AuthRepositoryImpl(
+            api: ScriptedAuthApi(access: "new-access", refresh: "new-refresh", userId: "new-id", username: "new-user", name: "New"),
+            tokenStore: store
+        )
+        keychain.arm(failingMutation: 2)
+        await #expect(throws: AuthError.self) {
+            try await repo.completeLogin(code: "code", codeVerifier: "verifier")
+        }
+        #expect(currentAuthState(repo) == .signedOut)
+        #expect(await store.getAccessToken() == nil)
+        #expect(await store.getUserId() == nil)
+    }
+
+    @Test("logout stays signed in and throws when the access token is still present")
+    func logoutStaysSignedInWhenAccessRemains() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.logout-keep", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "keep-access",
+            refreshToken: "keep-refresh",
+            userId: "keep-id",
+            username: "kept",
+            name: "Kept"
+        )
+        let repo = AuthRepositoryImpl(
+            api: ScriptedAuthApi(access: "unused", refresh: nil, userId: "unused", username: "unused", name: "Unused"),
+            tokenStore: store
+        )
+        let booted = await waitForAuthState(repo) { state in
+            if case .signedIn(let id, _, _) = state { return id == "keep-id" }
+            return false
+        }
+        #expect(booted == .signedIn(userId: "keep-id", username: "kept", name: "Kept"))
+        keychain.armDeleteFailure(number: 1)
+        await #expect(throws: TokenStoreError.self) {
+            try await repo.logout()
+        }
+        #expect(currentAuthState(repo) == .signedIn(userId: "keep-id", username: "kept", name: "Kept"))
+        #expect(await store.getAccessToken() == "keep-access")
+        #expect(await store.getUserId() == "keep-id")
+    }
+
+    @Test("logout signs out and throws when clear fails after the access token is gone")
+    func logoutSignsOutWhenAccessIsAlreadyGone() async throws {
+        let keychain = ScriptedTokenKeychain()
+        let store = TokenStore(service: "scripted.logout-gone", keychain: keychain)
+        try await store.saveTokens(
+            accessToken: "gone-access",
+            refreshToken: "gone-refresh",
+            userId: "gone-id",
+            username: "gone",
+            name: "Gone"
+        )
+        let repo = AuthRepositoryImpl(
+            api: ScriptedAuthApi(access: "unused", refresh: nil, userId: "unused", username: "unused", name: "Unused"),
+            tokenStore: store
+        )
+        let booted = await waitForAuthState(repo) { state in
+            if case .signedIn(let id, _, _) = state { return id == "gone-id" }
+            return false
+        }
+        #expect(booted == .signedIn(userId: "gone-id", username: "gone", name: "Gone"))
+        keychain.armDeleteFailure(number: 2)
+        await #expect(throws: TokenStoreError.self) {
+            try await repo.logout()
+        }
+        #expect(currentAuthState(repo) == .signedOut)
+        #expect(await store.getAccessToken() == nil)
+    }
+
 #if os(macOS)
     @Test("a file keychain is readable only when the search list names it")
     func searchListIsRequiredToReadBack() throws {
@@ -264,6 +528,142 @@ struct TokenStoreTests {
         #expect(TokenStore.readAccount("hf_token_surface") == "migrated-hf")
     }
 #endif
+}
+
+private struct ScriptedKeychainError: Error {}
+
+private struct ScriptedAuthApi: XAuthApi {
+    let access: String
+    let refresh: String?
+    let userId: String
+    let username: String
+    let name: String
+
+    func exchangeToken(
+        grantType: String,
+        clientId: String,
+        redirectUri: String,
+        code: String,
+        codeVerifier: String
+    ) async throws -> TokenResponse {
+        TokenResponse(accessToken: access, refreshToken: refresh, expiresIn: nil, scope: nil)
+    }
+
+    func refreshToken(grantType: String, clientId: String, refreshToken: String) async throws -> TokenResponse {
+        TokenResponse(accessToken: access, refreshToken: refresh, expiresIn: nil, scope: nil)
+    }
+
+    func getUserMe(authorization: String) async throws -> UserResponse {
+        UserResponse(data: UserData(id: userId, name: name, username: username))
+    }
+}
+
+private final class ScriptedTokenKeychain: TokenKeychain, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: String] = [:]
+    private var mutation = 0
+    private var failAt: Int?
+    private var armedFired = false
+    private var followingFailures = 0
+    private var deletes = 0
+    private var failDeleteNumber: Int?
+
+    func read(account: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[account]
+    }
+
+    func write(account: String, value: String) throws {
+        try rejectIfArmed()
+        lock.lock()
+        values[account] = value
+        lock.unlock()
+    }
+
+    func delete(account: String) throws {
+        try rejectDeleteIfArmed()
+        try rejectIfArmed()
+        lock.lock()
+        values.removeValue(forKey: account)
+        lock.unlock()
+    }
+
+    func arm(failingMutation: Int) {
+        lock.lock()
+        mutation = 0
+        failAt = failingMutation
+        armedFired = false
+        lock.unlock()
+    }
+
+    /// The next `count` operations after the armed mutation throw `ScriptedKeychainError`.
+    func failFollowingOperations(_ count: Int) {
+        lock.lock()
+        followingFailures = count
+        lock.unlock()
+    }
+
+    /// 1-based delete ordinal. `clear` deletes access, then refresh, user id, username, name.
+    func armDeleteFailure(number: Int) {
+        lock.lock()
+        deletes = 0
+        failDeleteNumber = number
+        lock.unlock()
+    }
+
+    private func rejectDeleteIfArmed() throws {
+        lock.lock()
+        deletes += 1
+        let fail = failDeleteNumber == deletes
+        if fail { failDeleteNumber = nil }
+        lock.unlock()
+        if fail { throw TokenStoreError.keychain(errSecAuthFailed) }
+    }
+
+    private func rejectIfArmed() throws {
+        lock.lock()
+        mutation += 1
+        let armed = failAt == mutation
+        if armed {
+            failAt = nil
+            armedFired = true
+        }
+        let follow = armedFired && !armed && followingFailures > 0
+        if follow { followingFailures -= 1 }
+        lock.unlock()
+        if armed { throw TokenStoreError.keychain(errSecAuthFailed) }
+        if follow { throw ScriptedKeychainError() }
+    }
+}
+
+private func waitForAuthState(
+    _ repo: AuthRepository,
+    timeoutMs: Int = 1000,
+    where predicate: @escaping (AuthState) -> Bool
+) async -> AuthState? {
+    let found = Mutex<AuthState?>(nil)
+    let subscription = repo.authState().sink { state in
+        if predicate(state) {
+            found.withLock { if $0 == nil { $0 = state } }
+        }
+    }
+    defer { subscription.cancel() }
+    let steps = max(timeoutMs / 20, 1)
+    for _ in 0..<steps {
+        if let state = found.withLock({ $0 }) { return state }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    return found.withLock { $0 }
+}
+
+private func currentAuthState(_ repo: AuthRepository) -> AuthState {
+    let found = Mutex<AuthState>(.signedOut)
+    let subscription = repo.authState().sink { state in
+        found.withLock { $0 = state }
+    }
+    subscription.cancel()
+    return found.withLock { $0 }
 }
 
 #if os(macOS)
