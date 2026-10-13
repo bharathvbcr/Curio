@@ -18,7 +18,7 @@ struct MacDeskView: View {
     @State private var spaceToDelete: Space?
     @State private var showingPalette = false
     @State private var relatedBookmarks: [Bookmark] = []
-    @State private var hotkey = MacHotKeyController()
+    @AppStorage(MacHotKeyController.preferenceKey) private var hotkeyEnabled = false
 
     private var bookmarks: [Bookmark] { model?.bookmarks ?? [] }
     private var spaces: [Space] { model?.spaces ?? [] }
@@ -124,11 +124,15 @@ struct MacDeskView: View {
             }
             if authModel == nil { authModel = environment.makeAuthViewModel() }
             startAgentListener()
-            let enabled = UserDefaults.standard.bool(forKey: MacHotKeyController.preferenceKey)
-            hotkey.configure(enabled: enabled) { [model] in
+            let controller = MacHotKeyController.shared
+            controller.setOnFire { [model] in
                 let text = NSPasteboard.general.string(forType: .string) ?? ""
                 Task { await model?.saveClipboard(text) }
             }
+            controller.setEnabled(hotkeyEnabled)
+        }
+        .onChange(of: hotkeyEnabled) { _, enabled in
+            MacHotKeyController.shared.setEnabled(enabled)
         }
         .task(id: signedInId) {
             guard !signedInId.isEmpty, let model else { return }

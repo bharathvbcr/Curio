@@ -111,6 +111,7 @@ targets:
       - path: CurioMacTests/MacDeskLogicTests.swift
       - path: CurioMacTests/DeskOverhaulTests.swift
       - path: CurioMacTests/MacAgentHardeningTests.swift
+      - path: CurioMacTests/MacHotKeyTests.swift
       - path: CurioMacTests/DuplicateExactnessTests.swift
       - path: CurioMacTests/PageTitleFetcherTests.swift
       - path: CurioMacTests/CaptureAndQueryTests.swift

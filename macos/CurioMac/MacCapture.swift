@@ -70,6 +70,7 @@ struct MacMenuBarCapture: View {
 
 struct MacIntelligenceSettings: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.curioColors) private var colors
     @AppStorage(MacHotKeyController.preferenceKey) private var hotkey = false
     @State private var reindexNote = ""
 
@@ -99,9 +100,17 @@ struct MacIntelligenceSettings: View {
             }
             Section("Quick capture") {
                 Toggle("Save clipboard with ⌥⌘V", isOn: $hotkey)
+                if let lastError = MacHotKeyController.shared.lastError {
+                    Text(lastError)
+                        .font(.caption)
+                        .foregroundStyle(colors.error)
+                }
             }
         }
         .padding()
+        .onChange(of: hotkey) { _, enabled in
+            MacHotKeyController.shared.setEnabled(enabled)
+        }
         .tabItem { Label("Intelligence", systemImage: "brain") }
     }
 
