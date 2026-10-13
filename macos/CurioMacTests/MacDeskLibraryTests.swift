@@ -127,6 +127,32 @@ import Testing
         let prose = DeskResearchPresentation.from(ok: false, code: nil, payload: " model down ")
         #expect(prose.failure == "model down")
     }
+
+    /// `source:post` is tweets only. A bookmark with no source type stays out of that chip
+    /// and still counts as unresolved when it has a link.
+    @Test func sourcePostMatchesTweetsOnly() {
+        let tweet = mark(id: "tweet", text: "a post", sourceType: .TWEET, authorUsername: "ada")
+        let paper = mark(id: "paper", text: "a paper", url: "https://arxiv.org/abs/2401.00001", sourceType: .ARXIV)
+        let clip = mark(id: "clip", text: "a clip", url: "https://example.com/clip")
+        let rows = [tweet, paper, clip]
+
+        #expect(clip.sourceType == nil)
+        #expect(MacDeskLibrary.link(clip)?.hasPrefix("https://") == true)
+
+        let post = DeskQuery.parse("source:post")
+        #expect(rows.filter { post.matches($0, spaces: []) }.map(\.id) == ["tweet"])
+
+        let empty = DeskQuery.parse("")
+        #expect(rows.allSatisfy { empty.matches($0, spaces: []) })
+
+        let arxiv = DeskQuery.parse("source:arxiv")
+        #expect(rows.filter { arxiv.matches($0, spaces: []) }.map(\.id) == ["paper"])
+
+        let all = MacDeskLibrary.healthCounts(bookmarks: rows, duplicateGroups: 0, embeddedIds: [])
+        let withoutClip = MacDeskLibrary.healthCounts(bookmarks: [tweet, paper], duplicateGroups: 0, embeddedIds: [])
+        #expect(all.unresolved == 1)
+        #expect(withoutClip.unresolved == 0)
+    }
 }
 
 private func mark(
