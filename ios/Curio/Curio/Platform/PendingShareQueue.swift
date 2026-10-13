@@ -70,9 +70,10 @@ struct PendingShareQueue: @unchecked Sendable {
 
 /// What the share extension may enqueue. Pure: no UIKit, no logging, no App Group I/O.
 ///
-/// A loaded string is kept only when it is plain text (no URL scheme) or an `http`/`https` URL
-/// with a non-empty host. The saved text is the trimmed input — scheme and host are inspected,
-/// never rewritten. `file`, `data`, `javascript`, and every other scheme are dropped.
+/// A loaded string is kept when it is plain text, or an `http`/`https` URL with a non-empty host.
+/// `URL` treats the word before ":" as a scheme, so "TODO: buy milk" and "C:\Users\a" are plain
+/// text, not links. A link is a string that contains "://" or uses the `file`, `javascript`, or
+/// `data` scheme. The saved text is the trimmed input — never rewritten.
 enum ShareIntake {
     /// Stable `NSError` domain for `cancelRequest(withError:)`. Not a payload key.
     static let cancelErrorDomain = "CurioShare"
@@ -98,12 +99,18 @@ enum ShareIntake {
     static func acceptedText(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        // No scheme (or not a URL) is plain text the app already accepts, including a sentence
-        // that merely mentions a link. A scheme keeps the string only for http(s) with a host.
         guard let url = URL(string: trimmed), let scheme = url.scheme, !scheme.isEmpty else {
             return trimmed
         }
-        switch scheme.lowercased() {
+        let lowercased = scheme.lowercased()
+        // "TODO:" and "C:\..." parse as schemes but are notes the app already stores.
+        // file/javascript/data are links even without "://".
+        let isLink = trimmed.contains("://")
+            || lowercased == "file"
+            || lowercased == "javascript"
+            || lowercased == "data"
+        guard isLink else { return trimmed }
+        switch lowercased {
         case "http", "https":
             guard let host = url.host, !host.isEmpty else { return nil }
             return trimmed
