@@ -16,6 +16,33 @@ import com.example.ui.BookmarkViewModel
 import com.example.ui.screens.auth.AuthViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
+/** Bundle key for the OAuth callback URI already passed to the token exchange. */
+internal const val HANDLED_OAUTH_CALLBACK_URI = "handled_oauth_callback_uri"
+
+/**
+ * Whether [uriIdentity] is a `curio-oauth://callback` that has not already been exchanged.
+ *
+ * A fresh launch and a process-death restore both omit this URI from saved state, so the
+ * redirect is exchanged once. A config change redelivers the same string and must not
+ * exchange again. A different callback string is a new login.
+ */
+fun shouldExchangeOAuthCallback(
+    scheme: String?,
+    host: String?,
+    uriIdentity: String?,
+    savedHandledUri: String?,
+): Boolean {
+    if (scheme != "curio-oauth" || host != "callback") return false
+    if (uriIdentity.isNullOrEmpty()) return false
+    return uriIdentity != savedHandledUri
+}
+
+/**
+ * Share-sheet capture runs only on a fresh launch. A recreate re-delivers ACTION_SEND and
+ * would save the same item again.
+ */
+fun shouldHandleSendIntent(hasSavedState: Boolean): Boolean = !hasSavedState
+
 class MainActivity : ComponentActivity() {
 
     // ViewModels resolved by Koin (see CurioApplication.startKoin / appModule).
@@ -27,6 +54,9 @@ class MainActivity : ComponentActivity() {
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
 
+    /** Callback URI already exchanged, restored from saved state and updated when a new one arrives. */
+    private var handledOAuthCallbackUri: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -37,12 +67,15 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
 
-        // Only on a fresh launch — not on a config-change recreate, which re-delivers the same
-        // intent and would otherwise re-process the OAuth redirect or re-save a shared item.
-        if (savedInstanceState == null) {
+        // ACTION_SEND is fresh-launch only. The OAuth callback is not: process death restores a
+        // non-null saved state whose launching intent is still the redirect, and that redirect
+        // must be exchanged when this bundle does not already record it. A config change
+        // redelivers the recorded URI and must not exchange again.
+        handledOAuthCallbackUri = savedInstanceState?.getString(HANDLED_OAUTH_CALLBACK_URI)
+        if (shouldHandleSendIntent(savedInstanceState != null)) {
             handleSendIntent(intent)
-            intent?.data?.let { handleDeepLink(it) }
         }
+        consumeOAuthCallback(intent)
 
         setContent {
             BookmarkApp(
@@ -55,8 +88,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleSendIntent(intent)
-        intent.data?.let { handleDeepLink(it) }
+        // Not a recreate: a share delivered while the activity is alive is still handled once.
+        if (shouldHandleSendIntent(hasSavedState = false)) {
+            handleSendIntent(intent)
+        }
+        consumeOAuthCallback(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        handledOAuthCallbackUri?.let { outState.putString(HANDLED_OAUTH_CALLBACK_URI, it) }
     }
 
     override fun onResume() {
@@ -101,6 +142,20 @@ class MainActivity : ComponentActivity() {
         val ingestedNow = bookmarkViewModel.captureSharedText(payload)
         val message = if (ingestedNow) "Saved to Curio" else "Sign in to Curio to finish saving"
         CurioNotifier.notify(this, message)
+    }
+
+    /**
+     * Exchanges a callback that [shouldExchangeOAuthCallback] accepts, then records its string
+     * so the next recreate does not exchange it again.
+     */
+    private fun consumeOAuthCallback(intent: Intent?) {
+        val data = intent?.data ?: return
+        val identity = data.toString()
+        if (!shouldExchangeOAuthCallback(data.scheme, data.host, identity, handledOAuthCallbackUri)) {
+            return
+        }
+        handleDeepLink(data)
+        handledOAuthCallbackUri = identity
     }
 
     private fun handleDeepLink(uri: Uri) {
