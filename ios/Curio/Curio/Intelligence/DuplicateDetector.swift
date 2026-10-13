@@ -107,24 +107,32 @@ enum DuplicateDetector {
                 byURL[url, default: []].append(index)
             }
         }
-        for group in bySource.values where group.count > 1 {
+        // Sorted keys keep a cut-short walk on the same groups every run.
+        for key in bySource.keys.sorted() {
+            guard let group = bySource[key], group.count > 1 else { continue }
             linkClique(group, consider: consider, stopped: stopped)
         }
-        for group in byURL.values where group.count > 1 {
+        for key in byURL.keys.sorted() {
+            guard let group = byURL[key], group.count > 1 else { continue }
             linkClique(group, consider: consider, stopped: stopped)
         }
 
-        let signatures = ordered.map { minHash(shingles(canonicalText($0.bookmark))) }
         var buckets: [String: [Int]] = [:]
         for index in ordered.indices {
+            let tokens = shingles(canonicalText(ordered[index].bookmark))
+            // Fewer than three words yields no shingles. Hashing that is all UInt64.max,
+            // so every short post would share one band and burn the comparison budget.
+            if tokens.isEmpty { continue }
+            let signature = minHash(tokens)
             for band in 0..<bandCount {
                 let start = band * rowsPerBand
-                let slice = signatures[index][start..<(start + rowsPerBand)]
+                let slice = signature[start..<(start + rowsPerBand)]
                 let key = "\(band):" + slice.map(String.init).joined(separator: ",")
                 buckets[key, default: []].append(index)
             }
         }
-        for group in buckets.values where group.count > 1 {
+        for key in buckets.keys.sorted() {
+            guard let group = buckets[key], group.count > 1 else { continue }
             let unique = Array(Set(group)).sorted()
             linkClique(unique, consider: consider, stopped: stopped)
             if cutShort { break }
@@ -148,7 +156,8 @@ enum DuplicateDetector {
                 for (index, _) in embedded {
                     byHost[hostKey(ordered[index].bookmark), default: []].append(index)
                 }
-                for group in byHost.values where group.count > 1 {
+                for key in byHost.keys.sorted() {
+                    guard let group = byHost[key], group.count > 1 else { continue }
                     let vectors = group.map { idx -> (String, [Float]) in
                         (ordered[idx].bookmark.id, usable(ordered[idx].embedding) ?? [])
                     }

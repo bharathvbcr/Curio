@@ -130,4 +130,114 @@ import Testing
                          sourceType: .ARXIV, sourceId: "  ")
         #expect(report([a, b]).clusters.isEmpty)
     }
+
+    /// Posts under three words have no shingles. They must not share an empty minhash bucket.
+    @Test func postsUnderThreeWordsDoNotSpendTheComparisonBudget() {
+        let marks = (0..<20).map { index -> Bookmark in
+            let text = ["", "hi", "two words"][index % 3]
+            return Bookmark(id: String(format: "s%03d", index), text: text, createdAt: Int64(index), userId: "u")
+        }
+        let result = DuplicateDetector.detect(marks.map { DuplicateItem(bookmark: $0, embedding: nil) }, options: fixedClock())
+        #expect(result.examinedPairs == 0)
+        #expect(result.clusters.isEmpty)
+        #expect(result.cutShort == false)
+    }
+
+    @Test func shortPostsLeaveRoomForALongNearDuplicate() throws {
+        let result = DuplicateDetector.detect(shortsPlusLongPair(), options: tightComparisonBudget())
+        #expect(result.examinedPairs == 1)
+        #expect(result.examinedPairs < 190)
+        #expect(result.cutShort == false)
+        let cluster = try #require(result.clusters.first { $0.memberIds == ["z-long-a", "z-long-b"] })
+        #expect(cluster.memberIds == ["z-long-a", "z-long-b"])
+    }
+
+    @Test func detectIsStableAcrossTwoRuns() {
+        let items = shortsPlusLongPair()
+        let options = tightComparisonBudget()
+        let first = DuplicateDetector.detect(items, options: options)
+        let second = DuplicateDetector.detect(items, options: options)
+        #expect(first == second)
+        #expect(first.clusters.isEmpty == false)
+    }
+
+    @Test func twoShortPostsWithTheSameSourceAreStillExact() throws {
+        let a = Bookmark(id: "a", text: "hi", createdAt: 1, userId: "u", sourceType: .ARXIV, sourceId: "2401.9")
+        let b = Bookmark(id: "b", text: "yo", createdAt: 2, userId: "u", sourceType: .ARXIV, sourceId: "2401.9")
+        let result = report([a, b])
+        let cluster = try #require(result.clusters.first)
+        #expect(cluster.isExact)
+        #expect(result.examinedPairs == 1)
+    }
+
+    @Test func threeWordPostsStillShareAMinhashBucket() throws {
+        let a = Bookmark(id: "a", text: "alpha beta gamma", createdAt: 1, userId: "u")
+        let b = Bookmark(id: "b", text: "alpha beta gamma", createdAt: 2, userId: "u")
+        let result = report([a, b])
+        #expect(result.examinedPairs == 1)
+        #expect(result.clusters.count == 1)
+        #expect(result.clusters.first?.isExact == false)
+    }
+
+    /// Above `exhaustiveCap` a cross-host quote is not reported unless source, normalized URL,
+    /// or minhash also pairs them. A quote is never an exact merge: linking it can chain
+    /// unrelated posts, and past the cap the embedding pass only searches inside one host.
+    @Test func crossHostQuoteAboveExhaustiveCapIsNotClustered() {
+        let originalId = "qorig1790009001"
+        let quoteId = "qresp1790009002"
+        var marks: [Bookmark] = (0..<199).map { index in
+            Bookmark(
+                id: String(format: "fill%04d", index),
+                text: "x",
+                createdAt: Int64(index),
+                userId: "u",
+                url: "https://h\(index).example/item/\(index)"
+            )
+        }
+        marks.append(Bookmark(
+            id: originalId, text: "yo", createdAt: 1_000, userId: "u",
+            url: "https://alpha.test/only"
+        ))
+        marks.append(Bookmark(
+            id: quoteId, text: "no", createdAt: 1_001, userId: "u",
+            url: "https://beta.test/status/\(originalId)"
+        ))
+        let items = marks.enumerated().map { index, mark in
+            var vector = [Float](repeating: 0, count: marks.count)
+            vector[index] = 1
+            return DuplicateItem(bookmark: mark, embedding: vector)
+        }
+        var options = fixedClock()
+        options.exhaustiveCap = 200
+        let result = DuplicateDetector.detect(items, options: options)
+        #expect(marks.count == 201)
+        #expect(result.clusters.contains { cluster in
+            cluster.memberIds.contains(originalId) && cluster.memberIds.contains(quoteId)
+        } == false)
+        #expect(result.examinedPairs == 0)
+    }
+
+    private func fixedClock() -> DuplicateDetector.Options {
+        var options = DuplicateDetector.Options()
+        options.timeBudget = 30
+        options.now = { Date(timeIntervalSince1970: 1_700_000_000) }
+        return options
+    }
+
+    private func tightComparisonBudget() -> DuplicateDetector.Options {
+        var options = fixedClock()
+        options.maxComparisons = 5
+        return options
+    }
+
+    /// Twenty short posts sort ahead of the long pair, so an all-max band would be walked first.
+    private func shortsPlusLongPair() -> [DuplicateItem] {
+        var marks = (0..<20).map { index -> Bookmark in
+            let text = ["", "hi", "two words"][index % 3]
+            return Bookmark(id: String(format: "s%03d", index), text: text, createdAt: Int64(index), userId: "u")
+        }
+        marks.append(Bookmark(id: "z-long-a", text: Self.longText, createdAt: 100, userId: "u"))
+        marks.append(Bookmark(id: "z-long-b", text: Self.longText + " again", createdAt: 101, userId: "u"))
+        return marks.map { DuplicateItem(bookmark: $0, embedding: nil) }
+    }
 }
