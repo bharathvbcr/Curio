@@ -67,3 +67,89 @@ struct PendingShareQueue: @unchecked Sendable {
         return next
     }
 }
+
+/// What the share extension may enqueue. Pure: no UIKit, no logging, no App Group I/O.
+///
+/// A loaded string is kept only when it is plain text (no URL scheme) or an `http`/`https` URL
+/// with a non-empty host. The saved text is the trimmed input — scheme and host are inspected,
+/// never rewritten. `file`, `data`, `javascript`, and every other scheme are dropped.
+enum ShareIntake {
+    /// Stable `NSError` domain for `cancelRequest(withError:)`. Not a payload key.
+    static let cancelErrorDomain = "CurioShare"
+    /// `nothingSavedError()` code. The description is the user-facing text; the code is not a wire key.
+    static let nothingSavedCode = 1
+
+    enum Piece: Equatable, Sendable {
+        /// A loaded URL `absoluteString` or plain-text string, before accept/reject.
+        case text(String)
+        /// The provider load failed (including a URL load whose plain-text fallback also failed).
+        case failed
+    }
+
+    enum Outcome: Equatable, Sendable {
+        /// Enqueue this payload, then `completeRequest`.
+        case save(String)
+        /// Enqueue nothing and cancel. Do not `completeRequest`.
+        case refuse
+    }
+
+    /// `true` when `raw`, after trimming, may be queued. Returns the trimmed original, not a
+    /// normalized URL.
+    static func acceptedText(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // No scheme (or not a URL) is plain text the app already accepts, including a sentence
+        // that merely mentions a link. A scheme keeps the string only for http(s) with a host.
+        guard let url = URL(string: trimmed), let scheme = url.scheme, !scheme.isEmpty else {
+            return trimmed
+        }
+        switch scheme.lowercased() {
+        case "http", "https":
+            guard let host = url.host, !host.isEmpty else { return nil }
+            return trimmed
+        default:
+            return nil
+        }
+    }
+
+    /// Trim, drop empties and rejected links, order-preserving distinct, join with newline, trim.
+    /// One copy of the Android `handleSendIntent` pipeline, shared with the extension.
+    static func assemble(_ fragments: [String]) -> String? {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for raw in fragments {
+            guard let trimmed = acceptedText(raw) else { continue }
+            guard seen.insert(trimmed).inserted else { continue }
+            ordered.append(trimmed)
+        }
+        let payload = ordered.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return payload.isEmpty ? nil : payload
+    }
+
+    /// Accepts pieces in order. `.save` when at least one fragment remains. `.refuse` when nothing
+    /// accepted remains (a failure, a rejected link, or no pieces). The extension calls this only
+    /// when the share offered at least one provider; an empty offer completes without enqueue and
+    /// does not come through here.
+    static func decide(_ pieces: [Piece]) -> Outcome {
+        var raws: [String] = []
+        raws.reserveCapacity(pieces.count)
+        for piece in pieces {
+            if case .text(let raw) = piece {
+                raws.append(raw)
+            }
+        }
+        guard let payload = assemble(raws) else { return .refuse }
+        return .save(payload)
+    }
+
+    /// Cancel error when nothing was saved. `userInfo` carries the description only — never the
+    /// shared text or a URL.
+    static func nothingSavedError() -> NSError {
+        NSError(
+            domain: cancelErrorDomain,
+            code: nothingSavedCode,
+            userInfo: [NSLocalizedDescriptionKey: "Nothing was saved."]
+        )
+    }
+}
