@@ -7,6 +7,7 @@ import Accelerate
 /// (CONVENTIONS §1). Determinism rules (CONVENTIONS §10):
 /// - cosine on L2-normalised vectors; differing-dimension vectors score `0` (also guards against
 ///   mixing cloud and on-device embeddings of different sizes);
+/// - any non-finite component, or a non-finite dot/norm/denominator/result, scores `0`;
 /// - `denom < 1e-10` → `0`;
 /// - `[Float] ⇄ Data` is **explicit little-endian** (`UInt32(bitPattern:).littleEndian`), byte-stable
 ///   and consistent across read/write.
@@ -15,8 +16,8 @@ import Accelerate
 /// score `>= minSimilarity`, evicting the smallest when full, then return sorted descending by score.
 enum VectorSearch {
 
-    /// Cosine similarity. Returns `0` for differing dimensions or a near-zero denominator.
-    /// Port of `cosineSimilarity(a:b:)`.
+    /// Cosine similarity. Returns `0` for differing dimensions, a non-finite component or
+    /// aggregate, or a near-zero denominator. Port of `cosineSimilarity(a:b:)`.
     static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         if a.count != b.count { return 0 }
         if a.isEmpty { return 0 }
@@ -28,26 +29,44 @@ enum VectorSearch {
         vDSP_svesq(a, 1, &normA, vDSP_Length(a.count))
         vDSP_svesq(b, 1, &normB, vDSP_Length(b.count))
         let denom = sqrt(normA) * sqrt(normB)
-        return denom < 1e-10 ? 0 : dot / denom
+        // A NaN or infinity component makes `dot` or a sum of squares non-finite (vDSP
+        // propagates both, including NaN*0). `denom < 1e-10` is false for NaN, so that
+        // test is not enough — reject before the division. Exponent bits are the `isFinite`
+        // predicate without a second pass over the components.
+        let mask = nonFiniteExponent
+        let left = UInt64((dot.bitPattern & mask) ^ mask) * UInt64((normA.bitPattern & mask) ^ mask)
+        let right = UInt64((normB.bitPattern & mask) ^ mask) * UInt64((denom.bitPattern & mask) ^ mask)
+        if left == 0 || right == 0 || denom < 1e-10 { return 0 }
+        return dot / denom
     }
 
     /// Dot product for same-dimension vectors (used after L2 normalization → cosine).
+    /// Returns `0` for differing dimensions or a non-finite component or sum.
     static func dotProduct(_ a: [Float], _ b: [Float]) -> Float {
         if a.count != b.count { return 0 }
         var dot: Float = 0
         vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(a.count))
-        return dot
+        return isFiniteNumber(dot) ? dot : 0
     }
 
-    /// L2-normalised copy; nil when the vector is empty or near-zero.
+    /// L2-normalised copy; nil when the vector is empty, non-finite, or near-zero.
     static func normalizeL2(_ v: [Float]) -> [Float]? {
         if v.isEmpty { return nil }
         var norm: Float = 0
         vDSP_svesq(v, 1, &norm, vDSP_Length(v.count))
+        if !isFiniteNumber(norm) { return nil }
         let d = sqrt(norm)
-        if d < 1e-10 { return nil }
+        if !isFiniteNumber(d) || d < 1e-10 { return nil }
         return v.map { $0 / d }
     }
+
+    /// Same predicate as `FloatingPoint.isFinite`: exponent bits are not all ones.
+    @inline(__always)
+    private static func isFiniteNumber(_ value: Float) -> Bool {
+        (value.bitPattern & nonFiniteExponent) != nonFiniteExponent
+    }
+
+    private static let nonFiniteExponent: UInt32 = 0x7f80_0000
 
     /// Default cosine floor below which a candidate is considered irrelevant to the query.
     /// Port of `const val DEFAULT_MIN_SIMILARITY = 0.30f`.
@@ -77,6 +96,9 @@ enum VectorSearch {
         var heap = MinScoreHeap(capacity: max(k + 1, 1))
         for (id, emb) in candidates {
             let score = cosineSimilarity(query, emb)
+            // Skip before the heap test. `score < minSimilarity` is false for NaN, and
+            // `heap.count < k` would then offer that id while the heap still has room.
+            if !isFiniteNumber(score) { continue }
             if score < minSimilarity { continue }
             // Kotlin: `heap.size < k || score > (heap.peek()?.second ?: Float.MIN_VALUE)`.
             // Float.MIN_VALUE in Kotlin is the smallest POSITIVE float, not -inf; reproduce exactly.

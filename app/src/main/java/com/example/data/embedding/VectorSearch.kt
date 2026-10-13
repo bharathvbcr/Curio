@@ -6,33 +6,41 @@ import kotlin.math.sqrt
 
 object VectorSearch {
 
+    /** Returns 0 for mismatched lengths, any non-finite component or aggregate, or a near-zero denominator. */
     fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
         if (a.size != b.size) return 0f
         var dot = 0f; var normA = 0f; var normB = 0f
         for (i in a.indices) {
-            dot += a[i] * b[i]
-            normA += a[i] * a[i]
-            normB += b[i] * b[i]
+            val ai = a[i]
+            val bi = b[i]
+            dot += ai * bi
+            normA += ai * ai
+            normB += bi * bi
         }
+        // A NaN or infinity component makes `dot` or a sum of squares non-finite.
+        // `denom < 1e-10` is false for NaN, so reject that before the division.
+        if (!dot.isFinite() || !normA.isFinite() || !normB.isFinite()) return 0f
         val denom = sqrt(normA) * sqrt(normB)
-        return if (denom < 1e-10f) 0f else dot / denom
+        if (!denom.isFinite() || denom < 1e-10f) return 0f
+        return dot / denom
     }
 
-    /** Dot product for same-dimension vectors (used after L2 normalization → cosine). */
+    /** Dot product for same-dimension vectors (used after L2 normalization → cosine). Returns 0 when non-finite. */
     fun dotProduct(a: FloatArray, b: FloatArray): Float {
         if (a.size != b.size) return 0f
         var dot = 0f
         for (i in a.indices) dot += a[i] * b[i]
-        return dot
+        return if (dot.isFinite()) dot else 0f
     }
 
-    /** L2-normalised copy; null when the vector is empty or near-zero. */
+    /** L2-normalised copy; null when the vector is empty, non-finite, or near-zero. */
     fun normalizeL2(v: FloatArray): FloatArray? {
         if (v.isEmpty()) return null
         var norm = 0f
         for (x in v) norm += x * x
+        if (!norm.isFinite()) return null
         val d = sqrt(norm)
-        if (d < 1e-10f) return null
+        if (!d.isFinite() || d < 1e-10f) return null
         return FloatArray(v.size) { i -> v[i] / d }
     }
 
@@ -62,6 +70,9 @@ object VectorSearch {
         val heap = java.util.PriorityQueue<Pair<String, Float>>(maxOf(k + 1, 1), compareBy { it.second })
         for ((id, emb) in candidates) {
             val score = cosineSimilarity(query, emb)
+            // Skip before the heap test. `score < minSimilarity` is false for NaN, and a
+            // non-full heap would then offer that id.
+            if (!score.isFinite()) continue
             if (score < minSimilarity) continue
             if (heap.size < k || score > (heap.peek()?.second ?: Float.MIN_VALUE)) {
                 heap.offer(Pair(id, score))
