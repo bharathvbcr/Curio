@@ -53,8 +53,7 @@ final class DigestController {
             guard let self else { return }
             self.digestState = .loading
             self.liveActivityManager?.taskStarted(.digest)
-            let cutoff = Self.nowMillis() - Self.digestWindowMs
-            let recent = self.rawBookmarks().filter { $0.createdAt >= cutoff }
+            let recent = Self.recentSaves(self.rawBookmarks(), now: Self.nowMillis())
             if recent.isEmpty {
                 self.digestState = .empty("No saves in the last 7 days — come back after you've bookmarked something new.")
                 self.liveActivityManager?.taskFinished(.digest)
@@ -100,6 +99,13 @@ final class DigestController {
     func close() {
         generateTask?.cancel()
         generateTask = nil
+    }
+
+    /// The saves of the last 7 days at `now`. "Saved" is `addedAt` (when the user bookmarked it),
+    /// not the post's `createdAt`. Port of `DigestController.recentSaves` (`DigestController.kt:70`).
+    static func recentSaves(_ all: [Bookmark], now: Int64) -> [Bookmark] {
+        let cutoff = now - digestWindowMs
+        return all.filter { $0.addedAt >= cutoff }
     }
 
     /// `System.currentTimeMillis()` — Unix epoch milliseconds.

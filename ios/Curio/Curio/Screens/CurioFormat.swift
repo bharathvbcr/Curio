@@ -103,6 +103,20 @@ enum CurioFormat {
         return formatted.isEmpty ? "Just now" : formatted
     }
 
+    // MARK: - Date-added labels
+
+    /// Card handle fallback when there is no handle or category. Port of the
+    /// `append("saved · ${formatEpoch(bookmark.addedAt)}")` branch in `CurioPostCard.kt`.
+    static func savedHandleFallback(_ b: Bookmark) -> String {
+        "saved · \(formatEpoch(b.addedAt))"
+    }
+
+    /// `"<source> · saved <relative>"` (Insights rediscover rows) or, with `savedLabel` false, the
+    /// bare `"<source> · <relative>"` (detail-sheet header). Both show the date the user saved it.
+    static func sourceSavedLine(_ b: Bookmark, savedLabel: Bool) -> String {
+        "\(sourceDisplayName(b)) · \(savedLabel ? "saved " : "")\(relativeTime(b.addedAt))"
+    }
+
     // MARK: - Author / source display
 
     /// Display name for the post — the real tweet author when known, else the source. Port of
