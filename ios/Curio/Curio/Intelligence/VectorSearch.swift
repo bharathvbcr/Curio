@@ -93,6 +93,9 @@ enum VectorSearch {
         k: Int = 15,
         minSimilarity: Float = DEFAULT_MIN_SIMILARITY
     ) -> [(String, Float)] {
+        // `score < NaN` is false, and `score < -inf` is false for every finite score.
+        // A non-finite floor therefore matches nothing. `+inf` already excludes every finite score.
+        if !isFiniteNumber(minSimilarity) { return [] }
         var heap = MinScoreHeap(capacity: max(k + 1, 1))
         for (id, emb) in candidates {
             let score = cosineSimilarity(query, emb)

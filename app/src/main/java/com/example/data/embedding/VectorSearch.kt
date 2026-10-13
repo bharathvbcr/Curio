@@ -67,6 +67,9 @@ object VectorSearch {
         k: Int = 15,
         minSimilarity: Float = DEFAULT_MIN_SIMILARITY
     ): List<Pair<String, Float>> {
+        // `score < NaN` is false, and `score < -inf` is false for every finite score.
+        // A non-finite floor therefore matches nothing. `+inf` already excludes every finite score.
+        if (!minSimilarity.isFinite()) return emptyList()
         val heap = java.util.PriorityQueue<Pair<String, Float>>(maxOf(k + 1, 1), compareBy { it.second })
         for ((id, emb) in candidates) {
             val score = cosineSimilarity(query, emb)
