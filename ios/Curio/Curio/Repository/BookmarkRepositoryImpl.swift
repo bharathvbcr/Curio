@@ -95,7 +95,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         /// Firebase (mock backend in this build) call bound — never blocks the X sync.
         static let firebaseTimeoutMs: Int64 = 15_000
         /// Prefix for IDs of manually-added bookmarks (not from the X API).
-        static let manualBookmarkPrefix = "manual_"
+        static let manualBookmarkPrefix = SweepableRow.manualIdPrefix
         /// Prefix for IDs of user-created Spaces.
         static let spaceIdPrefix = "space_"
         /// Maximum characters in the extracted title snippet.

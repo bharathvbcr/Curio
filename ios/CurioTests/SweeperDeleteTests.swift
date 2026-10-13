@@ -156,6 +156,40 @@ struct SweepableRowTests {
         #expect(try await fx.store.deleteIfStillSweepable(id: "missing", url: "https://example.com/a") == nil)
     }
 
+    // MARK: byte-for-byte parity with Android's SQL
+
+    /// Android: `SUBSTR(id, 1, LENGTH('manual_')) <> 'manual_'`, a BINARY comparison. An id that
+    /// continues `_` with a combining mark starts with the bytes of `manual_`, but Swift's
+    /// Character-wise `hasPrefix` sees the grapheme `_` + U+0301 as a different Character.
+    @Test func manualPrefixIsComparedByCodeUnitsNotCharacters() {
+        let id = "manual_\u{0301}x"
+        #expect(!id.hasPrefix(SweepableRow.manualIdPrefix), "Character-wise prefix disagrees (premise)")
+        #expect(id.utf8.starts(with: SweepableRow.manualIdPrefix.utf8))
+        #expect(!SweepableRow.isSweepable(row(id)), "bytewise it is a manual row, so it is never swept")
+        #expect(SweepableRow.isSweepable(row("manual\u{0301}_x")), "a mark after 'manual' breaks the byte prefix")
+    }
+
+    /// Android: `AND url = :url`, binary. Canonically equivalent but not byte-equal URLs are
+    /// different rows to SQLite, and Swift's `==` would call them equal.
+    @Test func urlMatchIsBinaryNotCanonicalEquivalence() async throws {
+        let fx = try RepoFixture()
+        let precomposed = "https://example.com/caf\u{00E9}"
+        let decomposed = "https://example.com/cafe\u{0301}"
+        #expect(precomposed == decomposed, "canonically equal (premise)")
+        try await fx.store.insertBookmarks([row("1", url: precomposed)])
+
+        #expect(try await fx.store.deleteIfStillSweepable(id: "1", url: decomposed) == nil)
+        #expect(await fx.store.getBookmarkById(id: "1") != nil, "a canonically-equal URL must not delete the row")
+        #expect(try await fx.store.deleteIfStillSweepable(id: "1", url: precomposed)?.id == "1")
+    }
+
+    @Test func theManualIdPrefixHasOneDefinition() async throws {
+        let fx = try RepoFixture()
+        let added = try await fx.repo.addBookmark(userId: "u", text: "typed by hand")
+        #expect(added.id.utf8.starts(with: SweepableRow.manualIdPrefix.utf8))
+        #expect(!SweepableRow.isSweepable(added))
+    }
+
     @Test func aFailedSaveThrowsAndKeepsTheRow() async throws {
         let fx = try RepoFixture()
         try await fx.store.insertBookmarks([row()])

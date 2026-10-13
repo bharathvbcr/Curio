@@ -358,7 +358,7 @@ actor BookmarkStore {
     /// (`BookmarkDao.kt:127`). Returns the removed row (nil when nothing was removed).
     func deleteIfStillSweepable(id: String, url: String) throws -> Bookmark? {
         try atomically {
-            guard let row = try firstModel(id: id), row.url == url else { return nil }
+            guard let row = try firstModel(id: id), SweepableRow.urlMatches(row.url, url) else { return nil }
             let current = row.toDomain()
             guard SweepableRow.isSweepable(current) else { return nil }
             modelContext.delete(row)

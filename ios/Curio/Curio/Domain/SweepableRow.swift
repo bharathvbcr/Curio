@@ -22,12 +22,22 @@ enum SweepableRow {
         return value.unicodeScalars.allSatisfy { blankScalars.contains($0) }
     }
 
-    /// `isFavorite = 0 AND isSavedForLater = 0 AND blank(notes) AND blank(spaceId) AND id NOT LIKE 'manual_%'`.
+    /// `isFavorite = 0 AND isSavedForLater = 0 AND blank(notes) AND blank(spaceId) AND
+    /// SUBSTR(id, 1, LENGTH('manual_')) <> 'manual_'`. The prefix is compared by UTF-8 bytes, as
+    /// SQLite's BINARY collation does; Swift's `hasPrefix` compares Characters and would miss
+    /// `manual_` followed by a combining mark.
     static func isSweepable(_ bookmark: Bookmark) -> Bool {
         !bookmark.isFavorite
             && !bookmark.isSavedForLater
             && isBlank(bookmark.notes)
             && isBlank(bookmark.spaceId)
-            && !bookmark.id.hasPrefix(manualIdPrefix)
+            && !bookmark.id.utf8.starts(with: manualIdPrefix.utf8)
+    }
+
+    /// Android's `url = :url` (BINARY): byte equality, not Swift `==`, which treats canonically
+    /// equivalent strings (precomposed vs decomposed `é`) as equal. Guards an irreversible delete.
+    static func urlMatches(_ stored: String?, _ probed: String) -> Bool {
+        guard let stored else { return false }
+        return stored.utf8.elementsEqual(probed.utf8)
     }
 }
