@@ -23,8 +23,8 @@ import os
 ///
 /// **`completeLogin` is the ONE auth path that throws** (CONVENTIONS §3): it collapses Kotlin
 /// `Result<Unit>` to `async throws`. A failure before `saveTokens` resets to `.signedOut`. A
-/// `saveTokens` failure re-reads the stored user id and publishes `.signedIn` for that restored
-/// account, or `.signedOut` when none remains, then throws `AuthError.exchangeFailed`.
+/// `saveTokens` failure re-reads the stored user id and access token and publishes `.signedIn`
+/// only when both remain, or `.signedOut` otherwise, then throws `AuthError.exchangeFailed`.
 ///
 /// `final class` (not `actor`) — its only mutable state is the thread-safe `CurrentValueSubject`;
 /// `Sendable` because it crosses actor boundaries (it conforms to `AuthRepository: Sendable`).
@@ -129,8 +129,9 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
     /// Exchanges the auth `code` (with the original `codeVerifier`) for tokens, fetches the user
     /// identity, persists everything, and publishes `.signedIn`. Throws `AuthError.exchangeFailed`
     /// on failure. Exchange and profile failures still reset to `.signedOut`. A `saveTokens`
-    /// failure publishes the account rollback left in the store, or `.signedOut` when no user id
-    /// remains. `CancellationError` is rethrown.
+    /// failure publishes the account rollback left in the store only when that account still has
+    /// a user id and a non-empty access token. Otherwise it publishes `.signedOut`.
+    /// `CancellationError` is rethrown.
     func completeLogin(code: String, codeVerifier: String) async throws {
         sessionEpoch.bump()
         authStateSubject.send(.signingIn)
@@ -177,6 +178,7 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
             Self.logger.error("Token exchange failed")
             let restored = FailedSaveSession.authState(
                 userId: await tokenStore.getUserId(),
+                accessToken: await tokenStore.getAccessToken(),
                 username: await tokenStore.getUsername(),
                 name: await tokenStore.getName()
             )
@@ -210,12 +212,16 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
     }
 }
 
-/// Session to publish when `saveTokens` throws. `userId` is whatever rollback left in the
-/// store; username and name are that stored profile, not the sign-in that just failed.
-/// A blank id is treated as signed out so a session is never published without an identity.
+/// Session to publish when `saveTokens` throws. `userId` and `accessToken` are whatever the
+/// store still holds; username and name are that stored profile, not the sign-in that just failed.
+/// A blank id, or an access token that is missing or empty, is signed out. A leftover user id
+/// with no access token must not look signed in.
 enum FailedSaveSession {
-    static func authState(userId: String?, username: String?, name: String?) -> AuthState {
+    static func authState(userId: String?, accessToken: String?, username: String?, name: String?) -> AuthState {
         guard let userId, !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .signedOut
+        }
+        guard let accessToken, !accessToken.isEmpty else {
             return .signedOut
         }
         return .signedIn(userId: userId, username: username, name: name)
