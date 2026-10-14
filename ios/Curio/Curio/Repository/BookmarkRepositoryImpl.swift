@@ -1313,11 +1313,12 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         return Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
-    /// Extracts the first URL and a title snippet from free text. Byte-faithful port of the Kotlin
-    /// `extractUrlAndTitle` — the SAME regex `https?://[a-zA-Z0-9.-]+(?:/[^\s]*)?`, the SAME
-    /// `substringBefore`/`take(50)`/`"..."` ellipsis, and the SAME `"Curio Saved Link"` fallback.
+    /// Extracts the first URL and a title snippet from free text. The URL comes from
+    /// [CapturedLink.first] (Kotlin `firstCapturedLink`). The title is still the text before that
+    /// URL: `take(50)` plus `"..."` when it is longer, or `"Curio Saved Link"` when the URL is
+    /// the whole note.
     private func extractUrlAndTitle(_ text: String) -> (title: String?, url: String?) {
-        let url = Self.firstUrl(in: text)
+        let url = CapturedLink.first(in: text)
         let title: String?
         if let url {
             let before = String(text[..<(text.range(of: url)?.lowerBound ?? text.startIndex)])
@@ -1334,22 +1335,6 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         }
         return (title, url)
     }
-
-    /// First HTTP(S) URL in `text` using the exact Kotlin pattern. `NSRegularExpression` with the
-    /// identical pattern keeps the match byte-stable.
-    private static func firstUrl(in text: String) -> String? {
-        // Pattern identical to Kotlin: "https?://[a-zA-Z0-9.-]+(?:/[^\\s]*)?"
-        guard let regex = urlRegex else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: range),
-              let swiftRange = Range(match.range, in: text) else {
-            return nil
-        }
-        return String(text[swiftRange])
-    }
-
-    private static let urlRegex: NSRegularExpression? =
-        try? NSRegularExpression(pattern: "https?://[a-zA-Z0-9.-]+(?:/[^\\s]*)?", options: [])
 
     /// Current Unix epoch milliseconds (`System.currentTimeMillis()` analogue).
     private static func nowMillis() -> Int64 {

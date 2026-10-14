@@ -647,13 +647,9 @@ enum MacDeskLibrary {
         return trimmed
     }
 
-    /// First http(s) URL in `text`, by the same pattern the repository uses to fill `Bookmark.url`.
+    /// First http(s) URL in `text`. Same rule as the repository uses to fill `Bookmark.url`.
     static func firstURL(in text: String) -> String? {
-        let pattern = "https?://[a-zA-Z0-9.-]+(?:/[^\\s]*)?"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
-              let range = Range(match.range, in: text) else { return nil }
-        return String(text[range])
+        CapturedLink.first(in: text)
     }
 
     /// The canonical "is this link already saved?" check, shared by the desk's add field and the
