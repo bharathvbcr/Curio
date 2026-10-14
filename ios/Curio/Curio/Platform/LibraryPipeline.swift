@@ -43,17 +43,20 @@ struct PipelineClock: Sendable {
 enum LibraryPipeline {
     /// Total time a run may spend resolving sources, retry sleeps included.
     static let defaultResolveBudget: Duration = .seconds(120)
+    /// Total time a run may spend embedding. Independent of `defaultResolveBudget`.
+    static let defaultEmbedBudget: Duration = .seconds(120)
 
     static func run(
         userId: String,
         repository: BookmarkRepository,
         bookmarks: [Bookmark],
         resolve: @escaping @Sendable (Bookmark) async -> SourceInfo?,
-        embed: @escaping @Sendable (Bookmark) async -> [Float]?,
+        embed: @escaping @Sendable (Bookmark) async throws -> [Float]?,
         modelReady: Bool,
         cloudKeySet: Bool,
         limit: Int = 25,
         resolveBudget: Duration = defaultResolveBudget,
+        embedBudget: Duration = defaultEmbedBudget,
         clock: PipelineClock = .system,
         onStage: (@Sendable (String) -> Void)? = nil
     ) async -> LibraryPipelineReport {
@@ -110,14 +113,30 @@ enum LibraryPipeline {
                 onStage?("Embedding")
                 report.stage = "Embedding"
                 let pending = await repository.getAllUnembedded(userId: userId)
-                for bookmark in pending.prefix(cap) {
+                let embedStarted = clock.now()
+                embedLoop: for bookmark in pending.prefix(cap) {
                     try Task.checkCancellation()
-                    guard let vector = await embed(bookmark) else {
-                        report.failures += 1
-                        continue
+                    let remaining = embedBudget - (clock.now() - embedStarted)
+                    let outcome: EmbedOutcome
+                    if remaining > .zero {
+                        outcome = try await embedWithin(remaining, bookmark: bookmark, clock: clock, embed: embed)
+                    } else {
+                        break
                     }
-                    await repository.updateEmbedding(id: bookmark.id, embedding: VectorSearch.floatArrayToData(vector))
-                    report.embedded += 1
+                    switch outcome {
+                    case .outOfTime:
+                        // Unfinished embeds are not source lookups, so they must not bump `unprocessed`.
+                        break embedLoop
+                    case .failed:
+                        report.failures += 1
+                    case let .finished(vector):
+                        guard let vector else {
+                            report.failures += 1
+                            continue
+                        }
+                        await repository.updateEmbedding(id: bookmark.id, embedding: VectorSearch.floatArrayToData(vector))
+                        report.embedded += 1
+                    }
                 }
             }
 
@@ -185,6 +204,70 @@ enum LibraryPipeline {
                 group.cancelAll()
                 break
             }
+            return outcome
+        }
+    }
+
+    private enum EmbedOutcome: Sendable {
+        case finished([Float]?)
+        case failed
+        case outOfTime
+    }
+
+    private enum EmbedRaced: Sendable {
+        case embedded([Float]?)
+        case failed
+        case expired
+        case timerStopped
+        case cancelled
+    }
+
+    /// Races one embed against the embed budget the same way `resolveWithin` races a resolve.
+    /// The clock sleep losing (`timerStopped`) is the embed finishing, not the budget running out.
+    /// Cancelling the embed child because the budget won is unfinished work, not a caller cancel.
+    private static func embedWithin(
+        _ remaining: Duration,
+        bookmark: Bookmark,
+        clock: PipelineClock,
+        embed: @escaping @Sendable (Bookmark) async throws -> [Float]?
+    ) async throws -> EmbedOutcome {
+        try await withThrowingTaskGroup(of: EmbedRaced.self) { group in
+            group.addTask {
+                do {
+                    return .embedded(try await embed(bookmark))
+                } catch is CancellationError {
+                    return .cancelled
+                } catch {
+                    return .failed
+                }
+            }
+            group.addTask {
+                do {
+                    try await clock.sleep(remaining)
+                    return .expired
+                } catch {
+                    return .timerStopped
+                }
+            }
+            var outcome = EmbedOutcome.finished(nil)
+            while let next = try await group.next() {
+                switch next {
+                case let .embedded(vector):
+                    outcome = .finished(vector)
+                case .failed:
+                    outcome = .failed
+                case .expired:
+                    outcome = .outOfTime
+                case .timerStopped:
+                    continue
+                case .cancelled:
+                    try Task.checkCancellation()
+                    outcome = .failed
+                }
+                group.cancelAll()
+                break
+            }
+            try Task.checkCancellation()
             return outcome
         }
     }

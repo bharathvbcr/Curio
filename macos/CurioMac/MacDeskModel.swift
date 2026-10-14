@@ -247,12 +247,17 @@ final class MacDeskModel {
     }
 
     func runPipeline() {
-        pipelineTask?.cancel()
+        let previous = pipelineTask
+        previous?.cancel()
         guard !signedInId.isEmpty else { return }
         let userId = signedInId
         let snapshot = bookmarks
+        // The cancelled run may still be inside mergeDuplicates. Wait for it to return before
+        // starting another, and do not clear pipelineTask while that run is still stopping.
         pipelineTask = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
+            guard !Task.isCancelled, self.signedInId == userId else { return }
             let report = await self.hooks.pipeline(snapshot, userId)
             guard !Task.isCancelled, self.signedInId == userId else { return }
             self.pipelineNote = report.subtitle

@@ -215,6 +215,117 @@ import Testing
         #expect(restored.first { $0.id == "a2" }?.isFavorite == true)
         #expect(restored.first { $0.id == "b2" }?.notes == "note-b")
     }
+
+    /// The second `runPipeline` cancels an embed that sleeps until cancelled. Its `mergeDuplicates`
+    /// must not start until that first task has returned, including a merge the first task already entered.
+    @Test @MainActor func aSecondPipelineDoesNotMergeUntilTheFirstTaskStops() async throws {
+        let repo = MergeProbeRepository()
+        let calls = Mutex(0)
+        let inFirst = Mutex(false)
+        let violation = Mutex(false)
+        let embedStarted = Mutex(false)
+        let mergeGate = EnterGate()
+        let defaults = UserDefaults(suiteName: "curio.desk.pipeline-flight." + UUID().uuidString)!
+        var hooks = DeskHooks(defaults: defaults)
+        hooks.pipeline = { _, _ in
+            let n = calls.withLock { $0 += 1; return $0 }
+            if n == 1 { inFirst.withLock { $0 = true } }
+            defer {
+                if n == 1 { inFirst.withLock { $0 = false } }
+            }
+            if n == 1 {
+                embedStarted.withLock { $0 = true }
+                try? await Task.sleep(for: .seconds(30))
+                await mergeGate.enter()
+            }
+            if n > 1, inFirst.withLock({ $0 }) {
+                violation.withLock { $0 = true }
+            }
+            _ = await repo.mergeDuplicates(keeperId: "k", duplicateIds: ["d"])
+            return LibraryPipelineReport()
+        }
+        let model = MacDeskModel(repository: repo, hooks: hooks)
+        model.signedInId = "u"
+        model.runPipeline()
+        try await waitUntil { embedStarted.withLock { $0 } }
+        model.runPipeline()
+        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        while ContinuousClock().now < deadline {
+            if violation.withLock({ $0 }) || repo.merges.withLock({ $0 }) > 0 { break }
+            await Task.yield()
+        }
+        #expect(violation.withLock { $0 } == false)
+        #expect(repo.merges.withLock { $0 } == 0)
+        await mergeGate.releaseAll()
+        try await waitUntil { repo.merges.withLock { $0 } >= 2 }
+        #expect(violation.withLock { $0 } == false)
+        #expect(repo.merges.withLock { $0 } == 2)
+    }
+
+    @Test @MainActor func aSecondReindexDoesNotStartAnotherPipeline() async throws {
+        let flight = LibraryReindexFlight()
+        let pipelines = Mutex(0)
+        let gate = EnterGate()
+        let first = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                pipelines.withLock { $0 += 1 }
+                await gate.enter()
+                return LibraryPipelineReport()
+            }
+        }
+        try await waitUntilEntered(gate, atLeast: 1)
+        let second = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                pipelines.withLock { $0 += 1 }
+                return LibraryPipelineReport()
+            }
+        }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pipelines.withLock { $0 } == 1)
+        #expect(flight.isInFlight)
+        await gate.releaseAll()
+        await first.value
+        await second.value
+        #expect(pipelines.withLock { $0 } == 1)
+        #expect(flight.isInFlight == false)
+    }
+
+    @Test @MainActor func reindexFlightClearsWhenTheRunIsCancelled() async throws {
+        let flight = LibraryReindexFlight()
+        let gate = EnterGate()
+        let task = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                await gate.enter()
+                return LibraryPipelineReport()
+            }
+        }
+        try await waitUntilEntered(gate, atLeast: 1)
+        #expect(flight.isInFlight)
+        task.cancel()
+        await gate.releaseAll()
+        await task.value
+        #expect(flight.isInFlight == false)
+    }
+
+    private func waitUntilEntered(_ gate: EnterGate, atLeast count: Int) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if await gate.enteredCount() >= count { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
+
+    @MainActor
+    private func waitUntil(_ ready: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if ready() { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
 }
 
 /// Records space identity. `createSpace` always mints a new id, matching the real repository.
@@ -375,6 +486,17 @@ class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
         OrganizeResult(autoFiled: 0, newSpaces: 0, suggestions: [])
     }
     func getAllUnembedded(userId: String) async -> [Bookmark] { [] }
+}
+
+/// Counts `mergeDuplicates` entries. The desk pipeline test uses this to see a second run start
+/// merging while the first task is still inside its hook.
+fileprivate final class MergeProbeRepository: UndoSpaceRepository, @unchecked Sendable {
+    fileprivate let merges = Mutex(0)
+
+    override func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
+        merges.withLock { $0 += 1 }
+        return await super.mergeDuplicates(keeperId: keeperId, duplicateIds: duplicateIds)
+    }
 }
 
 /// Parks inside `searchBookmarks` so a test can sign out or switch users before rows are delivered.
