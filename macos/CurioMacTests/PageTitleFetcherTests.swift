@@ -503,9 +503,10 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
     // MARK: adversarial
 
     /// Parks a resolver until the test resumes it. The continuation is stored before `isWaiting` flips.
+    /// Every waiter receives the same answer, so a retried lookup cannot hang the suite.
     private final class AddressGate: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<[String], Never>?
+        private var continuations: [CheckedContinuation<[String], Never>] = []
         private var value: [String]?
         private var waiting = false
 
@@ -517,7 +518,7 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
                     continuation.resume(returning: value)
                     return
                 }
-                self.continuation = continuation
+                self.continuations.append(continuation)
                 self.waiting = true
                 self.lock.unlock()
             }
@@ -533,10 +534,12 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         func resume(_ value: [String]) {
             lock.lock()
             self.value = value
-            let continuation = self.continuation
-            self.continuation = nil
+            let continuations = self.continuations
+            self.continuations = []
             lock.unlock()
-            continuation?.resume(returning: value)
+            for continuation in continuations {
+                continuation.resume(returning: value)
+            }
         }
     }
 
@@ -1135,5 +1138,673 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(250))
         #expect(TitleStubProtocol.hits("adv-cancel-hop.example") == 0)
         #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    // MARK: adversarial — redirect cancellation
+
+    /// `immediately`: cancel, then the blocked lookup returns 203.0.113.10.
+    /// `afterReturn`: the public answer is held until `title()` has returned without it.
+    private enum CancelRelease {
+        case immediately
+        case afterReturn
+    }
+
+    /// Hosts before `blockedIndex` are public redirects. That host stays parked in the resolver.
+    /// A follow shows up as a hit, including when the public answer arrives after cancel.
+    private func expectCancelDuringRedirect(
+        hosts: [String],
+        blockedIndex: Int,
+        release: CancelRelease
+    ) async throws {
+        #expect(blockedIndex > 0 && blockedIndex < hosts.count)
+        guard blockedIndex > 0, blockedIndex < hosts.count else { return }
+        let blocked = hosts[blockedIndex]
+        for index in hosts.indices {
+            let host = hosts[index]
+            if index >= blockedIndex {
+                TitleStubProtocol.serve(host, .page(status: 200, body: html("Secret")))
+            } else {
+                TitleStubProtocol.serve(host, .redirect(to: "https://\(hosts[index + 1])/secret"))
+            }
+        }
+        let gate = AddressGate()
+        let resolver = HostResolver { host in
+            if host == blocked { return await gate.wait() }
+            return ["203.0.113.10"]
+        }
+        let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let done = Mutex(false)
+        let started = ContinuousClock.now
+        let task = Task {
+            let title = await PageTitleFetcher.title(
+                for: "https://\(hosts[0])/start",
+                session: session,
+                resolver: resolver,
+                resolveTimeout: .seconds(20)
+            )
+            done.withLock { $0 = true }
+            return title
+        }
+        for _ in 0..<200 where !gate.isWaiting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gate.isWaiting, "\(blocked) lookup did not block")
+        for index in hosts.indices {
+            let hits = TitleStubProtocol.hits(hosts[index])
+            if index < blockedIndex {
+                #expect(hits == 1, "\(hosts[index]) hits \(hits) before cancel")
+            } else {
+                #expect(hits == 0, "\(hosts[index]) was requested before cancel")
+            }
+        }
+        task.cancel()
+        let answer = Mutex(false)
+        let releaseAnswer = {
+            let already = answer.withLock { released -> Bool in
+                if released { return true }
+                released = true
+                return false
+            }
+            if !already { gate.resume(["203.0.113.10"]) }
+        }
+        if release == .immediately {
+            releaseAnswer()
+        }
+        for _ in 0..<100 where !done.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let finishedBeforeAnswer = done.withLock { $0 }
+        if release == .afterReturn {
+            #expect(finishedBeforeAnswer, "\(blocked) title() stayed blocked after cancel")
+            if !finishedBeforeAnswer { releaseAnswer() }
+        }
+        let title = await task.value
+        #expect(title == nil, "\(blocked) returned \(title ?? "nil")")
+        for index in blockedIndex..<hosts.count {
+            #expect(TitleStubProtocol.hits(hosts[index]) == 0, "\(hosts[index]) hits when title() returned")
+        }
+        releaseAnswer()
+        try await Task.sleep(for: .milliseconds(250))
+        for index in blockedIndex..<hosts.count {
+            let hits = TitleStubProtocol.hits(hosts[index])
+            #expect(hits == 0, "\(hosts[index]) hits \(hits) after the late public answer")
+        }
+        #expect(resolver.calls(for: blocked) == 1, "\(blocked) was resolved \(resolver.calls(for: blocked)) times")
+        for index in 0..<blockedIndex {
+            #expect(resolver.calls(for: hosts[index]) == 1)
+            #expect(TitleStubProtocol.hits(hosts[index]) == 1, "\(hosts[index]) loaded more than once")
+        }
+        #expect(ContinuousClock.now - started < .seconds(4), "\(blocked) cancel did not finish")
+        session.invalidateAndCancel()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelDuringTheFirstRedirectHopLeavesTheNextHostUnrequested() async throws {
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c1-from.example", "adv2-c1-to.example"],
+            blockedIndex: 1,
+            release: .immediately
+        )
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c1b-from.example", "adv2-c1b-to.example"],
+            blockedIndex: 1,
+            release: .afterReturn
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelDuringTheSecondRedirectHopLeavesThatHostUnrequested() async throws {
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c2-h1.example", "adv2-c2-h2.example", "adv2-c2-h3.example"],
+            blockedIndex: 2,
+            release: .immediately
+        )
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c2b-h1.example", "adv2-c2b-h2.example", "adv2-c2b-h3.example"],
+            blockedIndex: 2,
+            release: .afterReturn
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelDuringTheThirdRedirectHopLeavesThatHostUnrequested() async throws {
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c3-h1.example", "adv2-c3-h2.example", "adv2-c3-h3.example", "adv2-c3-h4.example"],
+            blockedIndex: 3,
+            release: .immediately
+        )
+        try await expectCancelDuringRedirect(
+            hosts: ["adv2-c3b-h1.example", "adv2-c3b-h2.example", "adv2-c3b-h3.example", "adv2-c3b-h4.example"],
+            blockedIndex: 3,
+            release: .afterReturn
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func backToBackCancelThenPublicAnswerNeverRequestsTheHop() async throws {
+        for index in 0..<8 {
+            let from = "adv2-race-\(index)-from.example"
+            let to = "adv2-race-\(index)-to.example"
+            let gate = AddressGate()
+            let resolver = HostResolver { host in
+                if host == to { return await gate.wait() }
+                return ["203.0.113.10"]
+            }
+            TitleStubProtocol.serve(from, .redirect(to: "https://\(to)/secret"))
+            TitleStubProtocol.serve(to, .page(status: 200, body: html("Secret")))
+            let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+            let started = ContinuousClock.now
+            let task = Task {
+                await PageTitleFetcher.title(
+                    for: "https://\(from)/start",
+                    session: session,
+                    resolver: resolver,
+                    resolveTimeout: .seconds(20)
+                )
+            }
+            for _ in 0..<200 where !gate.isWaiting {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(gate.isWaiting, "iteration \(index) did not block")
+            #expect(TitleStubProtocol.hits(from) == 1)
+            #expect(TitleStubProtocol.hits(to) == 0)
+            task.cancel()
+            gate.resume(["203.0.113.10"])
+            let title = await task.value
+            #expect(title == nil)
+            #expect(TitleStubProtocol.hits(to) == 0, "iteration \(index) hit \(TitleStubProtocol.hits(to)) when title() returned")
+            try await Task.sleep(for: .milliseconds(250))
+            let hits = TitleStubProtocol.hits(to)
+            #expect(hits == 0, "iteration \(index) hit \(hits) after the late public answer")
+            #expect(TitleStubProtocol.hits(from) == 1, "iteration \(index) replayed the first host")
+            #expect(resolver.calls(for: to) == 1)
+            #expect(ContinuousClock.now - started < .seconds(3))
+            session.invalidateAndCancel()
+        }
+    }
+
+    /// The lookup ignores cancellation and answers only when resumed, after the 2s budget.
+    private func expectNoConnectAfterResolveTimeout(
+        hosts: [String],
+        blockedIndex: Int,
+        useDefaultTimeout: Bool
+    ) async throws {
+        #expect(!hosts.isEmpty && blockedIndex >= 0 && blockedIndex < hosts.count)
+        guard !hosts.isEmpty, blockedIndex >= 0, blockedIndex < hosts.count else { return }
+        let blocked = hosts[blockedIndex]
+        for index in hosts.indices {
+            let host = hosts[index]
+            if index >= blockedIndex || index == hosts.count - 1 {
+                TitleStubProtocol.serve(host, .page(status: 200, body: html("Secret")))
+            } else {
+                TitleStubProtocol.serve(host, .redirect(to: "https://\(hosts[index + 1])/secret"))
+            }
+        }
+        let gate = AddressGate()
+        let resolver = HostResolver { host in
+            if host == blocked || hosts.count == 1 { return await gate.wait() }
+            return ["203.0.113.10"]
+        }
+        let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 12)
+        let done = Mutex(false)
+        let started = ContinuousClock.now
+        let task = Task {
+            let title: String?
+            if useDefaultTimeout {
+                title = await PageTitleFetcher.title(
+                    for: "https://\(hosts[0])/start",
+                    session: session,
+                    resolver: resolver
+                )
+            } else {
+                title = await PageTitleFetcher.title(
+                    for: "https://\(hosts[0])/start",
+                    session: session,
+                    resolver: resolver,
+                    resolveTimeout: .seconds(2)
+                )
+            }
+            done.withLock { $0 = true }
+            return title
+        }
+        for _ in 0..<200 where !gate.isWaiting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gate.isWaiting, "\(blocked) lookup did not block")
+        // A refused redirect can still sit until the request timeout. The answer stays parked either way.
+        for _ in 0..<70 where !done.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let finishedBeforeAnswer = done.withLock { $0 }
+        let elapsed = ContinuousClock.now - started
+        for index in blockedIndex..<hosts.count {
+            #expect(TitleStubProtocol.hits(hosts[index]) == 0, "\(hosts[index]) connected before the late answer")
+        }
+        if !finishedBeforeAnswer { gate.resume(["203.0.113.10"]) }
+        let title = await task.value
+        #expect(title == nil, "\(blocked)")
+        #expect(finishedBeforeAnswer, "\(blocked) title() did not return before the resolver, elapsed \(elapsed)")
+        #expect(elapsed >= .milliseconds(1500), "\(blocked) returned in \(elapsed), before the 2s timeout")
+        #expect(elapsed < .seconds(8), "\(blocked) took \(elapsed)")
+        gate.resume(["203.0.113.10"])
+        try await Task.sleep(for: .milliseconds(250))
+        for index in blockedIndex..<hosts.count {
+            let hits = TitleStubProtocol.hits(hosts[index])
+            #expect(hits == 0, "\(hosts[index]) hits \(hits) after the post-timeout public answer")
+        }
+        if blockedIndex > 0 {
+            #expect(TitleStubProtocol.hits(hosts[0]) == 1)
+        }
+        session.invalidateAndCancel()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func resolverAnswerAfterTheTwoSecondTimeoutDoesNotConnect() async throws {
+        // Sequential so a failed expectation stays on this test's task. Each budget is the real 2s.
+        try await expectNoConnectAfterResolveTimeout(
+            hosts: ["adv2-to-init.example"],
+            blockedIndex: 0,
+            useDefaultTimeout: true
+        )
+        try await expectNoConnectAfterResolveTimeout(
+            hosts: ["adv2-to1-from.example", "adv2-to1-hop.example"],
+            blockedIndex: 1,
+            useDefaultTimeout: false
+        )
+        try await expectNoConnectAfterResolveTimeout(
+            hosts: ["adv2-to2-h1.example", "adv2-to2-h2.example", "adv2-to2-h3.example"],
+            blockedIndex: 2,
+            useDefaultTimeout: false
+        )
+        try await expectNoConnectAfterResolveTimeout(
+            hosts: ["adv2-to3-h1.example", "adv2-to3-h2.example", "adv2-to3-h3.example", "adv2-to3-h4.example"],
+            blockedIndex: 3,
+            useDefaultTimeout: false
+        )
+    }
+
+    @Test func literalPrivateHostsNeverReachTheResolverOrTheStub() async {
+        let seen = Mutex<[String]>([])
+        let resolver = HostResolver { host in
+            seen.withLock { $0.append(host) }
+            return ["203.0.113.10"]
+        }
+        let initials = [
+            "https://127.0.0.1/adv2-lit",
+            "https://10.0.0.1/adv2-lit",
+            "https://[::1]/adv2-lit",
+            "https://adv2-box.local/secret",
+        ]
+        for raw in initials {
+            let host = URL(string: raw)?.host
+            #expect(host != nil, "\(raw)")
+            if let host {
+                #expect(!PublicHostPolicy.isPublicHost(host), "\(host)")
+                TitleStubProtocol.serve(host, .page(status: 200, body: html("Secret")))
+            }
+            let title = await PageTitleFetcher.title(for: raw, session: stubSession(), resolver: resolver)
+            #expect(title == nil, "\(raw)")
+            if let host {
+                #expect(TitleStubProtocol.hits(host) == 0, "\(raw) reached the stub")
+                #expect(resolver.calls(for: host) == 0, "\(raw) was resolved")
+            }
+        }
+        #expect(resolver.callCount() == 0)
+
+        let redirects: [(from: String, to: String, host: String)] = [
+            ("adv2-lit-from-127.example", "https://127.0.0.1/adv2-redir", "127.0.0.1"),
+            ("adv2-lit-from-10.example", "https://10.0.0.1/adv2-redir", "10.0.0.1"),
+            ("adv2-lit-from-v6.example", "https://[::1]/adv2-redir", "::1"),
+            ("adv2-lit-from-local.example", "https://adv2-hop.local/secret", "adv2-hop.local"),
+        ]
+        for hop in redirects {
+            TitleStubProtocol.serve(hop.from, .redirect(to: hop.to))
+            TitleStubProtocol.serve(hop.host, .page(status: 200, body: html("Secret")))
+            let title = await PageTitleFetcher.title(
+                for: "https://\(hop.from)/start",
+                session: stubSession(),
+                resolver: resolver
+            )
+            #expect(title == nil, "\(hop.to)")
+            #expect(TitleStubProtocol.hits(hop.from) == 1, "\(hop.from)")
+            #expect(TitleStubProtocol.hits(hop.host) == 0, "\(hop.to) reached the stub")
+            #expect(resolver.calls(for: hop.host) == 0, "\(hop.host) was resolved")
+            #expect(resolver.calls(for: hop.from) == 1)
+        }
+
+        TitleStubProtocol.serve("adv2-lit3-a.example", .redirect(to: "https://adv2-lit3-b.example/p"))
+        TitleStubProtocol.serve("adv2-lit3-b.example", .redirect(to: "https://10.0.0.1/adv2-third"))
+        TitleStubProtocol.serve("10.0.0.1", .page(status: 200, body: html("Secret")))
+        let third = await PageTitleFetcher.title(
+            for: "https://adv2-lit3-a.example/start",
+            session: stubSession(),
+            resolver: resolver
+        )
+        #expect(third == nil)
+        #expect(TitleStubProtocol.hits("adv2-lit3-a.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-lit3-b.example") == 1)
+        #expect(TitleStubProtocol.hits("10.0.0.1") == 0)
+        #expect(resolver.calls(for: "10.0.0.1") == 0)
+        #expect(resolver.calls(for: "adv2-lit3-a.example") == 1)
+        #expect(resolver.calls(for: "adv2-lit3-b.example") == 1)
+        let leaked = seen.withLock { $0 }.filter { host in
+            host == "127.0.0.1" || host == "10.0.0.1" || host == "::1" || host.hasSuffix(".local")
+        }
+        #expect(leaked.isEmpty, "resolver saw \(leaked)")
+    }
+
+    @Test func onePublicAndOnePrivateAddressDoesNotConnect() async {
+        let cases: [(hosts: [String], answers: [String])] = [
+            (["adv2-mix-init.example"], ["203.0.113.10", "10.0.0.1"]),
+            (["adv2-mix-from.example", "adv2-mix-hop.example"], ["203.0.113.10", "10.0.0.1"]),
+            (["adv2-mix-rev-from.example", "adv2-mix-rev-hop.example"], ["10.0.0.1", "203.0.113.10"]),
+            (["adv2-mix-v6-from.example", "adv2-mix-v6-hop.example"], ["203.0.113.10", "::1"]),
+            (["adv2-mix3-h1.example", "adv2-mix3-h2.example", "adv2-mix3-h3.example"], ["8.8.8.8", "127.0.0.1"]),
+        ]
+        for item in cases {
+            let blocked = item.answers.filter { !PublicHostPolicy.isPublicHost($0) }
+            #expect(!blocked.isEmpty, "\(item.answers)")
+            let target = item.hosts[item.hosts.count - 1]
+            let resolver = HostResolver { host in
+                host == target ? item.answers : ["203.0.113.10"]
+            }
+            for index in item.hosts.indices {
+                let host = item.hosts[index]
+                if index == item.hosts.count - 1 {
+                    TitleStubProtocol.serve(host, .page(status: 200, body: html("Secret")))
+                } else {
+                    TitleStubProtocol.serve(host, .redirect(to: "https://\(item.hosts[index + 1])/secret"))
+                }
+            }
+            let title = await PageTitleFetcher.title(
+                for: "https://\(item.hosts[0])/start",
+                session: stubSession(),
+                resolver: resolver
+            )
+            #expect(title == nil, "\(target) <- \(item.answers)")
+            #expect(TitleStubProtocol.hits(target) == 0, "\(target) <- \(item.answers) connected")
+            #expect(resolver.calls(for: target) == 1)
+            if item.hosts.count > 1 {
+                #expect(TitleStubProtocol.hits(item.hosts[0]) == 1)
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func emptyThrowingAndCancelledRedirectResolversDoNotConnect() async throws {
+        struct Broken: Error {}
+        let empty = HostResolver { host in
+            host == "adv2-empty-hop.example" ? [] : ["203.0.113.10"]
+        }
+        TitleStubProtocol.serve("adv2-empty-from.example", .redirect(to: "https://adv2-empty-hop.example/x"))
+        TitleStubProtocol.serve("adv2-empty-hop.example", .page(status: 200, body: html("Secret")))
+        let blank = await PageTitleFetcher.title(
+            for: "https://adv2-empty-from.example/start",
+            session: stubSession(),
+            resolver: empty
+        )
+        #expect(blank == nil)
+        #expect(TitleStubProtocol.hits("adv2-empty-hop.example") == 0)
+        #expect(empty.calls(for: "adv2-empty-hop.example") == 1)
+
+        let throwing = HostResolver { host in
+            if host == "adv2-throw-h3.example" { throw Broken() }
+            return ["203.0.113.10"]
+        }
+        TitleStubProtocol.serve("adv2-throw-h1.example", .redirect(to: "https://adv2-throw-h2.example/p"))
+        TitleStubProtocol.serve("adv2-throw-h2.example", .redirect(to: "https://adv2-throw-h3.example/secret"))
+        TitleStubProtocol.serve("adv2-throw-h3.example", .page(status: 200, body: html("Secret")))
+        let thrown = await PageTitleFetcher.title(
+            for: "https://adv2-throw-h1.example/start",
+            session: stubSession(),
+            resolver: throwing
+        )
+        #expect(thrown == nil)
+        #expect(TitleStubProtocol.hits("adv2-throw-h1.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-throw-h2.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-throw-h3.example") == 0)
+        #expect(throwing.calls(for: "adv2-throw-h3.example") == 1)
+
+        let cancelled = HostResolver { host in
+            if host == "adv2-cerr-hop.example" { throw CancellationError() }
+            return ["203.0.113.10"]
+        }
+        TitleStubProtocol.serve("adv2-cerr-from.example", .redirect(to: "https://adv2-cerr-hop.example/secret"))
+        TitleStubProtocol.serve("adv2-cerr-hop.example", .page(status: 200, body: html("Secret")))
+        let cancelledTitle = await PageTitleFetcher.title(
+            for: "https://adv2-cerr-from.example/start",
+            session: stubSession(),
+            resolver: cancelled
+        )
+        #expect(cancelledTitle == nil)
+        #expect(TitleStubProtocol.hits("adv2-cerr-hop.example") == 0)
+        #expect(cancelled.calls(for: "adv2-cerr-hop.example") == 1)
+
+        let gateStarted = Mutex(false)
+        let cooperative = HostResolver { host in
+            if host == "adv2-coop-hop.example" {
+                gateStarted.withLock { $0 = true }
+                try await Task.sleep(for: .seconds(20))
+                return ["203.0.113.10"]
+            }
+            return ["203.0.113.10"]
+        }
+        TitleStubProtocol.serve("adv2-coop-from.example", .redirect(to: "https://adv2-coop-hop.example/secret"))
+        TitleStubProtocol.serve("adv2-coop-hop.example", .page(status: 200, body: html("Secret")))
+        let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let started = ContinuousClock.now
+        let task = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-coop-from.example/start",
+                session: session,
+                resolver: cooperative,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        for _ in 0..<100 where !gateStarted.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gateStarted.withLock { $0 })
+        #expect(TitleStubProtocol.hits("adv2-coop-hop.example") == 0)
+        task.cancel()
+        let coopTitle = await task.value
+        #expect(coopTitle == nil)
+        #expect(TitleStubProtocol.hits("adv2-coop-hop.example") == 0)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(TitleStubProtocol.hits("adv2-coop-hop.example") == 0)
+        #expect(ContinuousClock.now - started < .seconds(3))
+        session.invalidateAndCancel()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func sameHostRedirectIsResolvedAgainAndACancelledSecondLookupDoesNotConnect() async throws {
+        let seen = Mutex<[String]>([])
+        let first = HostResolver { host in
+            seen.withLock { $0.append(host) }
+            return seen.withLock { $0.count } == 1 ? ["203.0.113.10"] : ["127.0.0.1"]
+        }
+        TitleStubProtocol.serve("adv2-same.example", .redirect(to: "https://adv2-same.example/rebind"))
+        let refused = await PageTitleFetcher.title(
+            for: "https://adv2-same.example/start",
+            session: stubSession(),
+            resolver: first
+        )
+        #expect(refused == nil)
+        #expect(TitleStubProtocol.hits("adv2-same.example") == 1)
+        #expect(first.calls(for: "adv2-same.example") == 2)
+        #expect(seen.withLock { $0 } == ["adv2-same.example", "adv2-same.example"])
+
+        let gate = AddressGate()
+        let calls = Mutex(0)
+        let second = HostResolver { _ in
+            let call = calls.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if call == 1 { return ["203.0.113.10"] }
+            return await gate.wait()
+        }
+        TitleStubProtocol.serve("adv2-same-cancel.example", .redirect(to: "https://adv2-same-cancel.example/rebind"))
+        let session = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let task = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-same-cancel.example/start",
+                session: session,
+                resolver: second,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        for _ in 0..<200 where !gate.isWaiting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gate.isWaiting)
+        #expect(TitleStubProtocol.hits("adv2-same-cancel.example") == 1)
+        #expect(second.calls(for: "adv2-same-cancel.example") == 2)
+        task.cancel()
+        gate.resume(["203.0.113.10"])
+        let title = await task.value
+        #expect(title == nil)
+        #expect(TitleStubProtocol.hits("adv2-same-cancel.example") == 1)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(TitleStubProtocol.hits("adv2-same-cancel.example") == 1, "same-host hop was requested after cancel")
+        #expect(second.calls(for: "adv2-same-cancel.example") == 2)
+        session.invalidateAndCancel()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func overlappingTitleCallsDoNotShareResolverResults() async throws {
+        let gateA = AddressGate()
+        let gateB = AddressGate()
+        let gateC = AddressGate()
+        let gateD = AddressGate()
+        let seenA = Mutex<[String]>([])
+        let seenB = Mutex<[String]>([])
+        let seenC = Mutex<[String]>([])
+        let seenD = Mutex<[String]>([])
+        let resolverA = HostResolver { host in
+            seenA.withLock { $0.append(host) }
+            if host == "adv2-ov-a-to.example" { return await gateA.wait() }
+            return ["203.0.113.10"]
+        }
+        let resolverB = HostResolver { host in
+            seenB.withLock { $0.append(host) }
+            if host == "adv2-ov-b-to.example" { return await gateB.wait() }
+            return ["203.0.113.10"]
+        }
+        let resolverC = HostResolver { host in
+            seenC.withLock { $0.append(host) }
+            if host == "adv2-ov-c-to.example" { return await gateC.wait() }
+            return ["203.0.113.10"]
+        }
+        let resolverD = HostResolver { host in
+            seenD.withLock { $0.append(host) }
+            if host == "adv2-ov-d-to.example" { return await gateD.wait() }
+            return ["203.0.113.10"]
+        }
+        let pairs: [(from: String, to: String, body: String)] = [
+            ("adv2-ov-a-from.example", "adv2-ov-a-to.example", "Cancelled Secret"),
+            ("adv2-ov-b-from.example", "adv2-ov-b-to.example", "Kept Public"),
+            ("adv2-ov-c-from.example", "adv2-ov-c-to.example", "Cancelled Secret"),
+            ("adv2-ov-d-from.example", "adv2-ov-d-to.example", "Private Secret"),
+        ]
+        for pair in pairs {
+            TitleStubProtocol.serve(pair.from, .redirect(to: "https://\(pair.to)/p"))
+            TitleStubProtocol.serve(pair.to, .page(status: 200, body: html(pair.body)))
+        }
+        let sessionA = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let sessionB = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let sessionC = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let sessionD = PageTitleFetcher.makeSession(protocolClasses: [TitleStubProtocol.self], resourceDeadline: 6)
+        let taskA = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-ov-a-from.example/start",
+                session: sessionA,
+                resolver: resolverA,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        let taskB = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-ov-b-from.example/start",
+                session: sessionB,
+                resolver: resolverB,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        let taskC = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-ov-c-from.example/start",
+                session: sessionC,
+                resolver: resolverC,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        let taskD = Task {
+            await PageTitleFetcher.title(
+                for: "https://adv2-ov-d-from.example/start",
+                session: sessionD,
+                resolver: resolverD,
+                resolveTimeout: .seconds(20)
+            )
+        }
+        for _ in 0..<200 where !(gateA.isWaiting && gateB.isWaiting && gateC.isWaiting && gateD.isWaiting) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gateA.isWaiting && gateB.isWaiting && gateC.isWaiting && gateD.isWaiting)
+        taskA.cancel()
+        taskC.cancel()
+        gateB.resume(["203.0.113.10"])
+        gateD.resume(["10.0.0.1"])
+        let titleB = await taskB.value
+        let titleD = await taskD.value
+        #expect(titleB == "Kept Public")
+        #expect(TitleStubProtocol.hits("adv2-ov-b-to.example") == 1)
+        #expect(titleD == nil)
+        #expect(TitleStubProtocol.hits("adv2-ov-d-to.example") == 0, "private overlap used another call's public answer")
+        gateA.resume(["203.0.113.10"])
+        gateC.resume(["203.0.113.10"])
+        let titleA = await taskA.value
+        let titleC = await taskC.value
+        #expect(titleA == nil)
+        #expect(titleC == nil)
+        #expect(TitleStubProtocol.hits("adv2-ov-a-to.example") == 0)
+        #expect(TitleStubProtocol.hits("adv2-ov-c-to.example") == 0)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(TitleStubProtocol.hits("adv2-ov-a-to.example") == 0, "cancelled overlap hit \(TitleStubProtocol.hits("adv2-ov-a-to.example"))")
+        #expect(TitleStubProtocol.hits("adv2-ov-c-to.example") == 0, "cancelled overlap hit \(TitleStubProtocol.hits("adv2-ov-c-to.example"))")
+        #expect(TitleStubProtocol.hits("adv2-ov-b-to.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-ov-d-to.example") == 0)
+        #expect(seenA.withLock { $0 } == ["adv2-ov-a-from.example", "adv2-ov-a-to.example"])
+        #expect(seenB.withLock { $0 } == ["adv2-ov-b-from.example", "adv2-ov-b-to.example"])
+        #expect(seenC.withLock { $0 } == ["adv2-ov-c-from.example", "adv2-ov-c-to.example"])
+        #expect(seenD.withLock { $0 } == ["adv2-ov-d-from.example", "adv2-ov-d-to.example"])
+        #expect(resolverA.calls(for: "adv2-ov-b-to.example") == 0)
+        #expect(resolverB.calls(for: "adv2-ov-a-to.example") == 0)
+        #expect(resolverD.calls(for: "adv2-ov-c-to.example") == 0)
+        sessionA.invalidateAndCancel()
+        sessionB.invalidateAndCancel()
+        sessionC.invalidateAndCancel()
+        sessionD.invalidateAndCancel()
+    }
+
+    @Test func aFollowedChainHitsEachHostOnce() async {
+        let seen = Mutex<[String]>([])
+        let resolver = HostResolver { host in
+            seen.withLock { $0.append(host) }
+            return ["203.0.113.10"]
+        }
+        TitleStubProtocol.serve("adv2-ok1.example", .redirect(to: "https://adv2-ok2.example/p"))
+        TitleStubProtocol.serve("adv2-ok2.example", .redirect(to: "https://adv2-ok3.example/p"))
+        TitleStubProtocol.serve("adv2-ok3.example", .page(status: 200, body: html("Landed")))
+        let title = await PageTitleFetcher.title(
+            for: "https://adv2-ok1.example/start",
+            session: stubSession(),
+            resolver: resolver
+        )
+        #expect(title == "Landed")
+        #expect(TitleStubProtocol.hits("adv2-ok1.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-ok2.example") == 1)
+        #expect(TitleStubProtocol.hits("adv2-ok3.example") == 1)
+        #expect(seen.withLock { $0 } == ["adv2-ok1.example", "adv2-ok2.example", "adv2-ok3.example"])
     }
 }
