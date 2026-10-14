@@ -67,6 +67,91 @@ import Testing
         #expect(MacDeskLibrary.count(items, scope: .space("lab")) == 1)
     }
 
+    /// One `setQuery` parses once and considers each bookmark body once. The list and the
+    /// subtitle both read that cached array; a second `visible` from the view would double the count.
+    @Test @MainActor func setQueryFiltersTheLibraryOnce() {
+        let rowCount = 2_000
+        let fixture = (0..<rowCount).map { index in
+            mark(
+                id: String(format: "row-%04d", index),
+                text: index.isMultiple(of: 2) ? "keep row \(index)" : "drop row \(index)",
+                createdAt: Int64(index),
+                title: "Paper \(index)",
+                spaceId: index.isMultiple(of: 3) ? "lab" : nil
+            )
+        }
+        let lab = space(id: "lab", name: "Lab")
+        let defaults = UserDefaults(suiteName: "curio.desk.scan." + UUID().uuidString)!
+        let model = MacDeskModel(repository: UndoSpaceRepository(), hooks: DeskHooks(defaults: defaults))
+        model.bookmarks = fixture
+        model.spaces = [lab]
+        model.setSort(.title)
+        model.toggleDirection()
+
+        let pass = MacDeskLibrary.FilterPass()
+        let keptIDs = MacDeskLibrary.$filterPass.withValue(pass) { () -> [String] in
+            pass.reset()
+            model.setQuery("keep")
+            #expect(pass.parseCount == 1)
+            #expect(pass.bodyCount == fixture.count)
+            let shown = model.visibleBookmarks
+            #expect(!shown.isEmpty)
+            #expect(shown.count < fixture.count)
+            #expect(model.deskSubtitle() == "\(shown.count) of \(fixture.count)")
+            #expect(pass.parseCount == 1)
+            #expect(pass.bodyCount == fixture.count)
+            return shown.map(\.id)
+        }
+        let filtered = MacDeskLibrary.visible(
+            fixture,
+            scope: model.scope,
+            query: "keep",
+            spaces: model.spaces,
+            sort: model.sort,
+            direction: model.direction
+        )
+        #expect(keptIDs == filtered.map(\.id))
+
+        let allIDs = MacDeskLibrary.$filterPass.withValue(pass) { () -> [String] in
+            pass.reset()
+            model.setQuery("")
+            #expect(pass.parseCount == 1)
+            #expect(pass.bodyCount == fixture.count)
+            let shown = model.visibleBookmarks
+            #expect(model.deskSubtitle() == MacDeskLibrary.counted(fixture.count, "bookmark"))
+            #expect(pass.parseCount == 1)
+            #expect(pass.bodyCount == fixture.count)
+            return shown.map(\.id)
+        }
+        let unfiltered = MacDeskLibrary.visible(
+            fixture,
+            scope: model.scope,
+            query: "",
+            spaces: model.spaces,
+            sort: model.sort,
+            direction: model.direction
+        )
+        #expect(allIDs == unfiltered.map(\.id))
+        #expect(allIDs.count == fixture.count)
+
+        let resortedIDs = MacDeskLibrary.$filterPass.withValue(pass) { () -> [String] in
+            pass.reset()
+            model.setSort(.author)
+            #expect(pass.parseCount == 1)
+            #expect(pass.bodyCount == fixture.count)
+            return model.visibleBookmarks.map(\.id)
+        }
+        let byAuthor = MacDeskLibrary.visible(
+            fixture,
+            scope: model.scope,
+            query: model.query,
+            spaces: model.spaces,
+            sort: .author,
+            direction: model.direction
+        )
+        #expect(resortedIDs == byAuthor.map(\.id))
+    }
+
     @Test func titlesFallThroughAndTruncateTheFirstLine() {
         #expect(MacDeskLibrary.title(mark(id: "1", title: "  ")) == "body")
         #expect(MacDeskLibrary.title(mark(id: "1", text: "   ", title: "  ", sourceTitle: " Paper ")) == "Paper")

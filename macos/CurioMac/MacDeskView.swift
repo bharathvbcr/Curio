@@ -78,9 +78,8 @@ struct MacDeskView: View {
 
     private var orderedSpaces: [Space] { MacDeskLibrary.orderedSpaces(spaces) }
 
-    private var visible: [Bookmark] {
-        MacDeskLibrary.visible(bookmarks, scope: scope, query: query, spaces: spaces, sort: sort, direction: direction)
-    }
+    /// Last rebuild. Filtering again here scans every body on each keystroke.
+    private var visible: [Bookmark] { model?.visibleBookmarks ?? [] }
 
     /// Selected bookmarks in list order.
     private var selectedBookmarks: [Bookmark] {
@@ -97,13 +96,8 @@ struct MacDeskView: View {
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var subtitle: String {
-        if isSyncing { return "Syncing from X…" }
-        if isResearching { return "Researching…" }
-        if let statusNote { return statusNote }
-        if selection.count > 1 { return "\(selection.count) selected" }
-        let total = MacDeskLibrary.count(bookmarks, scope: scope)
-        if hasQuery { return "\(visible.count) of \(total)" }
-        return MacDeskLibrary.counted(total, "bookmark")
+        if let model { return model.deskSubtitle() }
+        return MacDeskLibrary.counted(0, "bookmark")
     }
 
     var body: some View {

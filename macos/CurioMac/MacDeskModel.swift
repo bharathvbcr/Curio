@@ -107,6 +107,19 @@ final class MacDeskModel {
         return counts[Self.key(scope), default: 0]
     }
 
+    /// Window subtitle. The filtered number is `visibleBookmarks.count` from the last rebuild.
+    func deskSubtitle() -> String {
+        if isSyncing { return "Syncing from X…" }
+        if isResearching { return "Researching…" }
+        if let statusNote { return statusNote }
+        if selection.count > 1 { return "\(selection.count) selected" }
+        let total = MacDeskLibrary.count(bookmarks, scope: scope)
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "\(visibleBookmarks.count) of \(total)"
+        }
+        return MacDeskLibrary.counted(total, "bookmark")
+    }
+
     func setScope(_ next: DeskScope) {
         scope = next
         restoreSort(for: next)

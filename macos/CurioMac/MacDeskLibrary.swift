@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What the desk is showing. `library` is the whole collection on this Mac.
 enum DeskScope: Hashable, Sendable {
@@ -158,6 +159,29 @@ struct DeskResearchPresentation: Equatable, Sendable {
 /// Sorting, search, and labels for the Mac desk. Category is never part of a label:
 /// it only seeds Spaces and must not appear in the UI.
 enum MacDeskLibrary {
+    /// One filter pass. Tests install this on the current task; production leaves it nil.
+    /// `count` does not touch it. A pass records one parse and one body step per bookmark.
+    final class FilterPass: Sendable {
+        private let state = Mutex((parses: 0, bodies: 0))
+
+        func reset() {
+            state.withLock { $0 = (0, 0) }
+        }
+
+        fileprivate func noteParse() {
+            state.withLock { $0.parses += 1 }
+        }
+
+        fileprivate func noteBody() {
+            state.withLock { $0.bodies += 1 }
+        }
+
+        var parseCount: Int { state.withLock { $0.parses } }
+        var bodyCount: Int { state.withLock { $0.bodies } }
+    }
+
+    @TaskLocal static var filterPass: FilterPass?
+
     static func visible(
         _ bookmarks: [Bookmark],
         scope: DeskScope,
@@ -165,12 +189,7 @@ enum MacDeskLibrary {
         sort: DeskSort = .added,
         direction: DeskSortDirection = .descending
     ) -> [Bookmark] {
-        let parsed = DeskQuery.parse(query)
-        return sorted(
-            bookmarks.filter { matches($0, scope: scope) && parsed.matches($0, spaces: []) && matchesFreeText($0, parsed.freeText) },
-            by: sort,
-            direction: direction
-        )
+        visible(bookmarks, scope: scope, query: query, spaces: [], sort: sort, direction: direction)
     }
 
     /// `spaces` lets `in:"Name"` match membership. The no-space overload treats that token as free text.
@@ -182,9 +201,15 @@ enum MacDeskLibrary {
         sort: DeskSort = .added,
         direction: DeskSortDirection = .descending
     ) -> [Bookmark] {
+        filterPass?.noteParse()
         let parsed = DeskQuery.parse(query)
         return sorted(
-            bookmarks.filter { matches($0, scope: scope) && parsed.matches($0, spaces: spaces) && matchesFreeText($0, parsed.freeText) },
+            bookmarks.filter { bookmark in
+                filterPass?.noteBody()
+                return matches(bookmark, scope: scope)
+                    && parsed.matches(bookmark, spaces: spaces)
+                    && matchesFreeText(bookmark, parsed.freeText)
+            },
             by: sort,
             direction: direction
         )
