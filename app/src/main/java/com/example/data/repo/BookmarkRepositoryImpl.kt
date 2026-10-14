@@ -237,8 +237,9 @@ class BookmarkRepositoryImpl(
          * Analysis (summary, tags, category, entities, deep analysis, embedding) stays only when
          * [fresh] text is exactly [existing] text — no trim, case fold, or normalization. A
          * different body drops that analysis; nothing regenerates it. [now] is the caller's clock.
-         * A changed body stamps `updatedAt` to `max(now, existing.updatedAt + 1)` so the row moves
-         * even when [now] is behind the stored stamp. The insert trigger only stamps a null or
+         * A changed body stamps `updatedAt` to `max(now, stepped)`, where `stepped` is one past the
+         * stored stamp and saturates at [Long.MAX_VALUE]. Plain `+ 1` wraps that value to
+         * [Long.MIN_VALUE] and the stamp moves backwards. The insert trigger only stamps a null or
          * non-positive `updatedAt`, so this value is what gets stored.
          */
         internal fun mergeXFetch(
@@ -247,6 +248,7 @@ class BookmarkRepositoryImpl(
             now: Long
         ): BookmarkEntity {
             val textChanged = fresh.text != existing.text
+            val stepped = if (existing.updatedAt == Long.MAX_VALUE) Long.MAX_VALUE else existing.updatedAt + 1
             return fresh.copy(
                 title = existing.title ?: fresh.title,
                 url = existing.url ?: fresh.url,
@@ -276,7 +278,7 @@ class BookmarkRepositoryImpl(
                 spaceId = existing.spaceId,
                 notes = existing.notes,
                 savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
-                updatedAt = if (textChanged) maxOf(now, existing.updatedAt + 1) else existing.updatedAt
+                updatedAt = if (textChanged) maxOf(now, stepped) else existing.updatedAt
             )
         }
     }
