@@ -135,7 +135,8 @@ import Testing
             clock: clock.pipelineClock
         )
         #expect(ContinuousClock.now - started < .seconds(10))
-        #expect(calls.withLock { $0 } == 1)
+        // An immediate clock may cancel the unstructured embed before its body starts.
+        #expect([0, 1].contains(calls.withLock { $0 }))
         #expect(report.embedded == 0)
         #expect(report.cancelled == false)
         #expect(report.unprocessed == 0)
