@@ -204,7 +204,9 @@ actor BookmarkStore {
         ids: [String],
         merge: @Sendable ([String: Bookmark]) -> [Bookmark]
     ) async throws -> [Bookmark] {
-        try await mergeUpsert(ids: ids, savedAtExtremesFor: nil) { current, _ in merge(current) }
+        try await mergeUpsert(ids: ids, savedAtExtremesFor: nil, dropEmbeddingOnTextChange: false) { current, _ in
+            merge(current)
+        }
     }
 
     /// The stored non-zero `savedAt` extremes of one user's whole library.
@@ -218,10 +220,15 @@ actor BookmarkStore {
     /// `upsertMerged`, `BookmarkRepositoryImpl.kt:398`). A page's own ids are mostly new, so without
     /// the library's extremes `SavedAtAssigner` would anchor page 2 / "Load Older" to "now" and land
     /// it above page 1.
+    ///
+    /// `dropEmbeddingOnTextChange` is the X-fetch path. Cloud pull uses this same writer and must
+    /// keep a vector when it rewrites a row, so the flag defaults off. The compare is Unicode
+    /// scalars, not `String.==`. `apply` still does not touch `embedding`.
     @discardableResult
     func mergeUpsert(
         ids: [String],
         savedAtExtremesFor userId: String?,
+        dropEmbeddingOnTextChange: Bool = false,
         merge: @Sendable ([String: Bookmark], SavedAtExtremes) -> [Bookmark]
     ) async throws -> [Bookmark] {
         #if DEBUG
@@ -251,7 +258,11 @@ actor BookmarkStore {
             guard !merged.isEmpty else { return merged }
             for b in merged {
                 if let existing = try firstModel(id: b.id) {
+                    let textChanged = !existing.text.unicodeScalars.elementsEqual(b.text.unicodeScalars)
                     existing.apply(b)
+                    if dropEmbeddingOnTextChange, textChanged {
+                        existing.embedding = nil
+                    }
                 } else {
                     modelContext.insert(BookmarkModel.from(b))
                 }

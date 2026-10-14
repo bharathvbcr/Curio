@@ -364,7 +364,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         // rate-limit or network error mid-pagination. Read, merge and write happen
                         // in one store turn (see the cloud-pull merge above).
                         let merged = try await store.mergeUpsert(
-                            ids: entities.map { $0.id }, savedAtExtremesFor: userId
+                            ids: entities.map { $0.id },
+                            savedAtExtremesFor: userId,
+                            dropEmbeddingOnTextChange: true
                         ) { existingById, extremes in
                             let assigned = SavedAtAssigner.assign(
                                 orderedIds: entities.map(\.id),
