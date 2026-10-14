@@ -1126,8 +1126,7 @@ class BookmarkRepositoryImpl(
     }
 
     private fun extractUrlAndTitle(text: String): Pair<String?, String?> {
-        val match = "https?://[a-zA-Z0-9.-]+(?:/[^\\s]*)?".toRegex().find(text)
-        val url = match?.value
+        val url = firstCapturedLink(text)
         val title = if (url != null) {
             val before = text.substringBefore(url).trim()
             if (before.isNotEmpty()) before.take(TITLE_SNIPPET_LIMIT).let { if (before.length > TITLE_SNIPPET_LIMIT) "$it..." else it }

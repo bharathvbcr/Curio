@@ -1,0 +1,9 @@
+see https://host:8443/a/b?q=1#f	https://host:8443/a/b?q=1
+https://example.com?q=1	https://example.com?q=1
+https://example.com:8443/a	https://example.com:8443/a
+https://example.com:9443/a	https://example.com:9443/a
+https://user:pass@example.com/a	-
+https://café.example/p	https://café.example/p
+a note with no URL	-
+http://example.com/a	http://example.com/a
+javascript:alert(1)	-
