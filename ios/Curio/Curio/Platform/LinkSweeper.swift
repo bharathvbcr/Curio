@@ -11,8 +11,11 @@ import os
 /// scheduler, not an in-process loop" shape as the Android worker's 6h `PeriodicWorkRequest`.
 ///
 /// What a cycle does:
-/// - reads **all** bookmarks on the device, across users (a deliberately device-wide sweep — the
-///   Android service used `getAllBookmarksDirect()`, CONVENTIONS §6 "device-wide sweeps");
+/// - reads the signed-in user's id once, at the start, and selects only that user's bookmarks
+///   (`getBookmarksByUserDirect`). Signed out (nil, empty, or whitespace-only, including NBSP-only)
+///   returns immediately: no bookmark read and no cursor read or write. The id is not cached at
+///   init and is not read again mid-cycle, so a cycle that started as account A finishes A's batch
+///   even if the user signs out, and never starts deleting as B;
 /// - considers only rows it may ever delete: a URL on a public http(s) host (`PublicHostPolicy`),
 ///   not manually added (`manual_` id) and not curated (notes, favourite, saved-for-later or a
 ///   Space). Rows it may not delete are never probed either;
@@ -40,14 +43,17 @@ actor LinkSweeper {
     /// Delete seam. Production passes the repository (`RepositoryDeleter`) so removal also mirrors
     /// to the cloud and notifies observers; tests pass a recording double.
     protocol Deleter: Sendable {
-        /// Removes the row only if it still has `url` and is still sweepable (`SweepableRow`),
-        /// decided atomically at delete time; cloud-deletes and notifies only a row it removed.
-        /// Returns whether one was removed.
-        func deleteIfStillSweepable(id: String, url: String) async -> Bool
+        /// Removes the row only if it still has `url`, is still sweepable (`SweepableRow`), and its
+        /// stored userId equals the trimmed `userId`, decided atomically at delete time.
+        /// Cloud-deletes and notifies only a row it removed. Returns whether one was removed.
+        func deleteIfStillSweepable(id: String, url: String, userId: String) async -> Bool
     }
 
     private let store: BookmarkStore
     private let deleter: Deleter
+    /// Read once per cycle. Production hops to `TokenStore.getUserId` (the store is an actor, so a
+    /// synchronous `@Sendable` closure cannot call it). Not cached at init.
+    private let currentUserId: @Sendable () async -> String?
     private let defaults: UserDefaults
     private let maxChecksPerCycle: Int
     private let interRequestDelayMs: UInt64
@@ -63,16 +69,29 @@ actor LinkSweeper {
     static let defaultInterRequestDelayMs: UInt64 = 250
     /// Quick-check connect/read timeout. Mirrors OkHttp `connectTimeout(5s)` / `readTimeout(5s)`.
     private static let requestTimeout: TimeInterval = 5
-    /// `UserDefaults` key holding the id of the last row checked.
-    private static let cursorKey = "curio.sweeper.cursor"
+    /// Per-user cursor. The legacy device-wide key `curio.sweeper.cursor` is never read or written.
+    private static func cursorKey(for userId: String) -> String {
+        "curio.sweeper.cursor.v2.\(userId)"
+    }
 
-    /// Test seam: inject the deleter, cursor suite and session directly.
+    /// Nil, empty, and whitespace-only (including NBSP) are signed out. The stored row's userId is
+    /// not trimmed; only this returned id is.
+    private static func signedInUserId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Test seam: inject the deleter, the signed-in user, the cursor suite and the session.
     ///
+    /// - Parameter currentUserId: signed-in id for this cycle. No default — a forgotten provider
+    ///   must not sweep every user, and a nil default must not look like "sweep whoever".
     /// - Parameter defaultsSuite: `UserDefaults` suite holding the rotation cursor (`nil` = standard).
     ///   A suite NAME rather than an instance, because `UserDefaults` is not `Sendable`.
     init(
         store: BookmarkStore,
         deleter: Deleter,
+        currentUserId: @escaping @Sendable () async -> String?,
         defaultsSuite: String? = nil,
         session: URLSession? = nil,
         maxChecksPerCycle: Int = LinkSweeper.defaultMaxChecksPerCycle,
@@ -80,6 +99,7 @@ actor LinkSweeper {
     ) {
         self.store = store
         self.deleter = deleter
+        self.currentUserId = currentUserId
         self.defaults = defaultsSuite.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         self.maxChecksPerCycle = maxChecksPerCycle
         self.interRequestDelayMs = interRequestDelayMs
@@ -107,10 +127,16 @@ actor LinkSweeper {
     ) async {
         Self.logger.debug("Background bookmarks sweeping and link validation cycle started…")
 
-        let toCheck = await nextBatch()
+        // One read for the whole cycle. A later sign-in must not retarget deletes already in flight.
+        guard let userId = Self.signedInUserId(await currentUserId()) else {
+            Self.logger.debug("No signed-in user — skipping link sweep")
+            return
+        }
+
+        let toCheck = await nextBatch(userId: userId)
         let total = toCheck.count
         var lastChecked: String?
-        defer { if let lastChecked { defaults.set(lastChecked, forKey: Self.cursorKey) } }
+        defer { if let lastChecked { defaults.set(lastChecked, forKey: Self.cursorKey(for: userId)) } }
 
         for (index, entry) in toCheck.enumerated() {
             if isStopped() { break }
@@ -118,12 +144,12 @@ actor LinkSweeper {
             lastChecked = entry.bookmark.id
 
             if await checkUrlIsBroken(entry.url), let probedURL = entry.bookmark.url {
-                // The batch was chosen minutes ago; the deleter re-checks curation and the URL at
-                // delete time in the same store turn as the delete, so a row edited meanwhile
+                // The batch was chosen minutes ago; the deleter re-checks curation, the URL and the
+                // user at delete time in the same store turn as the delete, so a row edited meanwhile
                 // survives (and is not mirrored). The repository owns the local delete, the cloud
                 // delete and the change notification; a failed local delete is logged there and the
                 // cloud delete is skipped, so nothing is removed remotely that is still local.
-                if await deleter.deleteIfStillSweepable(id: entry.bookmark.id, url: probedURL) {
+                if await deleter.deleteIfStillSweepable(id: entry.bookmark.id, url: probedURL, userId: userId) {
                     Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removed.")
                 }
 
@@ -138,15 +164,15 @@ actor LinkSweeper {
         }
     }
 
-    /// The next window of sweepable rows (with their parsed URLs), in id order starting after the
-    /// persisted cursor and wrapping around.
-    private func nextBatch() async -> [(bookmark: Bookmark, url: URL)] {
-        let sweepable = await store.getAllBookmarksDirect()
+    /// The next window of this user's sweepable rows (with their parsed URLs), in id order starting
+    /// after that user's cursor and wrapping around. A cursor id absent from this batch starts at 0.
+    private func nextBatch(userId: String) async -> [(bookmark: Bookmark, url: URL)] {
+        let sweepable = await store.getBookmarksByUserDirect(userId: userId)
             .compactMap { bookmark in Self.sweepableURL(bookmark).map { (bookmark: bookmark, url: $0) } }
             .sorted { $0.bookmark.id < $1.bookmark.id }
         guard !sweepable.isEmpty else { return [] }
 
-        let start = defaults.string(forKey: Self.cursorKey)
+        let start = defaults.string(forKey: Self.cursorKey(for: userId))
             .flatMap { cursor in sweepable.firstIndex { $0.bookmark.id > cursor } } ?? 0
         return (0..<min(maxChecksPerCycle, sweepable.count)).map { sweepable[(start + $0) % sweepable.count] }
     }
@@ -232,7 +258,7 @@ private final class PublicRedirectGuard: NSObject, URLSessionTaskDelegate, Senda
 /// pull to resurrect.
 struct RepositoryDeleter: LinkSweeper.Deleter {
     let repository: any BookmarkRepository
-    func deleteIfStillSweepable(id: String, url: String) async -> Bool {
-        await repository.deleteIfStillSweepable(id: id, url: url, awaitingCloud: true)
+    func deleteIfStillSweepable(id: String, url: String, userId: String) async -> Bool {
+        await repository.deleteIfStillSweepable(id: id, url: url, userId: userId, awaitingCloud: true)
     }
 }

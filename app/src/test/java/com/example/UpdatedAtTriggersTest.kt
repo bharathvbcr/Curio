@@ -22,6 +22,9 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -340,7 +343,10 @@ class UpdatedAtTriggersTest {
             tokenStore, mirror, retrofit.create(XAuthApi::class.java)
         )
         try {
-            runBlocking { db.bookmarkDao().insertBookmarks(listOf(entity("1", updatedAt = 777L))) }
+            val vector = byteArrayOf(9, 8, 7, 6)
+            runBlocking {
+                db.bookmarkDao().insertBookmarks(listOf(entity("1", updatedAt = 777L).copy(embedding = vector)))
+            }
             server.enqueue(
                 MockResponse().setBody("""{"data":[{"id":"1","text":"t 1","created_at":"2024-01-01T00:00:00.000Z"}],"meta":{}}""")
             )
@@ -348,8 +354,146 @@ class UpdatedAtTriggersTest {
             assertTrue(runBlocking { repo.syncBookmarks("u", fetchNextPage = false) }.isSuccess)
 
             assertEquals(777L, stamp(db, "1"))
+            val kept = runBlocking { db.bookmarkDao().getBookmarkById("1") }!!
+            assertTrue(kept.embedding!!.contentEquals(vector))
         } finally {
             repo.close()
         }
+    }
+
+    @Test
+    fun `an X sync that replaces the post text drops the embedding and the analysis`() {
+        val db = freshDb()
+        val tokenStore = TokenStore(context)
+        runBlocking { tokenStore.saveTokens(accessToken = "acc", refreshToken = "ref", userId = "u") }
+        val mirror = object : BookmarkCloudMirror {
+            override suspend fun pushBookmark(userId: String, bookmark: Bookmark) = Unit
+            override suspend fun pushBookmarks(userId: String, bookmarks: List<Bookmark>) = Unit
+            override suspend fun pullBookmarks(userId: String) = CloudPullSnapshot(emptyList(), emptyMap())
+            override suspend fun deleteBookmarks(ids: List<String>) = Unit
+        }
+        val retrofit = retrofit()
+        val repo = BookmarkRepositoryImpl(
+            retrofit.create(XBookmarksApi::class.java), db.bookmarkDao(), db.spaceDao(),
+            tokenStore, mirror, retrofit.create(XAuthApi::class.java)
+        )
+        try {
+            runBlocking {
+                db.bookmarkDao().insertBookmarks(
+                    listOf(
+                        entity("1", updatedAt = 1000L).copy(
+                            text = "old body",
+                            summary = "old summary",
+                            isAnalyzed = true,
+                            embedding = byteArrayOf(1, 2, 3, 4),
+                            isFavorite = true,
+                            notes = "keep me"
+                        )
+                    )
+                )
+            }
+            server.enqueue(
+                MockResponse().setBody("""{"data":[{"id":"1","text":"new body","created_at":"2024-01-01T00:00:00.000Z"}],"meta":{}}""")
+            )
+
+            assertTrue(runBlocking { repo.syncBookmarks("u", fetchNextPage = false) }.isSuccess)
+
+            val row = runBlocking { db.bookmarkDao().getBookmarkById("1") }!!
+            assertEquals("new body", row.text)
+            assertNull(row.embedding)
+            assertNull(row.summary)
+            assertFalse(row.isAnalyzed)
+            assertTrue("a replaced body must move the stamp off 1000 (was ${row.updatedAt})", row.updatedAt != 1000L)
+            assertEquals("keep me", row.notes)
+            assertTrue(row.isFavorite)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun `an X sync that replaces the post text stores a stamp of at least 1001`() {
+        val db = freshDb()
+        val tokenStore = TokenStore(context)
+        runBlocking { tokenStore.saveTokens(accessToken = "acc", refreshToken = "ref", userId = "u") }
+        val mirror = object : BookmarkCloudMirror {
+            override suspend fun pushBookmark(userId: String, bookmark: Bookmark) = Unit
+            override suspend fun pushBookmarks(userId: String, bookmarks: List<Bookmark>) = Unit
+            override suspend fun pullBookmarks(userId: String) = CloudPullSnapshot(emptyList(), emptyMap())
+            override suspend fun deleteBookmarks(ids: List<String>) = Unit
+        }
+        val retrofit = retrofit()
+        val repo = BookmarkRepositoryImpl(
+            retrofit.create(XBookmarksApi::class.java), db.bookmarkDao(), db.spaceDao(),
+            tokenStore, mirror, retrofit.create(XAuthApi::class.java)
+        )
+        try {
+            runBlocking {
+                db.bookmarkDao().insertBookmarks(
+                    listOf(
+                        entity("1", updatedAt = 1000L).copy(
+                            text = "old body",
+                            summary = "old summary",
+                            isAnalyzed = true,
+                            embedding = byteArrayOf(1, 2, 3, 4),
+                            isFavorite = true,
+                            notes = "keep me"
+                        )
+                    )
+                )
+            }
+            server.enqueue(
+                MockResponse().setBody("""{"data":[{"id":"1","text":"new body","created_at":"2024-01-01T00:00:00.000Z"}],"meta":{}}""")
+            )
+
+            assertTrue(runBlocking { repo.syncBookmarks("u", fetchNextPage = false) }.isSuccess)
+
+            val row = runBlocking { db.bookmarkDao().getBookmarkById("1") }!!
+            assertEquals("new body", row.text)
+            assertNull(row.embedding)
+            assertNull(row.summary)
+            assertFalse(row.isAnalyzed)
+            assertTrue(
+                "a replaced body must store updatedAt >= 1001 (was ${row.updatedAt})",
+                row.updatedAt >= 1001L
+            )
+            assertEquals("keep me", row.notes)
+            assertTrue(row.isFavorite)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun `a throw from the merge writes nothing and keeps the embedding`() {
+        val db = freshDb()
+        val vector = byteArrayOf(1, 2, 3, 4)
+        runBlocking {
+            db.bookmarkDao().insertBookmarks(
+                listOf(
+                    entity("1", updatedAt = 1000L).copy(
+                        text = "old body",
+                        summary = "old summary",
+                        isAnalyzed = true,
+                        embedding = vector
+                    )
+                )
+            )
+        }
+        val failure = runCatching {
+            runBlocking {
+                db.bookmarkDao().upsertMerged(listOf("1", "2")) {
+                    throw IllegalStateException("merge failed")
+                }
+            }
+        }.exceptionOrNull()
+        assertNotNull("the merge throw must reach the caller", failure)
+        val row = runBlocking { db.bookmarkDao().getBookmarkById("1") }!!
+        assertEquals("old body", row.text)
+        assertEquals("old summary", row.summary)
+        assertTrue(row.isAnalyzed)
+        assertTrue(row.embedding!!.contentEquals(vector))
+        assertEquals(1000L, row.updatedAt)
+        assertNull(runBlocking { db.bookmarkDao().getBookmarkById("2") })
     }
 }

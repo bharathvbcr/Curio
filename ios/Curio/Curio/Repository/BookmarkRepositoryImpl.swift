@@ -25,7 +25,7 @@ import os
 ///
 /// Fidelity invariants preserved (CONVENTIONS §7, §10, Repository cross-cutting):
 /// - merge-bias asymmetry (cloud pull = local wins, cloud only fills blank gaps; X fetch = fresh
-///   wins for media/author, local wins for AI-enriched fields);
+///   wins for media/author, and local analysis stays only when the post text is unchanged);
 /// - X-authoritative sync precedence (a Firebase-only "success" never masks an X failure);
 /// - single-use rotated refresh token (serialize + re-read stored token + persist rotated);
 /// - 429 epoch-seconds math in two places (`Int64`, `> 1_000_000` ⇒ absolute else relative,
@@ -364,7 +364,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         // rate-limit or network error mid-pagination. Read, merge and write happen
                         // in one store turn (see the cloud-pull merge above).
                         let merged = try await store.mergeUpsert(
-                            ids: entities.map { $0.id }, savedAtExtremesFor: userId
+                            ids: entities.map { $0.id },
+                            savedAtExtremesFor: userId,
+                            dropEmbeddingOnTextChange: true
                         ) { existingById, extremes in
                             let assigned = SavedAtAssigner.assign(
                                 orderedIds: entities.map(\.id),
@@ -372,9 +374,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                                 now: Self.nowMillis(),
                                 loadingOlder: loadingOlder
                             )
-                            // X fetch half of the merge-bias asymmetry: fresh wins for media/author,
-                            // but ALL AI-enriched + curation + Space + notes + savedAt fields keep
-                            // the LOCAL value.
+                            // X fetch: fresh wins for media/author. Analysis stays only when the
+                            // post text is unchanged; curation, source, OCR, and savedAt stay.
                             return entities.map { entity -> Bookmark in
                                 let fresh = entity.withSavedAt(assigned[entity.id] ?? entity.savedAt)
                                 guard let existing = existingById[fresh.id] else { return fresh }
@@ -554,10 +555,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// Port of `BookmarkDao.deleteIfStillSweepable` (`BookmarkDao.kt:127`) + the sweeper's cloud
     /// delete (`BookmarkLinkSweeper.kt:89`): the local delete is conditional and atomic; only a row
     /// that was actually removed is cloud-deleted and announced.
-    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool {
+    func deleteIfStillSweepable(id: String, url: String, userId: String, awaitingCloud: Bool) async -> Bool {
         var removed: Bookmark?
         guard await persist("deleteIfStillSweepable", {
-            removed = try await store.deleteIfStillSweepable(id: id, url: url)
+            removed = try await store.deleteIfStillSweepable(id: id, url: url, userId: userId)
         }), let removed else { return false }
         let cloud = spawnBackground { [firebaseSyncManager] in
             await firebaseSyncManager.deleteBookmarks(ids: [removed.id])
@@ -1446,24 +1447,28 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         return lookup
     }
 
-    /// X-fetch merge: fresh wins for media/author, but title/url keep the LOCAL value where present,
-    /// and ALL AI-enriched + curation + Space + notes fields keep the LOCAL value (incl. embedding).
-    /// Mirrors the Kotlin `fresh.copy(...)` in the X-pagination branch.
-    private static func mergeXFetch(fresh: Bookmark, existing: Bookmark) -> Bookmark {
-        Bookmark(
+    /// X-fetch merge: fresh wins for media/author, and title/url keep the local value where present.
+    /// Curation, source, OCR, Space, and notes stay. Analysis stays only when `fresh.text` and
+    /// `existing.text` are the same Unicode scalars — `String.==` folds canonical equivalents, and
+    /// a composed "café" is not the decomposed one. A different body drops summary, tags, category,
+    /// entities, and deep analysis. This value has no embedding; `BookmarkModel.apply` leaves the
+    /// stored vector. Mirrors Kotlin `mergeXFetch` aside from `updatedAt`, which iOS does not store.
+    static func mergeXFetch(fresh: Bookmark, existing: Bookmark) -> Bookmark {
+        let textChanged = !fresh.text.unicodeScalars.elementsEqual(existing.text.unicodeScalars)
+        return Bookmark(
             id: fresh.id,
             text: fresh.text,
             createdAt: fresh.createdAt,
             userId: fresh.userId,
             title: existing.title ?? fresh.title,
             url: existing.url ?? fresh.url,
-            summary: existing.summary,
-            tags: existing.tags,
-            category: existing.category,
+            summary: textChanged ? nil : existing.summary,
+            tags: textChanged ? [] : existing.tags,
+            category: textChanged ? nil : existing.category,
             imageUrl: fresh.imageUrl ?? existing.imageUrl,
             ocrText: existing.ocrText,
             isOcrScheduled: existing.isOcrScheduled,
-            isAnalyzed: existing.isAnalyzed,
+            isAnalyzed: textChanged ? false : existing.isAnalyzed,
             sourceType: existing.sourceType,
             sourceId: existing.sourceId,
             sourceTitle: existing.sourceTitle,
@@ -1471,9 +1476,9 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             sourceAbstract: existing.sourceAbstract,
             sourceExtra: existing.sourceExtra,
             referenceCount: existing.referenceCount,
-            entities: existing.entities,
-            isDeepAnalyzed: existing.isDeepAnalyzed,
-            deepSummary: existing.deepSummary,
+            entities: textChanged ? nil : existing.entities,
+            isDeepAnalyzed: textChanged ? false : existing.isDeepAnalyzed,
+            deepSummary: textChanged ? nil : existing.deepSummary,
             isFavorite: existing.isFavorite,
             isSavedForLater: existing.isSavedForLater,
             authorName: fresh.authorName ?? existing.authorName,

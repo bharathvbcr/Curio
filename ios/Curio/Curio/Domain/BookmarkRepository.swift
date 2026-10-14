@@ -62,10 +62,11 @@ protocol BookmarkRepository: Sendable {
     /// the delete still in flight, e.g. a BGTask that is about to call `setTaskCompleted`.
     func deleteBookmarks(ids: [String], awaitingCloud: Bool) async
 
-    /// The stale-link sweeper's delete: removes `id` only if it still has `url` and is still
-    /// sweepable (`SweepableRow`), decided in one store turn. Cloud-deletes and notifies only when a
+    /// The stale-link sweeper's delete: removes `id` only if it still has `url`, is still
+    /// sweepable (`SweepableRow`), and its stored userId equals the trimmed `userId`, decided in
+    /// one store turn. A blank `userId` removes nothing. Cloud-deletes and notifies only when a
     /// row was removed. Returns whether one was. Port of `BookmarkDao.deleteIfStillSweepable`.
-    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool
+    func deleteIfStillSweepable(id: String, url: String, userId: String, awaitingCloud: Bool) async -> Bool
 
     func updateCategoryForIds(ids: [String], category: String) async
 

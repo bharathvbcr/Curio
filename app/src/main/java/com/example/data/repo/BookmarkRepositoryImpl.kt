@@ -230,6 +230,57 @@ class BookmarkRepositoryImpl(
                 )
             }
         }
+
+        /**
+         * X-fetch merge of one fresh post onto the stored row. Fresh wins for media and author;
+         * title and url stay local when the stored row has them. Curation, source, and OCR stay.
+         * Analysis (summary, tags, category, entities, deep analysis, embedding) stays only when
+         * [fresh] text is exactly [existing] text — no trim, case fold, or normalization. A
+         * different body drops that analysis; nothing regenerates it. [now] is the caller's clock.
+         * A changed body stamps `updatedAt` to `max(now, stepped)`, where `stepped` is one past the
+         * stored stamp and saturates at [Long.MAX_VALUE]. Plain `+ 1` wraps that value to
+         * [Long.MIN_VALUE] and the stamp moves backwards. The insert trigger only stamps a null or
+         * non-positive `updatedAt`, so this value is what gets stored.
+         */
+        internal fun mergeXFetch(
+            fresh: BookmarkEntity,
+            existing: BookmarkEntity,
+            now: Long
+        ): BookmarkEntity {
+            val textChanged = fresh.text != existing.text
+            val stepped = if (existing.updatedAt == Long.MAX_VALUE) Long.MAX_VALUE else existing.updatedAt + 1
+            return fresh.copy(
+                title = existing.title ?: fresh.title,
+                url = existing.url ?: fresh.url,
+                imageUrl = fresh.imageUrl ?: existing.imageUrl,
+                authorName = fresh.authorName ?: existing.authorName,
+                authorUsername = fresh.authorUsername ?: existing.authorUsername,
+                imageAltText = fresh.imageAltText ?: existing.imageAltText,
+                summary = if (textChanged) null else existing.summary,
+                tags = if (textChanged) null else existing.tags,
+                category = if (textChanged) null else existing.category,
+                ocrText = existing.ocrText,
+                isOcrScheduled = existing.isOcrScheduled,
+                isAnalyzed = if (textChanged) false else existing.isAnalyzed,
+                sourceType = existing.sourceType,
+                sourceId = existing.sourceId,
+                sourceTitle = existing.sourceTitle,
+                sourceAuthors = existing.sourceAuthors,
+                sourceAbstract = existing.sourceAbstract,
+                sourceExtra = existing.sourceExtra,
+                referenceCount = existing.referenceCount,
+                entities = if (textChanged) null else existing.entities,
+                isDeepAnalyzed = if (textChanged) false else existing.isDeepAnalyzed,
+                deepSummary = if (textChanged) null else existing.deepSummary,
+                embedding = if (textChanged) null else existing.embedding,
+                isFavorite = existing.isFavorite,
+                isSavedForLater = existing.isSavedForLater,
+                spaceId = existing.spaceId,
+                notes = existing.notes,
+                savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
+                updatedAt = if (textChanged) maxOf(now, stepped) else existing.updatedAt
+            )
+        }
     }
 
     override fun getBookmarksFlow(userId: String): Flow<List<Bookmark>> =
@@ -405,41 +456,17 @@ class BookmarkRepositoryImpl(
                                     dao.oldestSavedAt(userId)?.let { SAVED_AT_ANCHOR_OLDEST to it },
                                     dao.newestSavedAt(userId)?.let { SAVED_AT_ANCHOR_NEWEST to it }
                                 )
+                                val now = System.currentTimeMillis()
                                 val assigned = SavedAtAssigner.assign(
                                     orderedIds = freshIds,
                                     existingSavedAt = existingMap.mapValues { it.value.savedAt } + anchors,
-                                    now = System.currentTimeMillis(),
+                                    now = now,
                                     loadingOlder = fetchNextPage || pagesFetched > 0
                                 )
                                 entities.map { stamped ->
                                     val fresh = stamped.copy(savedAt = assigned[stamped.id] ?: stamped.savedAt)
                                     val existing = existingMap[fresh.id]
-                                    if (existing != null) {
-                                        fresh.copy(
-                                            title = existing.title ?: fresh.title,
-                                            url = existing.url ?: fresh.url,
-                                            imageUrl = fresh.imageUrl ?: existing.imageUrl,
-                                            authorName = fresh.authorName ?: existing.authorName,
-                                            authorUsername = fresh.authorUsername ?: existing.authorUsername,
-                                            imageAltText = fresh.imageAltText ?: existing.imageAltText,
-                                            summary = existing.summary, tags = existing.tags,
-                                            category = existing.category, ocrText = existing.ocrText,
-                                            isOcrScheduled = existing.isOcrScheduled,
-                                            isAnalyzed = existing.isAnalyzed,
-                                            sourceType = existing.sourceType, sourceId = existing.sourceId,
-                                            sourceTitle = existing.sourceTitle, sourceAuthors = existing.sourceAuthors,
-                                            sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
-                                            referenceCount = existing.referenceCount, entities = existing.entities,
-                                            isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
-                                            embedding = existing.embedding,
-                                            isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
-                                            spaceId = existing.spaceId, notes = existing.notes,
-                                            savedAt = if (existing.savedAt != 0L) existing.savedAt else fresh.savedAt,
-                                            // The last-local-write stamp is the stored row's; the write
-                                            // triggers restamp it, but the merge must not zero it first.
-                                            updatedAt = existing.updatedAt
-                                        )
-                                    } else fresh
+                                    if (existing != null) mergeXFetch(fresh, existing, now) else fresh
                                 }
                             }
                             totalFetched += merged.size
