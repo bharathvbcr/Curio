@@ -10,6 +10,8 @@ enum CapturedLink {
     /// spelling stay as written. A rejected first candidate is not replaced by a later link.
     static func first(in text: String) -> String? {
         guard let token = httpToken(in: text) else { return nil }
+        // U+0000 is not a boundary. One anywhere in the token, including the fragment, rejects it.
+        if token.contains("\u{0000}") { return nil }
         let defrag: String
         if let hash = token.firstIndex(of: "#") {
             defrag = String(token[..<hash])

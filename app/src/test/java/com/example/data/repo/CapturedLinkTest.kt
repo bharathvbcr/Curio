@@ -51,15 +51,17 @@ class CapturedLinkTest {
         val label8000 = "https://" + "b".repeat(8000) + ".example/z"
         val nulPath = "https://example.com/a\u0000b"
         val nulQuery = "https://example.com/a?\u0000"
+        val nulFragment = "https://example.com/a#\u0000"
         val pairs = listOf(
             "  \nhttps://example.com/a\nmore" to "https://example.com/a",
             "see\thttps://example.com/z\there" to "https://example.com/z",
             "https://ok.example/b\r\nhttp://other.example/c" to "https://ok.example/b",
             "https://example.com/a\u000Btail" to "https://example.com/a",
             "https://example.com/a\u00A0tail" to "https://example.com/a",
-            nulPath to nulPath,
+            nulPath to null,
             "https://ex\u0000ample.com/a" to null,
-            nulQuery to nulQuery,
+            nulQuery to null,
+            nulFragment to null,
             label300 to label300,
             host2048 to host2048,
             host2049 to null,

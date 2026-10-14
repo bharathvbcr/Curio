@@ -72,15 +72,17 @@ import Testing
         let label8000 = "https://" + String(repeating: "b", count: 8000) + ".example/z"
         let nulPath = "https://example.com/a\u{0000}b"
         let nulQuery = "https://example.com/a?\u{0000}"
+        let nulFragment = "https://example.com/a#\u{0000}"
         let pairs: [(String, String?)] = [
             ("  \nhttps://example.com/a\nmore", "https://example.com/a"),
             ("see\thttps://example.com/z\there", "https://example.com/z"),
             ("https://ok.example/b\r\nhttp://other.example/c", "https://ok.example/b"),
             ("https://example.com/a\u{000B}tail", "https://example.com/a"),
             ("https://example.com/a\u{00A0}tail", "https://example.com/a"),
-            (nulPath, nulPath),
+            (nulPath, nil),
             ("https://ex\u{0000}ample.com/a", nil),
-            (nulQuery, nulQuery),
+            (nulQuery, nil),
+            (nulFragment, nil),
             ("https://" + String(repeating: "a", count: 300) + ".example/p", "https://" + String(repeating: "a", count: 300) + ".example/p"),
             (host2048, host2048),
             (host2049, nil),

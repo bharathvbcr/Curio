@@ -9,6 +9,8 @@ package com.example.data.repo
  */
 internal fun firstCapturedLink(text: String): String? {
     val token = httpToken(text) ?: return null
+    // U+0000 is not a boundary. One anywhere in the token, including the fragment, rejects it.
+    if (token.indexOf('\u0000') >= 0) return null
     val hash = token.indexOf('#')
     val defrag = if (hash >= 0) token.substring(0, hash) else token
     return if (accepted(defrag)) defrag else null
