@@ -639,6 +639,281 @@ import Testing
         #expect(repo.stages.withLock { $0 }.contains("dedupe"))
     }
 
+    /// A resolve parked on a continuation ignores cancellation. The run has to return while that
+    /// continuation is still suspended, and the `SourceInfo` delivered by resuming it must not merge.
+    @Test(.timeLimit(.minutes(1)))
+    func aResolveThatIgnoresCancellationDoesNotHoldTheRunOrMergeLate() async {
+        let park = PipelinePark()
+        defer { park.resume() }
+        let keeper = Bookmark(
+            id: "k", text: "k", createdAt: 1, userId: "u", url: "https://example.com/k",
+            sourceType: .ARXIV, sourceId: "same"
+        )
+        let parked = Bookmark(id: "d", text: "d", createdAt: 2, userId: "u", url: "https://example.com/d")
+        let second = Bookmark(id: "e", text: "e", createdAt: 3, userId: "u", url: "https://example.com/e")
+        let repo = WriteProbeRepository(pending: [])
+        repo.seed(bookmarks: [parked, second, keeper], spaces: [])
+        let startedIds = IdList()
+        let finishedIds = IdList()
+        let slot = ReportSlot()
+        let task = Task {
+            let report = await LibraryPipeline.run(
+                userId: "u", repository: repo, bookmarks: [parked, second, keeper],
+                resolve: { bookmark in
+                    startedIds.append(bookmark.id)
+                    if bookmark.id == parked.id {
+                        await park.park()
+                    }
+                    finishedIds.append(bookmark.id)
+                    return SourceInfo(
+                        sourceType: .ARXIV, sourceId: "same", sourceTitle: "t",
+                        sourceAuthors: nil, sourceAbstract: nil, sourceExtra: nil
+                    )
+                },
+                embed: { _ in [1] },
+                modelReady: false, cloudKeySet: false,
+                limit: 25, resolveBudget: .seconds(1), embedBudget: .seconds(30),
+                clock: .system
+            )
+            slot.store(report)
+            return report
+        }
+        let entered = await waitUntilFlag(park.entered, within: .seconds(3))
+        #expect(entered)
+        let report = await waitForReport(slot, within: .seconds(3))
+        #expect(report != nil)
+        #expect(park.isWaiting())
+        guard let report else {
+            park.resume()
+            _ = await task.value
+            return
+        }
+        #expect(startedIds.load() == [parked.id])
+        #expect(report.resolved == 0)
+        #expect(report.unprocessed == 2)
+        #expect(report.budgetExhausted)
+        #expect(report.cancelled == false)
+        #expect(report.failures == 0)
+        #expect(report.embedded == 0)
+        #expect(repo.stages.withLock { $0 } == ["rules", "organize", "dedupe"])
+        #expect(repo.sourceWrites.withLock { $0 }.isEmpty)
+        #expect(repo.merges.withLock { $0 }.isEmpty)
+        #expect(repo.currentBookmarks().map(\.id).contains(parked.id))
+
+        park.resume()
+        let lateFinished = await waitUntilIds(finishedIds, equal: [parked.id], within: .seconds(2))
+        #expect(lateFinished)
+        await Task.yield()
+        #expect(startedIds.load() == [parked.id])
+        #expect(repo.sourceWrites.withLock { $0 }.isEmpty)
+        #expect(repo.merges.withLock { $0 }.isEmpty)
+        #expect(repo.embeddingWrites.withLock { $0 }.isEmpty)
+        #expect(repo.currentBookmarks().map(\.id).contains(parked.id))
+        let finished = await task.value
+        #expect(finished.resolved == 0)
+        #expect(finished.embedded == 0)
+    }
+
+    /// Two embeds are pending. The first parks past a one-second budget, so the second must not
+    /// start, and the vector the first returns after the run is back must not be stored.
+    @Test(.timeLimit(.minutes(1)))
+    func aParkedEmbedDoesNotStartTheNextAndDropsALateVector() async {
+        let park = PipelinePark()
+        defer { park.resume() }
+        let marks = linkedBookmarks(2)
+        let repo = WriteProbeRepository(pending: marks)
+        let startedIds = IdList()
+        let finishedIds = IdList()
+        let slot = ReportSlot()
+        let task = Task {
+            let report = await LibraryPipeline.run(
+                userId: "u", repository: repo, bookmarks: [],
+                resolve: { _ in nil },
+                embed: { bookmark in
+                    startedIds.append(bookmark.id)
+                    if bookmark.id == marks[0].id {
+                        await park.park()
+                    }
+                    finishedIds.append(bookmark.id)
+                    return [1, 2, 3]
+                },
+                modelReady: true, cloudKeySet: false,
+                limit: 25, resolveBudget: .seconds(30), embedBudget: .seconds(1),
+                clock: .system
+            )
+            slot.store(report)
+            return report
+        }
+        let entered = await waitUntilFlag(park.entered, within: .seconds(3))
+        #expect(entered)
+        let report = await waitForReport(slot, within: .seconds(3))
+        #expect(report != nil)
+        #expect(park.isWaiting())
+        guard let report else {
+            park.resume()
+            _ = await task.value
+            return
+        }
+        #expect(startedIds.load() == [marks[0].id])
+        #expect(report.embedded == 0)
+        #expect(report.cancelled == false)
+        #expect(report.failures == 0)
+        #expect(report.unprocessed == 0)
+        #expect(report.budgetExhausted == false)
+        #expect(repo.stages.withLock { $0 } == ["rules", "organize", "dedupe"])
+        #expect(repo.embeddingWrites.withLock { $0 }.isEmpty)
+
+        park.resume()
+        let lateFinished = await waitUntilIds(finishedIds, equal: [marks[0].id], within: .seconds(2))
+        #expect(lateFinished)
+        await Task.yield()
+        #expect(startedIds.load() == [marks[0].id])
+        #expect(repo.embeddingWrites.withLock { $0 }.isEmpty)
+        let finished = await task.value
+        #expect(finished.embedded == 0)
+    }
+
+    /// Caller cancellation while an embed is parked has to set `cancelled`, skip dedupe, and return
+    /// before that park resumes.
+    @Test(.timeLimit(.minutes(1)))
+    func callerCancelDuringAParkedEmbedReturnsWithoutWaiting() async {
+        let park = PipelinePark()
+        defer { park.resume() }
+        let marks = linkedBookmarks(2)
+        let repo = WriteProbeRepository(pending: marks)
+        let startedIds = IdList()
+        let slot = ReportSlot()
+        let task = Task {
+            let report = await LibraryPipeline.run(
+                userId: "u", repository: repo, bookmarks: [],
+                resolve: { _ in nil },
+                embed: { bookmark in
+                    startedIds.append(bookmark.id)
+                    await park.park()
+                    return [1]
+                },
+                modelReady: true, cloudKeySet: false,
+                limit: 25, resolveBudget: .seconds(60), embedBudget: .seconds(60),
+                clock: .system
+            )
+            slot.store(report)
+            return report
+        }
+        let entered = await waitUntilFlag(park.entered, within: .seconds(3))
+        #expect(entered)
+        let started = ContinuousClock.now
+        task.cancel()
+        let report = await waitForReport(slot, within: .seconds(2))
+        #expect(report != nil)
+        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(park.isWaiting())
+        guard let report else {
+            park.resume()
+            _ = await task.value
+            return
+        }
+        #expect(report.cancelled)
+        #expect(report.embedded == 0)
+        #expect(report.failures == 0)
+        #expect(startedIds.load() == [marks[0].id])
+        #expect(repo.stages.withLock { $0 }.contains("dedupe") == false)
+        #expect(repo.embeddingWrites.withLock { $0 }.isEmpty)
+        park.resume()
+        let finished = await task.value
+        #expect(finished.cancelled)
+        #expect(finished.embedded == 0)
+        #expect(startedIds.load() == [marks[0].id])
+        #expect(repo.embeddingWrites.withLock { $0 }.isEmpty)
+        #expect(repo.stages.withLock { $0 }.contains("dedupe") == false)
+    }
+
+    /// The budget sleep and the embed body finish together. A continuation resumed by both traps.
+    @Test(.timeLimit(.minutes(1)))
+    func deadlineAndEmbedFinishingOnTheSameTurnDoNotTrap() async {
+        let rounds = 80
+        for round in 0..<rounds {
+            let turn = SameTurn()
+            let marks = linkedBookmarks(2)
+            let repo = WriteProbeRepository(pending: marks)
+            let started = Counter()
+            let done = Counter()
+            let report = await LibraryPipeline.run(
+                userId: "u", repository: repo, bookmarks: [],
+                resolve: { _ in nil },
+                embed: { _ in
+                    started.increment()
+                    await turn.meet()
+                    done.increment()
+                    return [Float(1)]
+                },
+                modelReady: true, cloudKeySet: false,
+                limit: 25, embedBudget: .seconds(30),
+                clock: PipelineClock(now: { .zero }, sleep: { _ in await turn.meet() })
+            )
+            let startedCount = started.load()
+            let drained = await waitUntilCount(done, equals: startedCount, within: .seconds(2))
+            let writes = repo.embeddingWrites.withLock { $0.count }
+            #expect(drained, "round \(round) left an embed inside the deadline")
+            #expect(report.cancelled == false)
+            #expect(report.failures == 0)
+            #expect(writes == report.embedded)
+            #expect(report.embedded <= startedCount)
+            #expect(startedCount == report.embedded || startedCount == report.embedded + 1)
+            #expect(repo.stages.withLock { $0 } == ["rules", "organize", "dedupe"])
+            if report.embedded == 0 {
+                #expect(startedCount == 1)
+            }
+        }
+    }
+
+    /// Same collision as the embed hammer, for a resolve whose late `SourceInfo` must be applied once.
+    @Test(.timeLimit(.minutes(1)))
+    func deadlineAndResolveFinishingOnTheSameTurnApplyTheSourceOnce() async {
+        let rounds = 80
+        let links = linkedBookmarks(2)
+        for round in 0..<rounds {
+            let turn = SameTurn()
+            let repo = WriteProbeRepository(pending: [])
+            repo.seed(bookmarks: links, spaces: [])
+            let started = Counter()
+            let done = Counter()
+            let report = await LibraryPipeline.run(
+                userId: "u", repository: repo, bookmarks: links,
+                resolve: { bookmark in
+                    started.increment()
+                    await turn.meet()
+                    done.increment()
+                    return SourceInfo(
+                        sourceType: .ARXIV, sourceId: "s-\(bookmark.id)", sourceTitle: "t",
+                        sourceAuthors: nil, sourceAbstract: nil, sourceExtra: nil
+                    )
+                },
+                embed: { _ in nil },
+                modelReady: false, cloudKeySet: false,
+                limit: 25, resolveBudget: .seconds(30),
+                clock: PipelineClock(now: { .zero }, sleep: { _ in await turn.meet() })
+            )
+            let startedCount = started.load()
+            let drained = await waitUntilCount(done, equals: startedCount, within: .seconds(2))
+            let writes = repo.sourceWrites.withLock { $0.count }
+            #expect(drained, "round \(round) left a resolve inside the deadline")
+            #expect(report.cancelled == false)
+            #expect(report.failures == 0)
+            #expect(report.embedded == 0)
+            #expect(writes == report.resolved)
+            #expect(repo.merges.withLock { $0 }.isEmpty)
+            #expect(startedCount == report.resolved || startedCount == report.resolved + 1)
+            #expect(repo.stages.withLock { $0 } == ["rules", "organize", "dedupe"])
+            if report.resolved == startedCount {
+                #expect(report.unprocessed == 0)
+                #expect(report.budgetExhausted == false)
+            } else {
+                #expect(report.budgetExhausted)
+                #expect(report.unprocessed == links.count - report.resolved)
+            }
+        }
+    }
+
     private func waitForReport(_ finished: ReportSlot, within: Duration) async -> LibraryPipelineReport? {
         let deadline = ContinuousClock.now.advanced(by: within)
         while ContinuousClock.now < deadline {
@@ -655,6 +930,24 @@ import Testing
             await Task.yield()
         }
         return flag.load()
+    }
+
+    private func waitUntilIds(_ ids: IdList, equal expected: [String], within: Duration) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: within)
+        while ContinuousClock.now < deadline {
+            if ids.load() == expected { return true }
+            await Task.yield()
+        }
+        return ids.load() == expected
+    }
+
+    private func waitUntilCount(_ count: Counter, equals expected: Int, within: Duration) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: within)
+        while ContinuousClock.now < deadline {
+            if count.load() == expected { return true }
+            await Task.yield()
+        }
+        return count.load() == expected
     }
 
     private func describe(_ report: LibraryPipelineReport?) -> String {
@@ -705,6 +998,18 @@ private final class Flag: @unchecked Sendable {
     func load() -> Bool { value.withLock { $0 } }
 }
 
+private final class IdList: @unchecked Sendable {
+    private let value = Mutex<[String]>([])
+    func append(_ id: String) { value.withLock { $0.append(id) } }
+    func load() -> [String] { value.withLock { $0 } }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let value = Mutex(0)
+    func increment() { value.withLock { $0 += 1 } }
+    func load() -> Int { value.withLock { $0 } }
+}
+
 /// Parks an embed that does not observe cancellation. `resume` is safe to call twice.
 private final class PipelinePark: @unchecked Sendable {
     private let state = Mutex<CheckedContinuation<Void, Never>?>(nil)
@@ -717,6 +1022,10 @@ private final class PipelinePark: @unchecked Sendable {
         }
     }
 
+    func isWaiting() -> Bool {
+        state.withLock { $0 != nil }
+    }
+
     func resume() {
         let continuation = state.withLock { stored -> CheckedContinuation<Void, Never>? in
             let current = stored
@@ -724,6 +1033,50 @@ private final class PipelinePark: @unchecked Sendable {
             return current
         }
         continuation?.resume()
+    }
+}
+
+/// Releases the two racers of one deadline together. Reusable across the items of one run.
+private final class SameTurn: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func meet() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if let other = waiting {
+                waiting = nil
+                lock.unlock()
+                Task.detached { other.resume() }
+                Task.detached { continuation.resume() }
+                return
+            }
+            waiting = continuation
+            lock.unlock()
+        }
+    }
+}
+
+/// Records source, merge, and embedding writes the deadline is supposed to drop.
+private final class WriteProbeRepository: PipelineStageRepository, @unchecked Sendable {
+    let sourceWrites = Mutex<[String]>([])
+    let merges = Mutex<[String]>([])
+    let embeddingWrites = Mutex<[String]>([])
+
+    override func updateSourceInfo(
+        id: String, sourceType: SourceType?, sourceId: String?, sourceTitle: String?,
+        sourceAuthors: String?, sourceAbstract: String?, sourceExtra: String?, referenceCount: Int
+    ) async {
+        sourceWrites.withLock { $0.append(id) }
+    }
+
+    override func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
+        merges.withLock { $0.append(keeperId) }
+        return await super.mergeDuplicates(keeperId: keeperId, duplicateIds: duplicateIds)
+    }
+
+    override func updateEmbedding(id: String, embedding: Data) async {
+        embeddingWrites.withLock { $0.append(id) }
     }
 }
 
