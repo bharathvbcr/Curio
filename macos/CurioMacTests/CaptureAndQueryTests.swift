@@ -33,10 +33,13 @@ import Testing
     }
 
     /// `ios/CurioTests/Fixtures/captured-urls.txt` is the shared table. Android loads the same file.
+    /// A host `URLComponents` or `java.net.URI` rejects is `-`. A second `#` is fragment data and is
+    /// dropped. A backslash in the path stays in the original token.
     @Test func capturedLinkKeepsPortQueryAndUnicodeHost() throws {
         let file = try #require(capturedURLFixture(), "captured-urls.txt not found walking up from \(#filePath)")
         let text = try String(contentsOf: file, encoding: .utf8)
         var cases = 0
+        var failures: [String] = []
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = String(raw)
             if line.isEmpty { continue }
@@ -48,24 +51,78 @@ import Testing
             if input.contains("café") {
                 #expect(actual != "https://caf")
             }
-            if expected == "-" {
-                #expect(actual == nil, "\(input) captured \(actual ?? "nil")")
-            } else {
-                #expect(actual == expected, "\(input) captured \(actual ?? "nil")")
+            if actual?.contains("xn--") == true {
+                failures.append("\(input) punycode \(actual ?? "nil")")
+            }
+            let want: String? = expected == "-" ? nil : expected
+            if actual != want {
+                failures.append("\(input) expected \(want ?? "nil") actual \(actual ?? "nil")")
             }
             cases += 1
         }
-        #expect(cases >= 8)
+        #expect(cases >= 89)
+        #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+    }
+
+    /// Newlines, NUL, and a host long enough that `URLComponents` gives up are not fixture rows.
+    @Test func capturedLinkAttackWhitespaceNulAndLength() {
+        // URLComponents keeps a 2048-character host and drops the link when the host is longer.
+        let host2048 = "https://" + String(repeating: "a", count: 2040) + ".example/p"
+        let host2049 = "https://" + String(repeating: "b", count: 2041) + ".example/p"
+        let label8000 = "https://" + String(repeating: "b", count: 8000) + ".example/z"
+        let nulPath = "https://example.com/a\u{0000}b"
+        let nulQuery = "https://example.com/a?\u{0000}"
+        let pairs: [(String, String?)] = [
+            ("  \nhttps://example.com/a\nmore", "https://example.com/a"),
+            ("see\thttps://example.com/z\there", "https://example.com/z"),
+            ("https://ok.example/b\r\nhttp://other.example/c", "https://ok.example/b"),
+            ("https://example.com/a\u{000B}tail", "https://example.com/a"),
+            ("https://example.com/a\u{00A0}tail", "https://example.com/a"),
+            (nulPath, nulPath),
+            ("https://ex\u{0000}ample.com/a", nil),
+            (nulQuery, nulQuery),
+            ("https://" + String(repeating: "a", count: 300) + ".example/p", "https://" + String(repeating: "a", count: 300) + ".example/p"),
+            (host2048, host2048),
+            (host2049, nil),
+            (label8000, nil),
+        ]
+        var failures: [String] = []
+        for (input, want) in pairs {
+            let actual = MacDeskLibrary.firstURL(in: input)
+            if actual != want {
+                let wantText = want.map { $0.count > 80 ? "len \($0.count)" : $0 } ?? "nil"
+                let gotText = actual.map { $0.count > 80 ? "len \($0.count) \($0.prefix(24))" : $0 } ?? "nil"
+                failures.append("len \(input.count) expected \(wantText) actual \(gotText)")
+            }
+            if let actual, actual.count < input.count, want == input {
+                failures.append("truncated len \(input.count) to \(actual.count)")
+            }
+            if actual == "https://example.com/a", input.hasPrefix("https://example.com/a\u{0000}") {
+                failures.append("cut at NUL")
+            }
+        }
+        #expect(MacDeskLibrary.firstURL(in: label8000) != String(label8000.prefix(64)))
+        #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
     /// `normalizedURL` already keeps the port. `:8443` and `:9443` must not collapse to one bookmark.
     @Test func differentPortsAreNotTheSameBookmark() {
+        let plain = MacDeskLibrary.firstURL(in: "https://example.com/a")
+        let standard = MacDeskLibrary.firstURL(in: "https://example.com:443/a")
+        let lowLink = MacDeskLibrary.firstURL(in: "https://example.com:8443/a")
+        let highLink = MacDeskLibrary.firstURL(in: "https://example.com:9443/a")
+        #expect(plain == "https://example.com/a")
+        #expect(standard == "https://example.com:443/a")
+        #expect(lowLink == "https://example.com:8443/a")
+        #expect(highLink == "https://example.com:9443/a")
+        #expect(Set([plain, standard, lowLink, highLink]).count == 4)
         let low = DuplicateDetector.normalizedURL("https://example.com:8443/a")
         let high = DuplicateDetector.normalizedURL("https://example.com:9443/a")
         #expect(low != nil)
         #expect(high != nil)
         #expect(low != high)
-        #expect(MacDeskLibrary.firstURL(in: "https://example.com:8443/a") != MacDeskLibrary.firstURL(in: "https://example.com:9443/a"))
+        #expect(low?.contains(":8443") == true)
+        #expect(high?.contains(":9443") == true)
         let saved = Bookmark(id: "p", text: "x", createdAt: 1, userId: "u", url: "https://example.com:8443/a")
         #expect(MacDeskLibrary.existingBookmark(forText: "https://example.com:9443/a", in: [saved]) == nil)
         #expect(MacDeskLibrary.existingBookmark(forText: "see https://example.com:8443/a", in: [saved])?.id == "p")

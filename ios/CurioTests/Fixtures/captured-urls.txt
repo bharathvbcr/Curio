@@ -7,3 +7,83 @@ https://café.example/p	https://café.example/p
 a note with no URL	-
 http://example.com/a	http://example.com/a
 javascript:alert(1)	-
+HTTPS://Example.COM/Path?Q=1#F	HTTPS://Example.COM/Path?Q=1
+Http://example.com/a	Http://example.com/a
+https://	-
+https:///	-
+http://	-
+https://?q=1	-
+https://#f	-
+https://example.com#only	https://example.com
+https://example.com/a#one#two	https://example.com/a
+https://example.com:0/a	https://example.com:0/a
+https://example.com:65535/a	https://example.com:65535/a
+https://example.com:99999/a	https://example.com:99999/a
+https://example.com/a	https://example.com/a
+https://example.com:443/a	https://example.com:443/a
+https://user@example.com/a	-
+https://user:pass@example.com/a see https://ok.example/b	-
+https://example.com/user%40name	https://example.com/user%40name
+https://user%40example.com/a	-
+https://foo%40bar.example/p	-
+https://user%40example.com/a see https://ok.example/b	-
+https://user%3Apass@example.com/a see https://ok.example/b	-
+https://@example.com/a	-
+https://:pass@example.com/a	-
+https://user:@example.com/a	-
+https://exаmple.com/a	https://exаmple.com/a
+https://👋.example/p	-
+https://hi👋.example/p	-
+https://exam_ple.com	-
+https://foo_bar.example/a	-
+https://.example.com/a	-
+https://example..com/a	-
+https://-example.com/a	-
+C:\Users\a	-
+TODO: buy milk	-
+example.com/path	-
+//example.com/a	-
+https://example.com/a b/c	https://example.com/a
+https://example.com/a?	https://example.com/a?
+https://example.com/a#	https://example.com/a
+https://example.com/a?#f	https://example.com/a?
+https://example.com/a?q=1#f	https://example.com/a?q=1
+https://example.com?	https://example.com?
+https://example.com#	https://example.com
+https://example.com?#	https://example.com?
+https://example.com?#f	https://example.com?
+https://example.com/a?q=	https://example.com/a?q=
+https://example.com/a?q	https://example.com/a?q
+https://www.Example.com/a?utm_source=news	https://www.Example.com/a?utm_source=news
+nothttp://example.com/a	http://example.com/a
+xhttps://ok.example/a	https://ok.example/a
+ftp://files.example/a https://ok.example/b	https://ok.example/b
+https:// https://ok.example/b	-
+javascript:alert(1) https://ok.example/b	https://ok.example/b
+https://127.0.0.1:8443/a	https://127.0.0.1:8443/a
+https://example.com/a%20b	https://example.com/a%20b
+https://example.com/a?q=café	https://example.com/a?q=café
+https://example.com/https://b.example	https://example.com/https://b.example
+https://:443/a	-
+http://[::1]	http://[::1]
+https://[2001:db8::1]	https://[2001:db8::1]
+https://[2001:db8::1]/path?q=1#f	https://[2001:db8::1]/path?q=1
+https://[::1]:8443/a	https://[::1]:8443/a
+https://[::1]/	https://[::1]/
+https://[fe80::1%25eth0]/a	https://[fe80::1%25eth0]/a
+https://user@[::1]/a	-
+https://[::1	-
+https://[gggg::1]/a	-
+https://example.com\a	-
+https://example.com/a\b	https://example.com/a\b
+https://example.com/a\b#f	https://example.com/a\b
+HTTPS://user:pass@Example.com/a see https://ok.example/b	-
+https://example.com./a	https://example.com./a
+https://EXAMPLE.com/a	https://EXAMPLE.com/a
+prefix https://user@bad.example/a https://ok.example/b	-
+http://example.com:80/a	http://example.com:80/a
+https://user%40name@example.com/x	-
+https://example.com:99999/a#f	https://example.com:99999/a
+http://example.com:99999	http://example.com:99999
+https://example.com:0	https://example.com:0
+C:\Users\http://example.com/a	http://example.com/a
