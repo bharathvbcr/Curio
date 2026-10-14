@@ -10,10 +10,11 @@
 //  only ever does the cheap, side-effect-free half of the work:
 //
 //    1. Extract the shared URL(s) and/or plain text from the `NSItemProvider` attachments.
-//    2. Reassemble the exact same "subject\nbody" payload string Android builds
-//       (filter empty → `distinct` → join with "\n" → `trim`).
-//    3. Append it to a FIFO queue in the **App-Group** `UserDefaults` (`pendingShares`).
-//    4. Complete the extension request immediately.
+//    2. `ShareIntake.decide` keeps plain text and http(s) links only, then joins them the way
+//       Android's `handleSendIntent` does (trim → drop empty → `distinct` → join with "\n" → trim).
+//    3. Append a non-empty payload to the **App-Group** `UserDefaults` FIFO (`pendingShares`)
+//       and complete the request. If every fragment was rejected or failed to load, enqueue
+//       nothing and cancel — do not report success.
 //
 //  The main app drains `pendingShares` on `scenePhase == .active` (see `CurioApp` /
 //  `AppEnvironment` → `BookmarkViewModel.captureSharedText`), which performs all the real
@@ -33,7 +34,7 @@ import UIKit
 import UniformTypeIdentifiers
 import CoreTransferable
 
-/// Receives `public.url` / `public.plain-text` shares (X app, browsers, readers, …),
+/// Receives web URLs (`public.url`, not `public.file-url`) and `public.plain-text` shares,
 /// rebuilds the Android `subject\nbody` payload, and enqueues it for the main app.
 ///
 /// Declared as the `NSExtensionPrincipalClass` in the extension `Info.plist`
@@ -74,63 +75,65 @@ final class ShareViewController: UIViewController {
         let providers = items.flatMap { ($0.attachments ?? []) }
 
         guard !providers.isEmpty else {
+            // Nothing was offered. Dismiss without enqueue and without claiming a failed save.
             complete()
             return
         }
 
-        // Each provider yields at most one "fragment": a URL absoluteString or a plain-text
-        // string. We collect them in arrival order, then assemble the payload exactly the way
-        // Android's `handleSendIntent` does. A single share can carry several attachments
-        // (e.g. a title text + a URL), so we await all of them via a dispatch group before
-        // building the payload.
+        // Each provider yields one piece, in arrival order: a URL absoluteString, plain text,
+        // or `.failed` when the load produced nothing. `ShareIntake` drops file/data/javascript
+        // URLs (and any other non-http(s) scheme) and joins what remains. A single share can
+        // carry several attachments (a title plus a URL), so we await all of them first.
         let group = DispatchGroup()
-        // `fragments[i]` preserves provider order; nil = no usable value from that provider.
-        var fragments = [String?](repeating: nil, count: providers.count)
-        // Serialize writes to `fragments` from the completion callbacks (which fire on
-        // arbitrary queues) so we never race on the array.
+        var pieces = [ShareIntake.Piece](repeating: .failed, count: providers.count)
+        // Completion callbacks fire on arbitrary queues; serialize writes to `pieces`.
         let lock = NSLock()
 
         for (index, provider) in providers.enumerated() {
             group.enter()
-            loadFragment(from: provider) { value in
-                if let value {
-                    lock.lock()
-                    fragments[index] = value
-                    lock.unlock()
-                }
+            loadFragment(from: provider) { piece in
+                lock.lock()
+                pieces[index] = piece
+                lock.unlock()
                 group.leave()
             }
         }
 
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
-            let payload = Self.assemblePayload(from: fragments.compactMap { $0 })
-            if let payload, !payload.isEmpty {
+            switch ShareIntake.decide(pieces) {
+            case .save(let payload):
                 Self.enqueue(payload: payload)
+                self.complete()
+            case .refuse:
+                self.cancelBecauseNothingSaved()
             }
-            self.complete()
         }
     }
 
-    /// Loads a single textual fragment (a URL's absolute string or plain text) from one
-    /// provider. URL is preferred over plain text when a provider conforms to both (so a
-    /// browser share surfaces the canonical link rather than a possibly-truncated preview).
-    /// Never throws — any failure resolves to `nil` (resilience contract).
+    /// Loads one piece from a provider. URL is preferred over plain text when a provider
+    /// conforms to both (a browser share surfaces the link rather than a truncated preview).
+    /// A file URL is still delivered as `.text` so `ShareIntake` can reject it — a silent nil
+    /// here used to look like success. URL load failure falls back to plain text; if that
+    /// also fails the piece is `.failed`.
     private func loadFragment(from provider: NSItemProvider,
-                              completion: @escaping (String?) -> Void) {
+                              completion: @escaping (ShareIntake.Piece) -> Void) {
         if provider.hasItemConformingToTypeIdentifier(Self.urlType) {
             loadURL(from: provider) { url in
                 if let url {
-                    completion(url.absoluteString)
+                    completion(.text(url.absoluteString))
                 } else {
-                    // Fall back to plain text if the URL load failed but text is available.
-                    self.loadPlainText(from: provider, completion: completion)
+                    self.loadPlainText(from: provider) { text in
+                        completion(text.map(ShareIntake.Piece.text) ?? .failed)
+                    }
                 }
             }
         } else if provider.hasItemConformingToTypeIdentifier(Self.plainTextType) {
-            loadPlainText(from: provider, completion: completion)
+            loadPlainText(from: provider) { text in
+                completion(text.map(ShareIntake.Piece.text) ?? .failed)
+            }
         } else {
-            completion(nil)
+            completion(.failed)
         }
     }
 
@@ -178,36 +181,6 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    // MARK: - Payload assembly (byte-faithful to Android `handleSendIntent`)
-
-    /// Rebuilds the Android payload:
-    /// ```kotlin
-    /// listOf(subject, body)
-    ///   .filter { it.isNotEmpty() }
-    ///   .distinct()
-    ///   .joinToString("\n")
-    ///   .trim()
-    /// ```
-    /// On iOS we do not have a strict subject/body split — each provider hands us one
-    /// fragment — so we apply the same pipeline over *all* collected fragments in order:
-    /// trim each, drop empties, drop later duplicates (order-preserving `distinct`),
-    /// join with "\n", then trim the whole. Returns `nil` when nothing usable remains
-    /// (the "Nothing to save" case — the extension just dismisses with no enqueue).
-    static func assemblePayload(from fragments: [String]) -> String? {
-        var seen = Set<String>()
-        var ordered: [String] = []
-        for raw in fragments {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }      // .filter { isNotEmpty }
-            guard !seen.contains(trimmed) else { continue } // .distinct()
-            seen.insert(trimmed)
-            ordered.append(trimmed)
-        }
-        let payload = ordered.joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines) // outer .trim()
-        return payload.isEmpty ? nil : payload
-    }
-
     // MARK: - Enqueue into the App Group
 
     /// Appends `payload` to the App-Group `pendingShares` FIFO queue. The main app drains it on
@@ -224,5 +197,11 @@ final class ShareViewController: UIViewController {
 
     private func complete() {
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+    }
+
+    /// The share offered attachments and none of them were saved. Cancel so the host is not
+    /// told the share succeeded. The error names no URL and no payload.
+    private func cancelBecauseNothingSaved() {
+        extensionContext?.cancelRequest(withError: ShareIntake.nothingSavedError())
     }
 }

@@ -175,7 +175,10 @@ targets:
               SUBQUERY (
                 extensionItems, $item,
                 SUBQUERY ($item.attachments, $a,
-                  ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+                  (
+                    ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+                    AND NOT (ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
+                  )
                   OR ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
                 ).@count > 0
               ).@count > 0
