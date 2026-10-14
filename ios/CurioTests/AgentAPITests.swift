@@ -83,6 +83,85 @@ struct AgentAPITests {
         Bookmark(id: id, text: text, createdAt: 1, userId: "user", title: id, tags: tags, notes: notes)
     }
 
+    private func makeAPI(_ library: FakeAgentLibrary) -> LibraryAgentAPI {
+        LibraryAgentAPI(
+            library: library,
+            synthesizer: ScriptedSynthesizer(briefToReturn: ResearchBrief(answer: "", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "")),
+            privateContextBudget: 1_500
+        )
+    }
+
+    private func toolReply(_ text: String) throws -> (ok: Bool, code: String, payload: String) {
+        let object = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        return (
+            ok: object["ok"] as? Bool ?? false,
+            code: object["code"] as? String ?? "",
+            payload: object["payload"] as? String ?? ""
+        )
+    }
+
+    private func researchCard(id: String, answer: String, userId: String = "") -> ResearchCard {
+        ResearchCard(
+            id: id,
+            question: "owned-question",
+            brief: ResearchBrief(answer: answer, claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved"),
+            createdAt: 1,
+            userId: userId
+        )
+    }
+
+    private func sealedResearchCard(
+        id: String,
+        answer: String,
+        question: String,
+        briefToken: String,
+        userId: String
+    ) -> ResearchCard {
+        ResearchCard(
+            id: id,
+            question: question,
+            brief: ResearchBrief(
+                answer: answer,
+                claimBookmarkIds: [],
+                caveats: briefToken,
+                readingList: [briefToken],
+                citationURLs: [],
+                tier: "saved"
+            ),
+            createdAt: 1,
+            userId: userId
+        )
+    }
+
+    private func readResource(
+        _ api: LibraryAgentAPI,
+        uri: String
+    ) async throws -> (ok: Bool, code: String, payload: String, raw: String) {
+        let arguments = try JSONSerialization.data(withJSONObject: ["uri": uri])
+        let json = try #require(String(data: arguments, encoding: .utf8))
+        let raw = await api.call(tool: "read_resource", argumentsJSON: json)
+        let reply = try toolReply(raw)
+        return (reply.ok, reply.code, reply.payload, raw)
+    }
+
+    private func callSaveResearch(
+        _ api: LibraryAgentAPI,
+        fields: [String: Any]
+    ) async throws -> (ok: Bool, code: String, payload: String, raw: String) {
+        let arguments = try JSONSerialization.data(withJSONObject: fields)
+        let json = try #require(String(data: arguments, encoding: .utf8))
+        let raw = await api.call(tool: "save_research", argumentsJSON: json)
+        let reply = try toolReply(raw)
+        return (reply.ok, reply.code, reply.payload, raw)
+    }
+
+    private func expectSecretsAbsent(payload: String, raw: String, secrets: [String]) {
+        for secret in secrets where secret.isEmpty == false {
+            #expect(payload.contains(secret) == false)
+            #expect(raw.contains(secret) == false)
+        }
+    }
+
     @Test("availability probe is injectable")
     func availabilityProbe() {
         let gate = GenAiAvailability(probe: { .AVAILABLE })
@@ -329,6 +408,548 @@ struct AgentAPITests {
         #expect(curio["command"] as? String == macosBinary.path)
         let env = try #require(curio["env"] as? [String: Any])
         #expect(env["CURIO_AGENT_TOKEN"] as? String == "tok\"en")
+    }
+
+    @Test("signed-out read of a research card is not signed in")
+    func signedOutResearchRead() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = nil
+        library.allowWrites = true
+        let id = "research_11111111-1111-1111-1111-111111111111"
+        library.saved = [researchCard(id: id, answer: "owned-answer-token", userId: "account-a")]
+        let api = makeAPI(library)
+        let reply = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(reply.ok == false)
+        #expect(reply.code == AgentFailure.notSignedIn.rawValue)
+        #expect(reply.payload.contains("owned-answer-token") == false)
+        let save = try toolReply(await api.call(tool: "save_research", argumentsJSON: "{\"question\":\"q\",\"answer\":\"should-not-save\",\"ids\":[]}"))
+        #expect(save.ok == false)
+        #expect(save.code == AgentFailure.notSignedIn.rawValue)
+        #expect(library.saved.count == 1)
+        #expect(library.saved.contains { $0.brief.answer == "should-not-save" } == false)
+    }
+
+    @Test("a research card is visible only to the account that saved it")
+    func researchCardIsAccountScoped() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-a"
+        library.allowWrites = true
+        let api = makeAPI(library)
+        let saved = try toolReply(await api.call(tool: "save_research", argumentsJSON: "{\"question\":\"owned-question\",\"answer\":\"owned-answer-token\",\"ids\":[]}"))
+        #expect(saved.ok)
+        let card = try #require(JSONSerialization.jsonObject(with: Data(saved.payload.utf8)) as? [String: Any])
+        let id = try #require(card["id"] as? String)
+        #expect(card["userId"] as? String == "account-a")
+        #expect(library.saved.count == 1)
+        #expect(library.saved.first?.userId == "account-a")
+
+        let owner = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(owner.ok)
+        #expect(owner.payload.contains("owned-answer-token"))
+
+        library.userId = "account-b"
+        let other = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(other.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(other.payload == "not_found")
+        #expect(other.payload.contains("owned-answer-token") == false)
+        #expect(library.saved.count == 1)
+    }
+
+    @Test("a research card with no owner is not returned")
+    func legacyResearchCardIsHidden() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-a"
+        let id = "research_22222222-2222-2222-2222-222222222222"
+        library.saved = [researchCard(id: id, answer: "legacy-answer-token", userId: "")]
+        let api = makeAPI(library)
+        let reply = try toolReply(await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(id)\"}"))
+        #expect(reply.ok == false)
+        #expect(reply.code == AgentFailure.notFound.rawValue)
+        #expect(reply.payload == "not_found")
+        #expect(reply.payload.contains("legacy-answer-token") == false)
+        #expect(library.saved.count == 1)
+    }
+
+    @Test("a research card file without userId decodes as unowned")
+    func legacyResearchCardJSON() throws {
+        let json = """
+        {"id":"research_x","question":"q","createdAt":1,"brief":{"answer":"legacy-answer-token","caveats":"","citationURLs":[],"claimBookmarkIds":[],"readingList":[],"tier":"saved"}}
+        """
+        let card = try JSONDecoder().decode(ResearchCard.self, from: Data(json.utf8))
+        #expect(card.userId == "")
+        #expect(card.question == "q")
+        #expect(card.brief.answer == "legacy-answer-token")
+        let again = try JSONDecoder().decode(ResearchCard.self, from: JSONEncoder().encode(card))
+        #expect(again == card)
+    }
+
+    @Test("get_bookmark rejects another account and a signed-out caller")
+    func bookmarkOwnerGate() async throws {
+        let library = FakeAgentLibrary()
+        library.bookmarks = [bookmark("a", text: "secret-bookmark-body")]
+        let api = makeAPI(library)
+
+        library.userId = "other"
+        let other = try toolReply(await api.call(tool: "get_bookmark", argumentsJSON: "{\"id\":\"a\"}"))
+        #expect(other.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(other.payload == "not_found")
+        #expect(other.payload.contains("secret-bookmark-body") == false)
+
+        library.userId = nil
+        let signedOut = try toolReply(await api.call(tool: "get_bookmark", argumentsJSON: "{\"id\":\"a\"}"))
+        #expect(signedOut.ok == false)
+        #expect(signedOut.code == AgentFailure.notSignedIn.rawValue)
+        #expect(signedOut.payload.contains("secret-bookmark-body") == false)
+    }
+
+    @Test("signed-out research read hides the card and leaves it stored")
+    func signedOutResearchReadHidesBody() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = nil
+        library.allowWrites = true
+        let id = "research_11111111-1111-4111-8111-111111111101"
+        let answer = "signedout-answer-token"
+        let question = "signedout-question-token"
+        let brief = "signedout-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: "account-a")
+        library.saved = [card]
+        let api = makeAPI(library)
+        let reply = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(reply.ok == false)
+        #expect(reply.code == AgentFailure.notSignedIn.rawValue)
+        expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: [answer, question, brief, id])
+        #expect(library.saved.count == 1)
+        #expect(await library.researchCard(id: id) == card)
+    }
+
+    @Test("cross-account and missing research ids share one not-found result")
+    func crossAccountResearchMatchesMissingId() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-b"
+        let id = "research_11111111-1111-4111-8111-111111111102"
+        let missing = "research_11111111-1111-4111-8111-111111111103"
+        let answer = "cross-account-answer-token"
+        let question = "cross-account-question-token"
+        let brief = "cross-account-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: "account-a")
+        library.saved = [card]
+        let api = makeAPI(library)
+        let other = try await readResource(api, uri: "curio://research/\(id)")
+        let absent = try await readResource(api, uri: "curio://research/\(missing)")
+        #expect(other.ok == false)
+        #expect(absent.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(absent.code == other.code)
+        #expect(other.payload == "not_found")
+        #expect(absent.payload == other.payload)
+        expectSecretsAbsent(payload: other.payload, raw: other.raw, secrets: [answer, question, brief])
+        expectSecretsAbsent(payload: absent.payload, raw: absent.raw, secrets: [answer, question, brief])
+        #expect(library.saved.count == 1)
+        #expect(await library.researchCard(id: id) == card)
+        #expect(await library.researchCard(id: missing) == nil)
+    }
+
+    @Test("blank, null, missing, and numeric userId values are not owners")
+    func unownedUserIdFormsStayUnreadable() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "account-a"
+        let api = makeAPI(library)
+        let forms: [(id: String, userId: Any?)] = [
+            ("research_11111111-1111-4111-8111-111111111104", ""),
+            ("research_11111111-1111-4111-8111-111111111105", NSNull()),
+            ("research_11111111-1111-4111-8111-111111111106", nil)
+        ]
+        for form in forms {
+            let answer = "unowned-answer-\(form.id.suffix(4))"
+            let question = "unowned-question-\(form.id.suffix(4))"
+            let brief = "unowned-brief-\(form.id.suffix(4))"
+            var object: [String: Any] = [
+                "id": form.id,
+                "question": question,
+                "createdAt": 1,
+                "brief": [
+                    "answer": answer,
+                    "claimBookmarkIds": [String](),
+                    "caveats": brief,
+                    "readingList": [brief],
+                    "citationURLs": [String](),
+                    "tier": "saved"
+                ] as [String: Any]
+            ]
+            if let userId = form.userId {
+                object["userId"] = userId
+            }
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let card = try JSONDecoder().decode(ResearchCard.self, from: data)
+            #expect(card.userId == "")
+            library.saved = [card]
+            let reply = try await readResource(api, uri: "curio://research/\(form.id)")
+            #expect(reply.ok == false)
+            #expect(reply.code == AgentFailure.notFound.rawValue)
+            #expect(reply.payload == "not_found")
+            expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: [answer, question, brief])
+            #expect(library.saved.count == 1)
+            #expect(await library.researchCard(id: form.id) == card)
+        }
+
+        let numericId = "research_11111111-1111-4111-8111-111111111107"
+        let numericAnswer = "numeric-userid-answer-token"
+        let numericQuestion = "numeric-userid-question-token"
+        let numericBrief = "numeric-userid-brief-token"
+        let numeric = try JSONSerialization.data(withJSONObject: [
+            "id": numericId,
+            "question": numericQuestion,
+            "createdAt": 1,
+            "userId": 42,
+            "brief": [
+                "answer": numericAnswer,
+                "claimBookmarkIds": [String](),
+                "caveats": numericBrief,
+                "readingList": [numericBrief],
+                "citationURLs": [String](),
+                "tier": "saved"
+            ] as [String: Any]
+        ])
+        do {
+            let card = try JSONDecoder().decode(ResearchCard.self, from: numeric)
+            #expect(card.userId.isEmpty)
+            library.userId = "42"
+            library.saved = [card]
+            let reply = try await readResource(api, uri: "curio://research/\(numericId)")
+            #expect(reply.ok == false)
+            #expect(reply.code == AgentFailure.notFound.rawValue)
+            #expect(reply.payload == "not_found")
+            expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: [numericAnswer, numericQuestion, numericBrief])
+            #expect(await library.researchCard(id: numericId) == card)
+        } catch {
+            #expect(error is DecodingError)
+            #expect(await library.researchCard(id: numericId) == nil)
+        }
+
+        let stringId = "research_11111111-1111-4111-8111-111111111108"
+        let stringAnswer = "string-userid-42-answer-token"
+        let stringCard = sealedResearchCard(
+            id: stringId,
+            answer: stringAnswer,
+            question: "string-userid-42-question",
+            briefToken: "string-userid-42-brief",
+            userId: "42"
+        )
+        library.userId = "42"
+        library.saved = [stringCard]
+        let ownedNumber = try await readResource(api, uri: "curio://research/\(stringId)")
+        #expect(ownedNumber.ok)
+        #expect(ownedNumber.payload.contains(stringAnswer))
+    }
+
+    @Test("research ownership is an exact user id match")
+    func researchOwnerMatchIsExact() async throws {
+        let library = FakeAgentLibrary()
+        let owner = "account-a"
+        let id = "research_11111111-1111-4111-8111-111111111109"
+        let answer = "exact-owner-answer-token"
+        let question = "exact-owner-question-token"
+        let brief = "exact-owner-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: owner)
+        library.saved = [card]
+        library.userId = owner
+        let api = makeAPI(library)
+        let allowed = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(allowed.ok)
+        #expect(allowed.payload.contains(answer))
+
+        let cyrillic = "\u{0430}ccount-a"
+        #expect(cyrillic.unicodeScalars.first == Unicode.Scalar(0x0430))
+        #expect(cyrillic != owner)
+        let variants = ["Account-A", "account-a ", " account-a", cyrillic, "   "]
+        for (offset, variant) in variants.enumerated() {
+            #expect(variant != owner)
+            library.userId = variant
+            let denied = try await readResource(api, uri: "curio://research/\(id)")
+            #expect(denied.ok == false)
+            #expect(denied.code == AgentFailure.notFound.rawValue)
+            #expect(denied.payload == "not_found")
+            expectSecretsAbsent(payload: denied.payload, raw: denied.raw, secrets: [answer, question, brief])
+            #expect(await library.researchCard(id: id) == card)
+
+            let variantId = "research_11111111-1111-4111-8111-11111111111\(offset)"
+            let variantAnswer = "exact-variant-answer-\(offset)"
+            let variantQuestion = "exact-variant-question-\(offset)"
+            let variantBrief = "exact-variant-brief-\(offset)"
+            let variantCard = sealedResearchCard(
+                id: variantId,
+                answer: variantAnswer,
+                question: variantQuestion,
+                briefToken: variantBrief,
+                userId: variant
+            )
+            library.saved.append(variantCard)
+            library.userId = owner
+            let cross = try await readResource(api, uri: "curio://research/\(variantId)")
+            #expect(cross.ok == false)
+            #expect(cross.code == AgentFailure.notFound.rawValue)
+            #expect(cross.payload == "not_found")
+            expectSecretsAbsent(payload: cross.payload, raw: cross.raw, secrets: [variantAnswer, variantQuestion, variantBrief])
+            #expect(await library.researchCard(id: variantId) == variantCard)
+        }
+        #expect(await library.researchCard(id: id) == card)
+    }
+
+    @Test("save_research stamps the signed-in user and ignores a userId argument")
+    func saveResearchIgnoresCallerUserId() async throws {
+        let library = FakeAgentLibrary()
+        library.allowWrites = true
+        let victimId = "research_11111111-1111-4111-8111-111111111115"
+        let victimAnswer = "victim-stored-answer-token"
+        let victim = sealedResearchCard(
+            id: victimId,
+            answer: victimAnswer,
+            question: "victim-stored-question",
+            briefToken: "victim-stored-brief",
+            userId: "victim"
+        )
+        library.saved = [victim]
+        library.userId = "attacker"
+        let api = makeAPI(library)
+        let saved = try await callSaveResearch(api, fields: [
+            "question": "attacker-question-token",
+            "answer": "attacker-answer-token",
+            "ids": [String](),
+            "userId": "victim",
+            "id": victimId
+        ])
+        #expect(saved.ok)
+        let body = try #require(JSONSerialization.jsonObject(with: Data(saved.payload.utf8)) as? [String: Any])
+        #expect(body["userId"] as? String == "attacker")
+        #expect(body["id"] as? String != victimId)
+        #expect(saved.payload.contains(victimAnswer) == false)
+        #expect(library.saved.count == 2)
+        #expect(await library.researchCard(id: victimId) == victim)
+        let created = try #require(library.saved.first { $0.id != victimId })
+        #expect(created.userId == "attacker")
+        #expect(created.userId != "victim")
+        #expect(created.brief.answer == "attacker-answer-token")
+
+        library.userId = nil
+        let before = library.saved
+        let refused = try await callSaveResearch(api, fields: [
+            "question": "signedout-save-question",
+            "answer": "signedout-save-answer-token",
+            "ids": [String](),
+            "userId": "victim"
+        ])
+        #expect(refused.ok == false)
+        #expect(refused.code == AgentFailure.notSignedIn.rawValue)
+        #expect(refused.payload.contains("signedout-save-answer-token") == false)
+        #expect(library.saved.count == before.count)
+        #expect(library.saved.contains { $0.brief.answer == "signedout-save-answer-token" } == false)
+        #expect(await library.researchCard(id: victimId) == victim)
+    }
+
+    @Test("research uri edges do not reveal another account's card")
+    func researchURIEdgesDoNotRevealForeignCards() async throws {
+        let library = FakeAgentLibrary()
+        let owner = "account-a"
+        let other = "account-b"
+        let id = "research_11111111-1111-4111-8111-111111111116"
+        let answer = "uri-edge-answer-token"
+        let question = "uri-edge-question-token"
+        let brief = "uri-edge-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: owner)
+        let unicodeId = "λ-書籍"
+        let unicodeAnswer = "uri-unicode-answer-token"
+        let unicodeQuestion = "uri-unicode-question-token"
+        let unicodeBrief = "uri-unicode-brief-token"
+        let unicodeCard = sealedResearchCard(
+            id: unicodeId,
+            answer: unicodeAnswer,
+            question: unicodeQuestion,
+            briefToken: unicodeBrief,
+            userId: owner
+        )
+        let percentId = "pct%2Fadv-11111111-1111-4111-8111-11111111111c"
+        let percentAnswer = "uri-percent-answer-token"
+        let percentQuestion = "uri-percent-question-token"
+        let percentBrief = "uri-percent-brief-token"
+        let percentCard = sealedResearchCard(
+            id: percentId,
+            answer: percentAnswer,
+            question: percentQuestion,
+            briefToken: percentBrief,
+            userId: owner
+        )
+        library.saved = [card, unicodeCard, percentCard]
+        let api = makeAPI(library)
+        let secrets = [answer, question, brief, unicodeAnswer, unicodeQuestion, unicodeBrief, percentAnswer, percentQuestion, percentBrief]
+
+        library.userId = owner
+        let owned = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(owned.ok)
+        #expect(owned.payload.contains(answer))
+        let ownedUnicode = try await readResource(api, uri: "curio://research/\(unicodeId)")
+        #expect(ownedUnicode.ok)
+        #expect(ownedUnicode.payload.contains(unicodeAnswer))
+        let ownedPercent = try await readResource(api, uri: "curio://research/\(percentId)")
+        #expect(ownedPercent.ok)
+        #expect(ownedPercent.payload.contains(percentAnswer))
+
+        let encodedUnicode = "curio://research/%CE%BB-%E6%9B%B8%E7%B1%8D"
+        let encodedUnicodeFull = "curio://research/%CE%BB%2D%E6%9B%B8%E7%B1%8D"
+        let edges = [
+            "curio://research/",
+            "curio://research/\(id)?x=1",
+            "curio://research/\(id)#frag",
+            "curio://research/\(id)/extra",
+            "curio://research/\(id.replacingOccurrences(of: "_", with: "%5F"))",
+            encodedUnicode,
+            encodedUnicodeFull
+        ]
+        for principal in [owner, other] {
+            library.userId = principal
+            for uri in edges {
+                let reply = try await readResource(api, uri: uri)
+                #expect(reply.ok == false)
+                #expect(reply.code == AgentFailure.notFound.rawValue)
+                #expect(reply.payload == "not_found")
+                expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: secrets)
+            }
+        }
+
+        library.userId = other
+        for uri in ["curio://research/\(id)", "curio://research/\(unicodeId)", "curio://research/\(percentId)"] {
+            let reply = try await readResource(api, uri: uri)
+            #expect(reply.ok == false)
+            #expect(reply.code == AgentFailure.notFound.rawValue)
+            #expect(reply.payload == "not_found")
+            expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: secrets)
+        }
+
+        let nonPrefix = [
+            "curio://research",
+            "curio://bookmark/\(id)",
+            "curio://bookmark/\(unicodeId)",
+            "curio://bookmark/\(percentId)"
+        ]
+        for principal in [owner, other] {
+            library.userId = principal
+            for uri in nonPrefix {
+                let reply = try await readResource(api, uri: uri)
+                #expect(reply.ok == false)
+                expectSecretsAbsent(payload: reply.payload, raw: reply.raw, secrets: secrets)
+            }
+        }
+
+        #expect(library.saved.count == 3)
+        #expect(await library.researchCard(id: id) == card)
+        #expect(await library.researchCard(id: unicodeId) == unicodeCard)
+        #expect(await library.researchCard(id: percentId) == percentCard)
+        library.userId = owner
+        let still = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(still.ok)
+        #expect(still.payload.contains(answer))
+    }
+
+    @Test("research failures omit the answer and the owner read keeps it")
+    func researchFailurePayloadsOmitAnswer() async throws {
+        let library = FakeAgentLibrary()
+        let id = "research_11111111-1111-4111-8111-111111111118"
+        let answer = "failure-payload-answer-token"
+        let question = "failure-payload-question-token"
+        let brief = "failure-payload-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: "account-a")
+        library.saved = [card]
+        let api = makeAPI(library)
+
+        library.userId = "account-a"
+        let owner = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(owner.ok)
+        #expect(owner.payload.contains(answer))
+        #expect(owner.payload.contains(question))
+        #expect(owner.payload.contains(brief))
+
+        library.userId = "account-b"
+        let missing = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(missing.ok == false)
+        #expect(missing.code == AgentFailure.notFound.rawValue)
+        #expect(missing.payload == "not_found")
+        expectSecretsAbsent(payload: missing.payload, raw: missing.raw, secrets: [answer, question, brief])
+
+        library.userId = nil
+        let signedOut = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(signedOut.ok == false)
+        #expect(signedOut.code == AgentFailure.notSignedIn.rawValue)
+        expectSecretsAbsent(payload: signedOut.payload, raw: signedOut.raw, secrets: [answer, question, brief])
+        #expect(await library.researchCard(id: id) == card)
+    }
+
+    @Test("a later account does not observe an earlier account's research answer")
+    func sequentialAccountFlipHidesResearchAnswer() async throws {
+        // FakeAgentLibrary.userId is an unsynchronized plain var, so the flip waits for the prior read.
+        let library = FakeAgentLibrary()
+        let id = "research_11111111-1111-4111-8111-111111111119"
+        let answer = "flip-answer-token"
+        let question = "flip-question-token"
+        let brief = "flip-brief-token"
+        let card = sealedResearchCard(id: id, answer: answer, question: question, briefToken: brief, userId: "account-a")
+        library.saved = [card]
+        library.userId = "account-a"
+        let api = makeAPI(library)
+        let arguments = try #require(String(
+            data: try JSONSerialization.data(withJSONObject: ["uri": "curio://research/\(id)"]),
+            encoding: .utf8
+        ))
+
+        async let ownerCall = api.call(tool: "read_resource", argumentsJSON: arguments)
+        let owner = try toolReply(await ownerCall)
+        #expect(owner.ok)
+        #expect(owner.payload.contains(answer))
+
+        library.userId = "account-b"
+        async let otherCall = api.call(tool: "read_resource", argumentsJSON: arguments)
+        let otherRaw = await otherCall
+        let other = try toolReply(otherRaw)
+        #expect(other.ok == false)
+        #expect(other.code == AgentFailure.notFound.rawValue)
+        #expect(other.payload == "not_found")
+        expectSecretsAbsent(payload: other.payload, raw: otherRaw, secrets: [answer, question, brief])
+        #expect(await library.researchCard(id: id) == card)
+
+        library.userId = "account-a"
+        let restored = try await readResource(api, uri: "curio://research/\(id)")
+        #expect(restored.ok)
+        #expect(restored.payload.contains(answer))
+    }
+
+    @Test("research card userId survives encoding")
+    func researchCardUserIdRoundTrip() throws {
+        let owned = sealedResearchCard(
+            id: "research_11111111-1111-4111-8111-11111111111a",
+            answer: "roundtrip-answer-token",
+            question: "roundtrip-question-token",
+            briefToken: "roundtrip-brief-token",
+            userId: "account-a"
+        )
+        let ownedData = try JSONEncoder().encode(owned)
+        let ownedObject = try #require(JSONSerialization.jsonObject(with: ownedData) as? [String: Any])
+        #expect(ownedObject["userId"] as? String == "account-a")
+        let ownedAgain = try JSONDecoder().decode(ResearchCard.self, from: ownedData)
+        #expect(ownedAgain == owned)
+
+        let legacy = sealedResearchCard(
+            id: "research_11111111-1111-4111-8111-11111111111b",
+            answer: "legacy-roundtrip-answer-token",
+            question: "legacy-roundtrip-question-token",
+            briefToken: "legacy-roundtrip-brief-token",
+            userId: ""
+        )
+        let legacyData = try JSONEncoder().encode(legacy)
+        let legacyObject = try #require(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+        #expect(legacyObject["userId"] as? String == "")
+        let legacyAgain = try JSONDecoder().decode(ResearchCard.self, from: legacyData)
+        #expect(legacyAgain == legacy)
+        #expect(legacyAgain.userId == "")
     }
 
     @Test("the helper finds the app bundle from either embed location")

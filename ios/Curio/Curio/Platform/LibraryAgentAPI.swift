@@ -9,12 +9,31 @@ struct ResearchBrief: Sendable, Equatable, Codable {
     var tier: String
 }
 
-struct ResearchCard: Sendable, Equatable, Codable {
+struct ResearchCard: Sendable, Equatable {
     var id: String
     var question: String
     var brief: ResearchBrief
     var createdAt: Int64
+    /// Empty when the card was stored before an account was recorded. That is not an owner.
+    var userId: String = ""
 }
+
+extension ResearchCard: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, question, brief, createdAt, userId
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        question = try container.decode(String.self, forKey: .question)
+        brief = try container.decode(ResearchBrief.self, forKey: .brief)
+        createdAt = try container.decode(Int64.self, forKey: .createdAt)
+        userId = try container.decodeIfPresent(String.self, forKey: .userId) ?? ""
+    }
+}
+
+extension ResearchCard: Encodable {}
 
 /// Decisions that do not need the database. Tests lock these so a missing embedding index cannot
 /// come back as "the 15 newest bookmarks".
@@ -281,6 +300,12 @@ struct LibraryAgentAPI: Sendable {
         return .success(AgentJSON.bookmark(bookmark))
     }
 
+    /// A card this signed-in user owns. An empty user id is a legacy file, not an owner.
+    private func ownedResearchCard(id: String, userId: String) async -> ResearchCard? {
+        guard let card = await library.researchCard(id: id), !card.userId.isEmpty, card.userId == userId else { return nil }
+        return card
+    }
+
     /// A bookmark this signed-in user owns. Another account's rows on the same device are invisible.
     private func ownedBookmark(id: String, userId: String) async -> Bookmark? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -420,6 +445,7 @@ struct LibraryAgentAPI: Sendable {
 
     private func saveResearch(question: String, answer: String, ids: [String]) async -> AgentToolResult {
         if let denied = await requireWrites() { return denied }
+        guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
         guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure(.invalidArguments, payload: "answer is empty")
         }
@@ -427,7 +453,13 @@ struct LibraryAgentAPI: Sendable {
             return .failure(.invalidArguments, payload: "question or answer is too long")
         }
         let brief = ResearchBrief(answer: answer, claimBookmarkIds: ids, caveats: "", readingList: [], citationURLs: [], tier: "saved")
-        let card = ResearchCard(id: "research_\(UUID().uuidString)", question: question, brief: brief, createdAt: Int64(Date().timeIntervalSince1970 * 1000))
+        let card = ResearchCard(
+            id: "research_\(UUID().uuidString)",
+            question: question,
+            brief: brief,
+            createdAt: Int64(Date().timeIntervalSince1970 * 1000),
+            userId: userId
+        )
         do {
             try await library.saveResearch(card)
             return .success(card.jsonText())
@@ -467,7 +499,10 @@ struct LibraryAgentAPI: Sendable {
         }
         if uri.hasPrefix("curio://research/") {
             let id = String(uri.dropFirst("curio://research/".count))
-            guard let card = await library.researchCard(id: id) else { return .failure(.notFound, payload: "not_found") }
+            guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
+            guard let card = await ownedResearchCard(id: id, userId: userId) else {
+                return .failure(.notFound, payload: "not_found")
+            }
             return .success(card.jsonText())
         }
         return .failure(.unknownTool, payload: uri)
