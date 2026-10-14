@@ -30,8 +30,13 @@ class BookmarkSweeperWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? CurioApplication ?: return Result.success()
         val appContainer = app.appContainer
+        val userId = appContainer.tokenStore.getUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            Log.d(TAG, "No signed-in user — skipping stale-link sweep")
+            return Result.success()
+        }
         val sweeper = BookmarkLinkSweeper(
             dao = appContainer.database.bookmarkDao(),
+            userId = userId,
             client = OkHttpClient.Builder()
                 .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
@@ -69,16 +74,27 @@ class BookmarkSweeperWorker(
         }
     }
 
-    /** Persists the sweep position so successive cycles cover the whole library. */
+    /**
+     * Persists each user's sweep position so successive cycles cover that user's library.
+     * The legacy single `cursor` key is not read: it belonged to whoever swept last, and a missing
+     * per-user key starts that user at the beginning.
+     */
     private class PreferencesSweepCursor(context: Context) : SweepCursor {
         private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        override fun get(): String? = prefs.getString(KEY_CURSOR, null)
-        override fun set(id: String) = prefs.edit().putString(KEY_CURSOR, id).apply()
+        override fun get(userId: String): String? {
+            if (userId.isBlank()) return null
+            return prefs.getString(cursorKey(userId), null)
+        }
+        override fun set(userId: String, id: String) {
+            if (userId.isBlank()) return
+            prefs.edit().putString(cursorKey(userId), id).apply()
+        }
+        private fun cursorKey(userId: String) = KEY_CURSOR_PREFIX + userId
     }
 
     companion object {
         private const val TAG = "BookmarkSweeperWorker"
         private const val PREFS = "curio_sweeper_prefs"
-        private const val KEY_CURSOR = "cursor"
+        private const val KEY_CURSOR_PREFIX = "cursor."
     }
 }
