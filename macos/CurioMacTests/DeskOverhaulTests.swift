@@ -215,10 +215,121 @@ import Testing
         #expect(restored.first { $0.id == "a2" }?.isFavorite == true)
         #expect(restored.first { $0.id == "b2" }?.notes == "note-b")
     }
+
+    /// The second `runPipeline` cancels an embed that sleeps until cancelled. Its `mergeDuplicates`
+    /// must not start until that first task has returned, including a merge the first task already entered.
+    @Test @MainActor func aSecondPipelineDoesNotMergeUntilTheFirstTaskStops() async throws {
+        let repo = MergeProbeRepository()
+        let calls = Mutex(0)
+        let inFirst = Mutex(false)
+        let violation = Mutex(false)
+        let embedStarted = Mutex(false)
+        let mergeGate = EnterGate()
+        let defaults = UserDefaults(suiteName: "curio.desk.pipeline-flight." + UUID().uuidString)!
+        var hooks = DeskHooks(defaults: defaults)
+        hooks.pipeline = { _, _ in
+            let n = calls.withLock { $0 += 1; return $0 }
+            if n == 1 { inFirst.withLock { $0 = true } }
+            defer {
+                if n == 1 { inFirst.withLock { $0 = false } }
+            }
+            if n == 1 {
+                embedStarted.withLock { $0 = true }
+                try? await Task.sleep(for: .seconds(30))
+                await mergeGate.enter()
+            }
+            if n > 1, inFirst.withLock({ $0 }) {
+                violation.withLock { $0 = true }
+            }
+            _ = await repo.mergeDuplicates(keeperId: "k", duplicateIds: ["d"])
+            return LibraryPipelineReport()
+        }
+        let model = MacDeskModel(repository: repo, hooks: hooks)
+        model.signedInId = "u"
+        model.runPipeline()
+        try await waitUntil { embedStarted.withLock { $0 } }
+        model.runPipeline()
+        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        while ContinuousClock().now < deadline {
+            if violation.withLock({ $0 }) || repo.merges.withLock({ $0 }) > 0 { break }
+            await Task.yield()
+        }
+        #expect(violation.withLock { $0 } == false)
+        #expect(repo.merges.withLock { $0 } == 0)
+        await mergeGate.releaseAll()
+        try await waitUntil { repo.merges.withLock { $0 } >= 2 }
+        #expect(violation.withLock { $0 } == false)
+        #expect(repo.merges.withLock { $0 } == 2)
+    }
+
+    @Test @MainActor func aSecondReindexDoesNotStartAnotherPipeline() async throws {
+        let flight = LibraryReindexFlight()
+        let pipelines = Mutex(0)
+        let gate = EnterGate()
+        let first = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                pipelines.withLock { $0 += 1 }
+                await gate.enter()
+                return LibraryPipelineReport()
+            }
+        }
+        try await waitUntilEntered(gate, atLeast: 1)
+        let second = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                pipelines.withLock { $0 += 1 }
+                return LibraryPipelineReport()
+            }
+        }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pipelines.withLock { $0 } == 1)
+        #expect(flight.isInFlight)
+        await gate.releaseAll()
+        await first.value
+        await second.value
+        #expect(pipelines.withLock { $0 } == 1)
+        #expect(flight.isInFlight == false)
+    }
+
+    @Test @MainActor func reindexFlightClearsWhenTheRunIsCancelled() async throws {
+        let flight = LibraryReindexFlight()
+        let gate = EnterGate()
+        let task = Task { @MainActor in
+            await runLibraryReindex(flight: flight, userId: { "u" }, note: { _ in }) { _ in
+                await gate.enter()
+                return LibraryPipelineReport()
+            }
+        }
+        try await waitUntilEntered(gate, atLeast: 1)
+        #expect(flight.isInFlight)
+        task.cancel()
+        await gate.releaseAll()
+        await task.value
+        #expect(flight.isInFlight == false)
+    }
+
+    private func waitUntilEntered(_ gate: EnterGate, atLeast count: Int) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if await gate.enteredCount() >= count { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
+
+    @MainActor
+    private func waitUntil(_ ready: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if ready() { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
 }
 
 /// Records space identity. `createSpace` always mints a new id, matching the real repository.
-final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
+class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
     private struct Box {
         var bookmarks: [Bookmark] = []
         var spaces: [Space] = []
@@ -375,4 +486,542 @@ final class UndoSpaceRepository: BookmarkRepository, @unchecked Sendable {
         OrganizeResult(autoFiled: 0, newSpaces: 0, suggestions: [])
     }
     func getAllUnembedded(userId: String) async -> [Bookmark] { [] }
+}
+
+/// Counts `mergeDuplicates` entries. The desk pipeline test uses this to see a second run start
+/// merging while the first task is still inside its hook.
+fileprivate final class MergeProbeRepository: UndoSpaceRepository, @unchecked Sendable {
+    fileprivate let merges = Mutex(0)
+
+    override func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? {
+        merges.withLock { $0 += 1 }
+        return await super.mergeDuplicates(keeperId: keeperId, duplicateIds: duplicateIds)
+    }
+}
+
+/// Parks inside `searchBookmarks` so a test can sign out or switch users before rows are delivered.
+fileprivate final class PausingSearchRepository: UndoSpaceRepository, @unchecked Sendable {
+    fileprivate let searches = EnterGate()
+
+    override func searchBookmarks(userId: String, query: String) async -> [Bookmark] {
+        await searches.enter()
+        return await super.searchBookmarks(userId: userId, query: query)
+    }
+}
+
+/// Parks inside the repository insert and the sign-out note flush. The real repository writes the
+/// row as soon as `addBookmark` is entered, so a gate here is the sign-out window the model must close.
+fileprivate struct NoteWrite: Equatable, Sendable {
+    var id: String
+    var notes: String?
+}
+
+fileprivate final class SignOutRaceRepository: UndoSpaceRepository, @unchecked Sendable {
+    fileprivate let searches = EnterGate()
+    fileprivate let inserts = EnterGate()
+    fileprivate let noteWritesGate = EnterGate()
+    fileprivate let noteWrites = Mutex<[NoteWrite]>([])
+
+    override func searchBookmarks(userId: String, query: String) async -> [Bookmark] {
+        await searches.enter()
+        return await super.searchBookmarks(userId: userId, query: query)
+    }
+
+    override func addBookmark(userId: String, text: String) async throws -> Bookmark {
+        await inserts.enter()
+        return try await super.addBookmark(userId: userId, text: text)
+    }
+
+    override func updateNotes(id: String, notes: String?) async {
+        noteWrites.withLock { $0.append(NoteWrite(id: id, notes: notes)) }
+        await noteWritesGate.enter()
+        await super.updateNotes(id: id, notes: notes)
+    }
+}
+
+/// A one-by-one latch. `entered` is published only after the caller is parked, so a release
+/// cannot land before the continuation exists.
+fileprivate actor EnterGate {
+    private var entered = 0
+    private var permits = 0
+    private var open = false
+    private var parked: [CheckedContinuation<Void, Never>] = []
+
+    func enteredCount() -> Int { entered }
+
+    func enter() async {
+        if open { 
+            entered += 1
+            return
+        }
+        if permits > 0 {
+            permits -= 1
+            entered += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            parked.append(continuation)
+            entered += 1
+        }
+    }
+
+    func releaseOne() {
+        guard let next = parked.first else {
+            permits += 1
+            return
+        }
+        parked.removeFirst()
+        next.resume()
+    }
+
+    func releaseAll() {
+        open = true
+        let pending = parked
+        parked.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+private enum DeskSignOutWaitError: Error {
+    case timedOut
+}
+
+@Suite struct DeskSignOutTests {
+    @Test @MainActor func signOutDuringReloadDoesNotAssignTheOldAccount() async throws {
+        let repo = PausingSearchRepository()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        repo.seed(bookmarks: [alice], spaces: [])
+        let model = deskModel(repository: repo)
+        model.signedInId = "alice"
+        let reload = Task { @MainActor in
+            await model.reload()
+        }
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        await model.signOut()
+        await repo.searches.releaseOne()
+        await reload.value
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @Test @MainActor func startOtherUserDuringReloadDoesNotAssignTheFirstAccount() async throws {
+        let repo = PausingSearchRepository()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        let bob = bookmark("bob-row", user: "bob", url: "https://bob.example/b")
+        repo.seed(bookmarks: [alice, bob], spaces: [])
+        let model = deskModel(repository: repo)
+        model.signedInId = "alice"
+        let first = Task { @MainActor in
+            await model.reload()
+        }
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        model.start(userId: "bob")
+        try await waitUntilEntered(repo.searches, atLeast: 2)
+        await repo.searches.releaseOne()
+        await first.value
+        #expect(model.bookmarks.contains { $0.id == "alice-row" } == false)
+        await repo.searches.releaseOne()
+    }
+
+    @Test @MainActor func saveWhoseTitleFetchSpansSignOutDoesNotInsert() async throws {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Example"
+        })
+        model.signedInId = "alice"
+        let save = Task { @MainActor in
+            await model.addBookmark("https://example.com/a")
+        }
+        try await waitUntilEntered(titles, atLeast: 1)
+        await model.signOut()
+        await titles.releaseAll()
+        await save.value
+        #expect(repo.currentBookmarks().isEmpty)
+        #expect(model.bookmarks.isEmpty)
+    }
+
+    @Test @MainActor func overlappingSavesOfOneURLInsertOneRow() async throws {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Example"
+        })
+        model.signedInId = "alice"
+        let first = Task { @MainActor in
+            await model.addBookmark("https://example.com/a")
+        }
+        try await waitUntilEntered(titles, atLeast: 1)
+        let finished = Mutex(false)
+        let second = Task { @MainActor in
+            await model.addBookmark("https://www.example.com/a/")
+            finished.withLock { $0 = true }
+        }
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            let done = finished.withLock { $0 }
+            let titlesEntered = await titles.enteredCount()
+            if done || titlesEntered >= 2 { break }
+            await Task.yield()
+        }
+        await titles.releaseAll()
+        await first.value
+        await second.value
+        #expect(repo.currentBookmarks().count == 1)
+        await model.addBookmark("https://example.com/other")
+        #expect(repo.currentBookmarks().count == 2)
+    }
+
+    @Test @MainActor func saveWhileStillSignedInInsertsOneRow() async throws {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Example"
+        })
+        model.signedInId = "alice"
+        let save = Task { @MainActor in
+            await model.addBookmark("https://example.com/a")
+        }
+        try await waitUntilEntered(titles, atLeast: 1)
+        await titles.releaseAll()
+        await save.value
+        #expect(model.signedInId == "alice")
+        #expect(repo.currentBookmarks().count == 1)
+        #expect(model.bookmarks.count == 1)
+        #expect(repo.currentBookmarks().first?.userId == "alice")
+    }
+
+    @Test @MainActor func signOutDuringInsertDoesNotKeepTheRow() async throws {
+        let repo = SignOutRaceRepository()
+        let model = deskModel(repository: repo, title: { _ in nil })
+        model.signedInId = "alice"
+        let save = model.beginSave("https://example.com/during-insert")
+        try await waitUntilEntered(repo.inserts, atLeast: 1)
+        await model.signOut()
+        await repo.inserts.releaseAll()
+        await save.value
+        #expect(repo.currentBookmarks().isEmpty)
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @Test @MainActor func switchUserDuringInsertDoesNotStoreTheRow() async throws {
+        let repo = SignOutRaceRepository()
+        let bob = bookmark("bob-row", user: "bob", url: "https://bob.example/b")
+        repo.seed(bookmarks: [bob], spaces: [])
+        let model = deskModel(repository: repo, title: { _ in nil })
+        model.signedInId = "alice"
+        let save = model.beginSave("https://example.com/during-insert")
+        try await waitUntilEntered(repo.inserts, atLeast: 1)
+        model.start(userId: "bob")
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        await repo.inserts.releaseAll()
+        await save.value
+        await repo.searches.releaseAll()
+        try await waitUntil { model.bookmarks.contains { $0.id == "bob-row" } }
+        #expect(model.visibleBookmarks.contains { $0.text.contains("during-insert") } == false)
+        #expect(model.bookmarks.contains { $0.userId != "bob" } == false)
+        #expect(repo.currentBookmarks().contains { $0.userId == "bob" && $0.text.contains("during-insert") } == false)
+        #expect(repo.currentBookmarks().filter { $0.text.contains("during-insert") }.map(\.userId) == [])
+    }
+
+    @Test @MainActor func lateBookmarkStreamAfterSignOutStaysEmpty() async {
+        let repo = UndoSpaceRepository()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        let model = deskModel(repository: repo)
+        model.signedInId = "alice"
+        model.bookmarks = [alice]
+        await model.signOut()
+        model.acceptBookmarkStream([alice])
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @Test @MainActor func lateBookmarkStreamDoesNotReplaceTheSignedInUser() async throws {
+        let repo = PausingSearchRepository()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        let bob = bookmark("bob-row", user: "bob", url: "https://bob.example/b")
+        repo.seed(bookmarks: [alice, bob], spaces: [])
+        let model = deskModel(repository: repo)
+        model.start(userId: "bob")
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        await repo.searches.releaseAll()
+        try await waitUntil { model.bookmarks.contains { $0.id == "bob-row" } }
+        model.acceptBookmarkStream([alice])
+        #expect(model.signedInId == "bob")
+        #expect(model.bookmarks.map(\.id) == ["bob-row"])
+    }
+
+    @Test @MainActor func lateSpaceStreamAfterSignOutStaysEmpty() async {
+        let repo = UndoSpaceRepository()
+        let alice = makeSpace("alice-space", user: "alice")
+        let model = deskModel(repository: repo)
+        model.signedInId = "alice"
+        model.spaces = [alice]
+        await model.signOut()
+        model.acceptSpaceStream([alice])
+        #expect(model.spaces.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @Test @MainActor func lateSpaceStreamDoesNotReplaceTheSignedInUser() async throws {
+        let repo = PausingSearchRepository()
+        let alice = makeSpace("alice-space", user: "alice")
+        let bob = makeSpace("bob-space", user: "bob")
+        let model = deskModel(repository: repo, loadSpaces: { userId in
+            userId == "bob" ? [bob] : [alice]
+        })
+        model.start(userId: "bob")
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        await repo.searches.releaseAll()
+        try await waitUntil { model.spaces.contains { $0.id == "bob-space" } }
+        model.acceptSpaceStream([alice])
+        #expect(model.signedInId == "bob")
+        #expect(model.spaces.map(\.id) == ["bob-space"])
+    }
+
+    @Test @MainActor func signOutDuringReloadSpacesDoesNotAssignSpaces() async throws {
+        let repo = UndoSpaceRepository()
+        let gate = EnterGate()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        repo.seed(bookmarks: [alice], spaces: [])
+        let model = deskModel(repository: repo, loadSpaces: { _ in
+            await gate.enter()
+            return [makeSpace("alice-space", user: "alice")]
+        })
+        model.signedInId = "alice"
+        let reload = Task { @MainActor in
+            await model.reload()
+        }
+        try await waitUntilEntered(gate, atLeast: 1)
+        await model.signOut()
+        await gate.releaseAll()
+        await reload.value
+        #expect(model.spaces.isEmpty)
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @Test @MainActor func emptyWhitespaceUserAndSecondSignOutLeaveBookmarksEmpty() async throws {
+        let repo = UndoSpaceRepository()
+        let alice = bookmark("alice-row", user: "alice", url: "https://alice.example/a")
+        repo.seed(bookmarks: [alice], spaces: [])
+        let model = deskModel(repository: repo, title: { _ in nil })
+        model.signedInId = "alice"
+        model.bookmarks = [alice]
+        await model.signOut()
+        await model.signOut()
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+
+        model.bookmarks = [alice]
+        model.signedInId = ""
+        await model.reload()
+        await model.addBookmark("https://example.com/empty-user")
+        #expect(model.bookmarks.isEmpty)
+        #expect(repo.currentBookmarks().contains { $0.text.contains("empty-user") } == false)
+
+        model.start(userId: "")
+        await Task.yield()
+        await Task.yield()
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.signedInId.isEmpty)
+
+        model.signedInId = " \n"
+        await model.addBookmark("https://example.com/blank-user")
+        #expect(repo.currentBookmarks().contains { $0.text.contains("blank-user") } == false)
+        #expect(model.bookmarks.isEmpty)
+
+        let blank = bookmark("blank-row", user: " \n", url: "https://blank.example/b")
+        repo.seed(bookmarks: [alice, blank], spaces: [])
+        model.bookmarks = []
+        model.start(userId: " \n")
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline, model.bookmarks.isEmpty {
+            await Task.yield()
+        }
+        #expect(model.bookmarks.isEmpty)
+    }
+
+    @Test @MainActor func signOutBeforeTitleReturnsLeavesNoRows() async throws {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Example"
+        })
+        model.signedInId = "alice"
+        let first = model.beginSave("https://example.com/a")
+        try await waitUntilEntered(titles, atLeast: 1)
+        let secondDone = Mutex(false)
+        let second = Task { @MainActor in
+            await model.beginSave("https://www.example.com/a/").value
+            secondDone.withLock { $0 = true }
+        }
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            if secondDone.withLock({ $0 }) { break }
+            await Task.yield()
+        }
+        #expect(secondDone.withLock { $0 })
+        let third = model.beginSave("https://example.com/other")
+        try await waitUntilEntered(titles, atLeast: 2)
+        await model.signOut()
+        #expect(first.isCancelled)
+        #expect(third.isCancelled)
+        await titles.releaseAll()
+        await first.value
+        await second.value
+        await third.value
+        #expect(repo.currentBookmarks().isEmpty)
+        #expect(model.bookmarks.isEmpty)
+    }
+
+    @Test @MainActor func signOutDuringNoteInsertLeavesNoRow() async throws {
+        let repo = SignOutRaceRepository()
+        let model = deskModel(repository: repo, title: { _ in nil })
+        model.signedInId = "alice"
+        let save = model.beginSave("a private note")
+        try await waitUntilEntered(repo.inserts, atLeast: 1)
+        await model.signOut()
+        #expect(save.isCancelled)
+        await repo.inserts.releaseAll()
+        await save.value
+        #expect(repo.currentBookmarks().isEmpty)
+        #expect(model.bookmarks.isEmpty)
+    }
+
+    @Test @MainActor func unicodeAndPortSavesDedupeWhileSignedIn() async throws {
+        #expect(try await overlappingSaveCount("https://example.com/café", "https://EXAMPLE.com/caf%C3%A9/") == 1)
+        #expect(try await overlappingSaveCount("https://example.com/a", "https://example.com/a#frag") == 1)
+        // DuplicateDetector keeps an explicit port, so :443 is not paired with the portless URL.
+        #expect(try await overlappingSaveCount("https://example.com:8443/a", "https://EXAMPLE.com:8443/a/") == 1)
+    }
+
+    @Test @MainActor func signOutFinishesTheSaveTaskBeforeTheGateOpens() async throws {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Example"
+        })
+        model.signedInId = "alice"
+        let save = model.beginSave("https://example.com/a")
+        try await waitUntilEntered(titles, atLeast: 1)
+        await model.signOut()
+        #expect(save.isCancelled)
+        await titles.releaseAll()
+        await save.value
+        #expect(repo.currentBookmarks().isEmpty)
+        #expect(model.bookmarks.isEmpty)
+    }
+
+    @Test @MainActor func signOutFlushesTheDirtyNoteForTheOldBookmark() async throws {
+        let repo = SignOutRaceRepository()
+        let row = bookmark("n1", user: "alice", url: "https://alice.example/n")
+        repo.seed(bookmarks: [row], spaces: [])
+        let model = deskModel(repository: repo)
+        model.signedInId = "alice"
+        model.bookmarks = [row]
+        model.selection = [row.id]
+        model.notesDraft = "kept for alice"
+        let reload = Task { @MainActor in
+            await model.reload()
+        }
+        try await waitUntilEntered(repo.searches, atLeast: 1)
+        let signingOut = Task { @MainActor in
+            await model.signOut()
+        }
+        do {
+            try await waitUntilEntered(repo.noteWritesGate, atLeast: 1)
+        } catch {
+            await repo.searches.releaseAll()
+            await repo.noteWritesGate.releaseAll()
+            await signingOut.value
+            await reload.value
+            throw error
+        }
+        #expect(repo.noteWrites.withLock { $0 } == [NoteWrite(id: row.id, notes: "kept for alice")])
+        await repo.searches.releaseAll()
+        await repo.noteWritesGate.releaseAll()
+        await signingOut.value
+        await reload.value
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.spaces.isEmpty)
+        #expect(model.signedInId.isEmpty)
+    }
+
+    @MainActor
+    private func deskModel(
+        repository: UndoSpaceRepository,
+        title: (@MainActor (String) async -> String?)? = nil,
+        loadSpaces: (@MainActor (String) async -> [Space])? = nil
+    ) -> MacDeskModel {
+        let defaults = UserDefaults(suiteName: "curio.desk.signout." + UUID().uuidString)!
+        var hooks = DeskHooks(defaults: defaults)
+        if let title { hooks.title = title }
+        if let loadSpaces { hooks.loadSpaces = loadSpaces }
+        return MacDeskModel(repository: repository, hooks: hooks)
+    }
+
+    private func bookmark(_ id: String, user: String, url: String) -> Bookmark {
+        Bookmark(id: id, text: url, createdAt: 1, userId: user, url: url)
+    }
+
+    private func makeSpace(_ id: String, user: String) -> Space {
+        Space(id: id, userId: user, name: id, color: 1, icon: "folder", createdAt: 1)
+    }
+
+    @MainActor
+    private func overlappingSaveCount(_ left: String, _ right: String) async throws -> Int {
+        let repo = UndoSpaceRepository()
+        let titles = EnterGate()
+        let model = deskModel(repository: repo, title: { _ in
+            await titles.enter()
+            return "Title"
+        })
+        model.signedInId = "alice"
+        let first = Task { @MainActor in
+            await model.addBookmark(left)
+        }
+        try await waitUntilEntered(titles, atLeast: 1)
+        let finished = Mutex(false)
+        let second = Task { @MainActor in
+            await model.addBookmark(right)
+            finished.withLock { $0 = true }
+        }
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            let done = finished.withLock { $0 }
+            let titlesEntered = await titles.enteredCount()
+            if done || titlesEntered >= 2 { break }
+            await Task.yield()
+        }
+        await titles.releaseAll()
+        await first.value
+        await second.value
+        return repo.currentBookmarks().count
+    }
+
+    private func waitUntilEntered(_ gate: EnterGate, atLeast count: Int) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if await gate.enteredCount() >= count { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
+
+    @MainActor
+    private func waitUntil(_ ready: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock().now.advanced(by: .seconds(3))
+        while ContinuousClock().now < deadline {
+            if ready() { return }
+            await Task.yield()
+        }
+        throw DeskSignOutWaitError.timedOut
+    }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 struct MacMenuBarCapture: View {
     @Environment(AppEnvironment.self) private var environment
@@ -68,10 +69,49 @@ struct MacMenuBarCapture: View {
     }
 }
 
+/// One Reindex at a time. `begin` flips the flag with no await so a second button task,
+/// which cannot run until the first suspends, sees it and does not start another pipeline.
+final class LibraryReindexFlight: @unchecked Sendable {
+    private let inFlight = Mutex(false)
+
+    func begin() -> Bool {
+        inFlight.withLock { flying in
+            if flying { return false }
+            flying = true
+            return true
+        }
+    }
+
+    func end() {
+        inFlight.withLock { $0 = false }
+    }
+
+    var isInFlight: Bool { inFlight.withLock { $0 } }
+}
+
+/// Runs one library update. The flight flag is set before `userId` is awaited and cleared when
+/// this function returns, including when the task is cancelled.
+@MainActor
+func runLibraryReindex(
+    flight: LibraryReindexFlight,
+    userId: @MainActor () async -> String?,
+    note: @MainActor (String) -> Void,
+    pipeline: @MainActor (String) async -> LibraryPipelineReport
+) async {
+    guard flight.begin() else { return }
+    defer { flight.end() }
+    guard let userId = await userId() else { return }
+    note("Reindexing…")
+    let report = await pipeline(userId)
+    note(report.subtitle)
+}
+
 struct MacIntelligenceSettings: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.curioColors) private var colors
     @AppStorage(MacHotKeyController.preferenceKey) private var hotkey = false
     @State private var reindexNote = ""
+    @State private var reindexFlight = LibraryReindexFlight()
 
     private var modelLine: String {
         switch environment.embeddingModelManager.state {
@@ -99,27 +139,38 @@ struct MacIntelligenceSettings: View {
             }
             Section("Quick capture") {
                 Toggle("Save clipboard with ⌥⌘V", isOn: $hotkey)
+                if let lastError = MacHotKeyController.shared.lastError {
+                    Text(lastError)
+                        .font(.caption)
+                        .foregroundStyle(colors.error)
+                }
             }
         }
         .padding()
+        .onChange(of: hotkey) { _, enabled in
+            MacHotKeyController.shared.setEnabled(enabled)
+        }
         .tabItem { Label("Intelligence", systemImage: "brain") }
     }
 
     private func reindex() async {
-        guard let userId = await environment.tokenStore.getUserId() else { return }
-        let bookmarks = await environment.bookmarkRepository.searchBookmarks(userId: userId, query: "")
-        reindexNote = "Reindexing…"
-        let report = await LibraryPipeline.run(
-            userId: userId,
-            repository: environment.bookmarkRepository,
-            bookmarks: bookmarks,
-            resolve: { await environment.sourceResolver.resolve(text: $0.text, url: $0.url) },
-            embed: { await environment.embeddingProvider.embedDocument($0) },
-            modelReady: environment.embeddingProvider.isOnDevice(),
-            cloudKeySet: environment.xaiKeyStore.isConfigured(),
-            limit: 200
-        )
-        reindexNote = report.subtitle
+        await runLibraryReindex(
+            flight: reindexFlight,
+            userId: { await environment.tokenStore.getUserId() },
+            note: { reindexNote = $0 }
+        ) { userId in
+            let bookmarks = await environment.bookmarkRepository.searchBookmarks(userId: userId, query: "")
+            return await LibraryPipeline.run(
+                userId: userId,
+                repository: environment.bookmarkRepository,
+                bookmarks: bookmarks,
+                resolve: { await environment.sourceResolver.resolve(text: $0.text, url: $0.url) },
+                embed: { await environment.embeddingProvider.embedDocument($0) },
+                modelReady: environment.embeddingProvider.isOnDevice(),
+                cloudKeySet: environment.xaiKeyStore.isConfigured(),
+                limit: 200
+            )
+        }
     }
 
     private func applyRules() async {

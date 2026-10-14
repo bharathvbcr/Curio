@@ -18,7 +18,7 @@ struct MacDeskView: View {
     @State private var spaceToDelete: Space?
     @State private var showingPalette = false
     @State private var relatedBookmarks: [Bookmark] = []
-    @State private var hotkey = MacHotKeyController()
+    @AppStorage(MacHotKeyController.preferenceKey) private var hotkeyEnabled = false
 
     private var bookmarks: [Bookmark] { model?.bookmarks ?? [] }
     private var spaces: [Space] { model?.spaces ?? [] }
@@ -78,9 +78,8 @@ struct MacDeskView: View {
 
     private var orderedSpaces: [Space] { MacDeskLibrary.orderedSpaces(spaces) }
 
-    private var visible: [Bookmark] {
-        MacDeskLibrary.visible(bookmarks, scope: scope, query: query, spaces: spaces, sort: sort, direction: direction)
-    }
+    /// Last rebuild. Filtering again here scans every body on each keystroke.
+    private var visible: [Bookmark] { model?.visibleBookmarks ?? [] }
 
     /// Selected bookmarks in list order.
     private var selectedBookmarks: [Bookmark] {
@@ -97,13 +96,8 @@ struct MacDeskView: View {
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var subtitle: String {
-        if isSyncing { return "Syncing from X…" }
-        if isResearching { return "Researching…" }
-        if let statusNote { return statusNote }
-        if selection.count > 1 { return "\(selection.count) selected" }
-        let total = MacDeskLibrary.count(bookmarks, scope: scope)
-        if hasQuery { return "\(visible.count) of \(total)" }
-        return MacDeskLibrary.counted(total, "bookmark")
+        if let model { return model.deskSubtitle() }
+        return MacDeskLibrary.counted(0, "bookmark")
     }
 
     var body: some View {
@@ -124,11 +118,15 @@ struct MacDeskView: View {
             }
             if authModel == nil { authModel = environment.makeAuthViewModel() }
             startAgentListener()
-            let enabled = UserDefaults.standard.bool(forKey: MacHotKeyController.preferenceKey)
-            hotkey.configure(enabled: enabled) { [model] in
+            let controller = MacHotKeyController.shared
+            controller.setOnFire { [model] in
                 let text = NSPasteboard.general.string(forType: .string) ?? ""
-                Task { await model?.saveClipboard(text) }
+                model?.beginSave(text)
             }
+            controller.setEnabled(hotkeyEnabled)
+        }
+        .onChange(of: hotkeyEnabled) { _, enabled in
+            MacHotKeyController.shared.setEnabled(enabled)
         }
         .task(id: signedInId) {
             guard !signedInId.isEmpty, let model else { return }
@@ -159,7 +157,7 @@ struct MacDeskView: View {
         }
         .sheet(isPresented: $showingNewBookmark) {
             DeskNewBookmarkSheet { text in
-                Task { await addBookmark(text) }
+                model?.beginSave(text)
             }
             .curioTheme()
         }
@@ -934,7 +932,6 @@ struct MacDeskView: View {
     private func file(_ targets: [Bookmark], into spaceId: String?) async { await model?.file(targets, into: spaceId) }
     private func deleteBookmarks(_ targets: [Bookmark]) async { await model?.deleteBookmarks(targets) }
     private func persistNote(_ draft: String, for id: String) async { await model?.persistNote(draft, for: id) }
-    private func addBookmark(_ raw: String) async { await model?.addBookmark(raw) }
     private func deleteSpace(_ space: Space) async { await model?.deleteSpace(space) }
 
     private func flushNote(leaving old: Set<String>, for new: Set<String>) {
