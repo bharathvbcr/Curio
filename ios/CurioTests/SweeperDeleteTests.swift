@@ -260,6 +260,70 @@ struct SweepableRowTests {
         }
         #expect(await fx.store.getBookmarkById(id: "blank") != nil)
     }
+
+    /// The argument is trimmed; the stored userId is not. " alice" therefore matches "alice" and
+    /// matches neither "alice " nor " alice" nor "bob".
+    @Test func trimmedArgumentDeletesOnlyTheExactStoredUserId() async throws {
+        let fx = try RepoFixture()
+        let url = "https://example.com/a"
+        try await fx.store.insertBookmarks([
+            Bookmark(id: "exact", text: "t", createdAt: 1, userId: "alice", url: url),
+            Bookmark(id: "trail", text: "t", createdAt: 1, userId: "alice ", url: url),
+            Bookmark(id: "lead", text: "t", createdAt: 1, userId: " alice", url: url),
+            Bookmark(id: "bob", text: "t", createdAt: 1, userId: "bob", url: url),
+        ])
+
+        #expect(try await fx.store.deleteIfStillSweepable(id: "exact", url: url, userId: " alice")?.id == "exact")
+        let kept: [(String, String)] = [
+            ("trail", " alice"), ("trail", "alice"), ("trail", "alice "),
+            ("lead", "alice"), ("lead", " alice"), ("lead", " alice "),
+            ("bob", " alice"), ("bob", "alice"),
+        ]
+        for (id, argument) in kept {
+            let removed = try await fx.store.deleteIfStillSweepable(id: id, url: url, userId: argument)
+            #expect(removed == nil, "\(id) vs \(argument.debugDescription)")
+        }
+        #expect(await fx.store.getBookmarkById(id: "exact") == nil)
+        #expect(await fx.store.getBookmarkById(id: "trail") != nil)
+        #expect(await fx.store.getBookmarkById(id: "lead") != nil)
+        #expect(await fx.store.getBookmarkById(id: "bob") != nil)
+    }
+
+    /// Other, blank, and whitespace arguments — and a blank bookmark id — leave the row. The
+    /// precomposed URL still does not match its decomposed form (byte equality, not Swift `==`).
+    @Test func otherBlankAndWhitespaceIdsLeaveTheRow() async throws {
+        let fx = try RepoFixture()
+        let precomposed = "https://example.com/caf\u{00E9}"
+        let decomposed = "https://example.com/cafe\u{0301}"
+        #expect(precomposed == decomposed, "canonically equal (premise)")
+        #expect(!precomposed.utf8.elementsEqual(decomposed.utf8), "not byte-equal (premise)")
+        try await fx.store.insertBookmarks([
+            Bookmark(id: "kept", text: "t", createdAt: 1, userId: "alice", url: precomposed),
+        ])
+
+        for argument in ["bob", "", " ", "\n", "\t", "\u{00A0}", " \n\u{00A0}"] {
+            let removed = try await fx.store.deleteIfStillSweepable(id: "kept", url: precomposed, userId: argument)
+            #expect(removed == nil, "userId \(argument.debugDescription)")
+            let viaRepo = await fx.repo.deleteIfStillSweepable(
+                id: "kept", url: precomposed, userId: argument, awaitingCloud: true
+            )
+            #expect(!viaRepo, "repo userId \(argument.debugDescription)")
+        }
+        for id in ["", " ", "\n", "\u{00A0}", " \n\u{00A0}"] {
+            let removed = try await fx.store.deleteIfStillSweepable(id: id, url: precomposed, userId: "alice")
+            #expect(removed == nil, "bookmark id \(id.debugDescription)")
+        }
+        #expect(try await fx.store.deleteIfStillSweepable(id: "kept", url: decomposed, userId: "alice") == nil)
+        #expect(await fx.store.getBookmarkById(id: "kept") != nil)
+        #expect(await fx.mirror.deleteCallCount == 0, "a rejected delete must not cloud-delete")
+
+        let removed = await fx.repo.deleteIfStillSweepable(
+            id: "kept", url: precomposed, userId: " alice", awaitingCloud: true
+        )
+        #expect(removed, "the trimmed argument still removes the exact row")
+        #expect(await fx.store.getBookmarkById(id: "kept") == nil)
+        #expect(await fx.mirror.deletedIds == ["kept"], "cloud delete runs only after the local row is gone")
+    }
 }
 
 private struct AwaitDiskFull: Error {}

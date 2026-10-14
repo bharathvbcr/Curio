@@ -550,6 +550,448 @@ struct HardeningTests {
         #expect(await store.getBookmarkById(id: "b-dead") != nil)
     }
 
+    @Test("A padded token deletes the exact stored user and not a trailing-space or other user")
+    func paddedTokenDeletesOnlyTheExactStoredUser() async throws {
+        for token in [" alice", "alice ", "\talice\n", "alice\u{00A0}"] {
+            let store = try makeStore()
+            try await store.insertBookmarks([
+                bookmark("exact", url: "https://example.com/exact", userId: "alice"),
+                bookmark("trail", url: "https://example.com/trail", userId: "alice "),
+                bookmark("bob", url: "https://example.com/bob", userId: "bob"),
+            ])
+            let log = RequestLog()
+            StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+            defer { StubURLProtocol.handler = nil }
+
+            let suite = TestDefaultsSuite()
+            let mirror = MirrorSpy(store: store)
+            let provided = token
+            let sweeper = LinkSweeper(
+                store: store, deleter: mirror, currentUserId: { provided }, defaultsSuite: suite.name,
+                session: Self.stubbedSession(), interRequestDelayMs: 0
+            )
+            await sweeper.runOneCycle()
+
+            #expect(mirror.deleted == ["exact"], "token \(token.debugDescription)")
+            #expect(described(mirror.calls) == ["exact=alice"], "deleter must see the trimmed id, not \(token.debugDescription)")
+            #expect(await store.getBookmarkById(id: "trail") != nil)
+            #expect(await store.getBookmarkById(id: "bob") != nil)
+            #expect(log.entries.allSatisfy { $0.contains("https://example.com/exact") }, "probed \(log.entries)")
+            #expect(log.entries.contains { $0.hasPrefix("HEAD ") })
+            let defaults = UserDefaults(suiteName: suite.name)
+            #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.alice") == "exact")
+            let keys = defaults?.persistentDomain(forName: suite.name)?.keys.map { $0 } ?? []
+            #expect(!keys.contains("curio.sweeper.cursor"))
+            #expect(!keys.contains { $0.contains(" ") || $0.contains("\u{00A0}") }, "cursor key kept the raw token: \(keys)")
+        }
+    }
+
+    @Test("A leading-space stored userId survives both the trimmed id and the padded token")
+    func leadingSpaceStoredUserIdSurvivesEitherProvider() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("lead", url: "https://example.com/lead", userId: " alice"),
+            bookmark("exact", url: "https://example.com/exact", userId: "alice"),
+            bookmark("bob", url: "https://example.com/bob", userId: "bob"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+        let suite = TestDefaultsSuite()
+
+        let asExact = MirrorSpy(store: store)
+        let exactSweeper = LinkSweeper(
+            store: store, deleter: asExact, currentUserId: { "alice" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await exactSweeper.runOneCycle()
+        #expect(asExact.deleted == ["exact"])
+        #expect(await store.getBookmarkById(id: "lead") != nil)
+        #expect(!log.entries.contains { $0.contains("https://example.com/lead") })
+        #expect(!log.entries.contains { $0.contains("https://example.com/bob") })
+
+        // A new dead row for the exact id: the padded token must trim to "alice" and delete it,
+        // without selecting the row whose stored userId still has the leading space.
+        try await store.insertBookmarks([
+            bookmark("exact-2", url: "https://example.com/exact-2", userId: "alice"),
+        ])
+        log.reset()
+        let asPadded = MirrorSpy(store: store)
+        let paddedSweeper = LinkSweeper(
+            store: store, deleter: asPadded, currentUserId: { " alice" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await paddedSweeper.runOneCycle()
+
+        #expect(asPadded.deleted == ["exact-2"])
+        #expect(described(asPadded.calls) == ["exact-2=alice"])
+        #expect(await store.getBookmarkById(id: "lead") != nil, "stored userId is not trimmed")
+        #expect(await store.getBookmarkById(id: "bob") != nil)
+        #expect(log.entries.allSatisfy { $0.contains("https://example.com/exact-2") }, "probed \(log.entries)")
+        #expect(!log.entries.contains { $0.contains("https://example.com/lead") })
+    }
+
+    @Test("Prefix ids, quotes, percent, and the legacy cursor name do not share a cursor or a row")
+    func prefixAndMetacharacterUserIdsStayIsolated() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        let defaults = UserDefaults(suiteName: suite.name)
+        defaults?.set("sentinel", forKey: "curio.sweeper.cursor")
+        // The later id is swept first. A shared cursor would then sit past the other user's only row.
+        let rows: [(userId: String, id: String)] = [
+            ("a", "z-a"), ("ab", "m-ab"), ("u", "z-u"), ("u.extra", "m-ue"),
+            ("'", "odd-quote"), ("%", "odd-pct"), ("curio.sweeper.cursor", "odd-legacy"),
+            ("u1", "victim-u1"),
+        ]
+        try await store.insertBookmarks(rows.map {
+            bookmark($0.id, url: "https://example.com/\($0.id)", userId: $0.userId)
+        })
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        func sweep(_ userId: String) async -> MirrorSpy {
+            log.reset()
+            let mirror = MirrorSpy(store: store)
+            let sweeper = LinkSweeper(
+                store: store, deleter: mirror, currentUserId: { userId }, defaultsSuite: suite.name,
+                session: Self.stubbedSession(), interRequestDelayMs: 0
+            )
+            await sweeper.runOneCycle()
+            return mirror
+        }
+
+        let sweptA = await sweep("a")
+        #expect(sweptA.deleted == ["z-a"])
+        #expect(sweptA.calls.allSatisfy { $0.userId == "a" })
+        #expect(await store.getBookmarkById(id: "m-ab") != nil, "a must not delete ab")
+        #expect(await store.getBookmarkById(id: "victim-u1") != nil)
+        #expect(log.entries.contains { $0 == "HEAD https://example.com/z-a" })
+        #expect(log.entries.allSatisfy { $0.hasSuffix("https://example.com/z-a") })
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.a") == "z-a")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.ab") == nil)
+
+        let sweptAB = await sweep("ab")
+        #expect(sweptAB.deleted == ["m-ab"], "ab must not resume from a's cursor")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.a") == "z-a")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.ab") == "m-ab")
+        #expect(log.entries.contains { $0 == "HEAD https://example.com/m-ab" })
+
+        let sweptU = await sweep("u")
+        #expect(sweptU.deleted == ["z-u"])
+        #expect(await store.getBookmarkById(id: "m-ue") != nil, "u must not delete u.extra")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.u") == "z-u")
+
+        let sweptExtra = await sweep("u.extra")
+        #expect(sweptExtra.deleted == ["m-ue"], "u.extra must not resume from u's cursor")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.u") == "z-u")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.u.extra") == "m-ue")
+
+        for userId in ["'", "%", "curio.sweeper.cursor"] {
+            let id = rows.first { $0.userId == userId }!.id
+            let mirror = await sweep(userId)
+            #expect(mirror.deleted == [id], "\(userId) deleted \(mirror.deleted)")
+            #expect(described(mirror.calls) == ["\(id)=\(userId)"])
+            #expect(await store.getBookmarkById(id: "victim-u1") != nil, "\(userId) deleted u1")
+            #expect(!log.entries.contains { $0.contains("victim-u1") }, "\(userId) probed u1: \(log.entries)")
+            #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.\(userId)") == id)
+        }
+
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor") == "sentinel")
+        #expect(await store.getBookmarkById(id: "victim-u1") != nil)
+        let cursorKeys = Set((defaults?.persistentDomain(forName: suite.name) ?? [:]).keys.filter {
+            $0.hasPrefix("curio.sweeper")
+        })
+        #expect(cursorKeys == [
+            "curio.sweeper.cursor",
+            "curio.sweeper.cursor.v2.a",
+            "curio.sweeper.cursor.v2.ab",
+            "curio.sweeper.cursor.v2.u",
+            "curio.sweeper.cursor.v2.u.extra",
+            "curio.sweeper.cursor.v2.'",
+            "curio.sweeper.cursor.v2.%",
+            "curio.sweeper.cursor.v2.curio.sweeper.cursor",
+        ])
+    }
+
+    /// U+200B is outside `CharacterSet.contains` on iOS, but `trimmingCharacters` may still drop a
+    /// string of only that scalar. Either way another user's row is not probed or deleted. When
+    /// trim leaves the id, only the row stored as that exact id goes.
+    @Test("A zero-width-space-only id does not sweep anyone else")
+    func zeroWidthSpaceOnlyIdDoesNotSweepAnyoneElse() async throws {
+        let zwsp = "\u{200B}"
+        let scalar = zwsp.unicodeScalars.first!
+        let inSet = CharacterSet.whitespacesAndNewlines.contains(scalar)
+        let trimmedEmpty = zwsp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("zw", url: "https://example.com/zw", userId: zwsp),
+            bookmark("alice", url: "https://example.com/alice", userId: "alice"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: { zwsp }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await sweeper.runOneCycle()
+
+        #expect(await store.getBookmarkById(id: "alice") != nil)
+        #expect(!log.entries.contains { $0.contains("https://example.com/alice") })
+        #expect(!mirror.calls.contains { $0.userId == "alice" || $0.id == "alice" })
+        #expect(UserDefaults(suiteName: suite.name)?.string(forKey: "curio.sweeper.cursor") == nil)
+        if trimmedEmpty || inSet {
+            #expect(mirror.deleted.isEmpty, "inSet=\(inSet) trimmedEmpty=\(trimmedEmpty)")
+            #expect(mirror.calls.isEmpty)
+            #expect(log.entries.isEmpty)
+            #expect(await store.getBookmarkById(id: "zw") != nil)
+        } else {
+            #expect(mirror.deleted == ["zw"], "inSet=\(inSet) trimmedEmpty=\(trimmedEmpty)")
+            #expect(described(mirror.calls) == ["zw=\(zwsp)"])
+            #expect(log.entries.allSatisfy { $0.contains("https://example.com/zw") })
+            #expect(log.entries.contains { $0.hasPrefix("HEAD ") })
+            #expect(UserDefaults(suiteName: suite.name)?.string(forKey: "curio.sweeper.cursor.v2.\(zwsp)") == "zw")
+        }
+    }
+
+    @Test("isStopped after the first probed row leaves the rest of this user and the other user")
+    func isStoppedAfterTheFirstProbeLeavesTheRest() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("s-first", url: "https://example.com/s-first"),
+            bookmark("s-second", url: "https://example.com/s-second"),
+            bookmark("s-other", url: "https://example.com/s-other", userId: "uB"),
+        ])
+        let heads = OSAllocatedUnfairLock(initialState: 0)
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in
+            log.record(request)
+            if request.httpMethod == "HEAD" { heads.withLock { $0 += 1 } }
+            return .status(404)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await sweeper.runOneCycle(isStopped: { heads.withLock { $0 >= 1 } })
+
+        #expect(mirror.deleted == ["s-first"])
+        #expect(described(mirror.calls) == ["s-first=u1"])
+        #expect(await store.getBookmarkById(id: "s-second") != nil)
+        #expect(await store.getBookmarkById(id: "s-other") != nil)
+        #expect(log.entries.allSatisfy { $0.contains("https://example.com/s-first") }, "probed \(log.entries)")
+        #expect(!log.entries.contains { $0.contains("s-second") || $0.contains("s-other") })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func overlappingSweepersOnOneDefaultsSuiteDeleteOnlyTheirOwnRows() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        UserDefaults(suiteName: suite.name)?.set("sentinel", forKey: "curio.sweeper.cursor")
+        try await store.insertBookmarks([
+            bookmark("ov-alice", url: "https://example.com/ov-alice", userId: "alice"),
+            bookmark("ov-bob", url: "https://example.com/ov-bob", userId: "bob"),
+            bookmark("ov-carol", url: "https://example.com/ov-carol", userId: "carol"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirrorA = MirrorSpy(store: store)
+        let mirrorB = MirrorSpy(store: store)
+        let sweeperA = LinkSweeper(
+            store: store, deleter: mirrorA, currentUserId: { "alice" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        let sweeperB = LinkSweeper(
+            store: store, deleter: mirrorB, currentUserId: { "bob" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await sweeperA.runOneCycle() }
+            group.addTask { await sweeperB.runOneCycle() }
+        }
+
+        #expect(Set(mirrorA.deleted) == ["ov-alice"])
+        #expect(mirrorA.calls.allSatisfy { $0.userId == "alice" && $0.id == "ov-alice" })
+        #expect(Set(mirrorB.deleted) == ["ov-bob"])
+        #expect(mirrorB.calls.allSatisfy { $0.userId == "bob" && $0.id == "ov-bob" })
+        #expect(await store.getBookmarkById(id: "ov-carol") != nil)
+        #expect(await store.getBookmarkById(id: "ov-alice") == nil)
+        #expect(await store.getBookmarkById(id: "ov-bob") == nil)
+        let urls = Set(log.entries.map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" })
+        #expect(urls == ["https://example.com/ov-alice", "https://example.com/ov-bob"])
+        let defaults = UserDefaults(suiteName: suite.name)
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor") == "sentinel")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.alice") == "ov-alice")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.bob") == "ov-bob")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.carol") == nil)
+    }
+
+    @Test("A 10_000-character user id sweeps only the row stored as that exact id")
+    func tenThousandCharacterUserIdSweepsOnlyTheExactRow() async throws {
+        let longId = String(repeating: "n", count: 10_000)
+        let prefixId = String(longId.dropLast())
+        let longerId = longId + "z"
+        #expect(prefixId.count == 9_999 && longerId.count == 10_001 && prefixId != longId)
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("long-row", url: "https://example.com/long-row", userId: longId),
+            bookmark("prefix-row", url: "https://example.com/prefix-row", userId: prefixId),
+            bookmark("longer-row", url: "https://example.com/longer-row", userId: longerId),
+            bookmark("u1-row", url: "https://example.com/u1-row", userId: "u1"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: { longId }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await sweeper.runOneCycle()
+
+        #expect(mirror.deleted == ["long-row"])
+        #expect(described(mirror.calls) == ["long-row=\(longId)"])
+        #expect(await store.getBookmarkById(id: "prefix-row") != nil)
+        #expect(await store.getBookmarkById(id: "longer-row") != nil)
+        #expect(await store.getBookmarkById(id: "u1-row") != nil)
+        #expect(log.entries.allSatisfy { $0.contains("https://example.com/long-row") }, "probed \(log.entries)")
+        #expect(log.entries.contains { $0.hasPrefix("HEAD ") })
+        let defaults = UserDefaults(suiteName: suite.name)
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.\(longId)") == "long-row")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor") == nil)
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.\(prefixId)") == nil)
+    }
+
+    @Test("Curated rows of the signed-in user stay, and the other user's dead link is not requested")
+    func curatedRowsStayAndTheOtherUserIsNotProbed() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            curated("manual_stay"),
+            curated("note-stay", notes: "remember this"),
+            curated("nbsp-stay", notes: "\u{00A0}"),
+            curated("fav-stay", favorite: true),
+            curated("later-stay", saved: true),
+            curated("space-stay", spaceId: "space_1"),
+            bookmark("mine-dead", url: "https://example.com/mine-dead"),
+            bookmark("other-dead", url: "https://example.com/other-dead", userId: "uB"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await sweeper.runOneCycle()
+
+        #expect(mirror.deleted == ["mine-dead"])
+        #expect(described(mirror.calls) == ["mine-dead=u1"])
+        for id in ["manual_stay", "note-stay", "nbsp-stay", "fav-stay", "later-stay", "space-stay", "other-dead"] {
+            #expect(await store.getBookmarkById(id: id) != nil, "\(id) was removed")
+        }
+        #expect(log.entries.allSatisfy { $0.contains("https://example.com/mine-dead") }, "probed \(log.entries)")
+        #expect(!log.entries.contains { $0.contains("other-dead") }, "other user was requested: \(log.entries)")
+        #expect(log.entries.contains { $0.hasPrefix("HEAD ") })
+    }
+
+    /// The provider parks on a continuation. `Task.cancel` does not resume it; the test releases
+    /// only after the cancel flag is set, matching `handleLinkSweep`'s `isStopped: { Task.isCancelled }`.
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledCycleDoesNotDeleteTheOtherUser() async throws {
+        let gate = ParkGate()
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("can-a1", url: "https://example.com/can-a1", userId: "alice"),
+            bookmark("can-a2", url: "https://example.com/can-a2", userId: "alice"),
+            bookmark("can-bob", url: "https://example.com/can-bob", userId: "bob"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: {
+                await gate.park()
+                return "alice"
+            },
+            defaultsSuite: suite.name, session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        let cycle = Task {
+            await sweeper.runOneCycle(isStopped: { Task.isCancelled })
+        }
+        #expect(await waitUntil(timeout: .seconds(10)) { await gate.hasEntered() }, "provider never parked")
+        cycle.cancel()
+        await gate.release()
+        await cycle.value
+
+        #expect(mirror.calls.isEmpty)
+        #expect(mirror.deleted.isEmpty)
+        #expect(log.entries.isEmpty, "cancelled before the loop: \(log.entries)")
+        #expect(await store.getBookmarkById(id: "can-bob") != nil)
+        #expect(await store.getBookmarkById(id: "can-a1") != nil)
+        #expect(await store.getBookmarkById(id: "can-a2") != nil)
+        #expect(UserDefaults(suiteName: suite.name)?.string(forKey: "curio.sweeper.cursor") == nil)
+    }
+
+    /// Cancel lands in `try? await Task.sleep` after the first confirmed-dead row. The sleep swallows
+    /// `CancellationError`; the next iteration must still observe `Task.isCancelled`.
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledDuringThePaceSleepDoesNotDeleteTheOtherUser() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("pace-a1", url: "https://example.com/pace-a1", userId: "alice"),
+            bookmark("pace-a2", url: "https://example.com/pace-a2", userId: "alice"),
+            bookmark("pace-bob", url: "https://example.com/pace-bob", userId: "bob"),
+        ])
+        let firstHead = OSAllocatedUnfairLock(initialState: false)
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in
+            log.record(request)
+            if request.httpMethod == "HEAD", request.url?.path == "/pace-a1" {
+                firstHead.withLock { $0 = true }
+            }
+            return .status(404)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror, currentUserId: { "alice" }, defaultsSuite: suite.name,
+            session: Self.stubbedSession(), interRequestDelayMs: 15_000
+        )
+        let cycle = Task {
+            await sweeper.runOneCycle(isStopped: { Task.isCancelled })
+        }
+        #expect(await waitUntil(timeout: .seconds(10)) { firstHead.withLock { $0 } }, "first check never started")
+        cycle.cancel()
+        await cycle.value
+
+        #expect(await store.getBookmarkById(id: "pace-bob") != nil)
+        #expect(!log.entries.contains { $0.contains("pace-bob") }, "other user was requested: \(log.entries)")
+        #expect(!mirror.calls.contains { $0.id == "pace-bob" || $0.userId == "bob" })
+        #expect(await store.getBookmarkById(id: "pace-a2") != nil, "later row of the same user was deleted after cancel")
+        #expect(!log.entries.contains { $0.contains("pace-a2") }, "later row was probed after cancel: \(log.entries)")
+        #expect(log.entries.contains { $0.hasPrefix("HEAD ") && $0.contains("pace-a1") })
+    }
+
     @Test("Healthy link and URL-less rows are untouched")
     func healthyAndUrllessRowsUntouched() async throws {
         let store = try makeStore()
@@ -672,6 +1114,41 @@ final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
         guard (try? await store.deleteIfStillSweepable(id: id, url: url, userId: userId)) != nil else { return false }
         state.withLock { $0.append(id) }
         return true
+    }
+}
+
+/// `MirrorSpy.calls` is an array of labeled tuples, which is not `Equatable` (nor is an unlabeled
+/// tuple array inside `#expect`). A missing or extra deleter call still fails this string form.
+private func described(_ calls: [(id: String, userId: String)]) -> [String] {
+    calls.map { "\($0.id)=\($0.userId)" }
+}
+
+/// Parks `LinkSweeper`'s user-id provider until the test releases it. A cancelled task does not
+/// resume this continuation; `release` does.
+private actor ParkGate {
+    private var entered = false
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func park() async {
+        if released { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if released {
+                continuation.resume()
+                return
+            }
+            waiters.append(continuation)
+            entered = true
+        }
+    }
+
+    func hasEntered() -> Bool { entered }
+
+    func release() {
+        released = true
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
     }
 }
 
