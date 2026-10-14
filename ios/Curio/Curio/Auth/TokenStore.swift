@@ -26,11 +26,16 @@ import os
 /// - `saveTokens(refreshToken: nil)` removes the refresh slot (Kotlin stores an empty string there;
 ///   the Keychain cannot reliably overwrite an item with empty data on macOS), so a later
 ///   `getRefreshToken()` returns `nil` (absent and empty are both "no refresh token").
+/// - `saveTokens` writes access, then refresh (or deletes it), then user id. A throw from the
+///   second or third mutation restores the previous three items and does not publish. Username
+///   and name stay best-effort after that trio commits.
 /// - `saveTokens(username: nil)` / `name: nil` leave that item untouched (nil = "not provided");
 ///   only `clear()` removes the profile. Token refresh goes through `rotateTokens` (compare-and-set).
 /// - `saveXaiKey("")` / blank **deletes** the xAI item (Kotlin `if (key.isBlank()) remove`).
-/// - `clear()` removes ONLY the X-session items (access/refresh/userId/username/name); the HF token
-///   and xAI key intentionally survive (Kotlin `clear` leaves `KEY_HF_TOKEN` / `KEY_XAI_KEY`).
+/// - `clear()` removes ONLY the X-session items (access/refresh/userId/username/name). If the
+///   access delete fails, nothing is published. If a later delete fails, identity publishers go
+///   nil and the error is thrown. The HF token and xAI key survive (Kotlin `clear` leaves
+///   `KEY_HF_TOKEN` / `KEY_XAI_KEY`).
 ///
 /// **Reactive identity (CONVENTIONS §11):** Android exposed `userIdFlow` / `usernameFlow` /
 /// `nameFlow` as hot DataStore-backed `Flow<String?>`. Here three `CurrentValueSubject<String?,
@@ -59,7 +64,10 @@ actor TokenStore {
     static let defaultService = "com.curio.app.tokens"
 
     /// Active service namespace for this store instance (configurable for tests to isolate state).
+    /// `rotateTokens` addresses SecItem with this service directly; session reads and writes go
+    /// through `keychain`, which uses the same service unless a test injects a scripted store.
     private let service: String
+    private let keychain: any TokenKeychain
 
     /// UserDefaults key for the agent-write permission (Android DataStore `allow_agent_writes`).
     /// A plain preference, not a secret — it lives in UserDefaults, not the Keychain.
@@ -100,11 +108,13 @@ actor TokenStore {
 
     // MARK: - Init
 
-    init(service: String = TokenStore.defaultService) {
+    init(service: String = TokenStore.defaultService, keychain: (any TokenKeychain)? = nil) {
         self.service = service
-        userIdSubject = CurrentValueSubject(Self.readString(account: Account.userId, service: service))
-        usernameSubject = CurrentValueSubject(Self.readString(account: Account.username, service: service))
-        nameSubject = CurrentValueSubject(Self.readString(account: Account.name, service: service))
+        let resolved: any TokenKeychain = keychain ?? SecItemTokenKeychain(service: service)
+        self.keychain = resolved
+        userIdSubject = CurrentValueSubject(resolved.read(account: Account.userId))
+        usernameSubject = CurrentValueSubject(resolved.read(account: Account.username))
+        nameSubject = CurrentValueSubject(resolved.read(account: Account.name))
         allowAgentWritesSubject = CurrentValueSubject(Self.readAllowAgentWrites())
     }
 
@@ -113,37 +123,37 @@ actor TokenStore {
     /// Returns the currently logged-in X userId, or `nil` if not signed in. Plain `suspend` →
     /// `async` (no throws), per CONVENTIONS §3.
     func getUserId() -> String? {
-        Self.readString(account: Account.userId, service: service)
+        keychain.read(account: Account.userId)
     }
 
     /// Checks whether cached credentials exist: the access-token item must be present AND non-empty
     /// (Kotlin `!prefs[KEY_ACCESS_TOKEN_SURFACE].isNullOrEmpty()`).
     func hasTokens() -> Bool {
-        guard let token = Self.readString(account: Account.accessToken, service: service) else { return false }
+        guard let token = keychain.read(account: Account.accessToken) else { return false }
         return !token.isEmpty
     }
 
     /// Resolves the plain-text access token, or `nil` if none was saved.
     func getAccessToken() -> String? {
-        Self.readString(account: Account.accessToken, service: service)
+        keychain.read(account: Account.accessToken)
     }
 
     /// Resolves the stored X handle (without the leading `@`), or `nil`. Mirrors reading the
     /// Android `usernameFlow`'s current value (used by the boot restore).
     func getUsername() -> String? {
-        Self.readString(account: Account.username, service: service)
+        keychain.read(account: Account.username)
     }
 
     /// Resolves the stored X display name, or `nil`. Mirrors reading the Android `nameFlow`'s
     /// current value (used by the boot restore).
     func getName() -> String? {
-        Self.readString(account: Account.name, service: service)
+        keychain.read(account: Account.name)
     }
 
     /// Resolves the plain-text refresh token, or `nil` if none was saved. The empty-string sentinel
     /// written for a missing refresh token (see `saveTokens`) is normalised back to `nil`.
     func getRefreshToken() -> String? {
-        guard let token = Self.readString(account: Account.refreshToken, service: service), !token.isEmpty else {
+        guard let token = keychain.read(account: Account.refreshToken), !token.isEmpty else {
             return nil
         }
         return token
@@ -155,7 +165,10 @@ actor TokenStore {
     /// cannot be written, so a sign-in is not reported as successful when the Keychain rejected it,
     /// and `TokenStoreError.invalidUserId` for a blank user id (nothing is written: a session
     /// without an identity would be bound to whatever account the next request resolves to).
-    /// Display name and handle are best-effort. Semantics (port of the Android twin):
+    /// Access, refresh, and user id commit together: a failure of the refresh or user-id mutation
+    /// restores the previous three items and does not publish. If that restore throws, the restore
+    /// error propagates and the new user id is still not published. Display name and handle are
+    /// best-effort after the session commits and never roll it back. Semantics (port of the Android twin):
     /// - refresh token: persisted, or removed when `nil`;
     /// - username / name: written (and emitted) only when non-nil. `nil` means "not provided by
     ///   this caller", NOT "remove" — only [clear] removes the profile at sign-out.
@@ -172,23 +185,45 @@ actor TokenStore {
         guard !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TokenStoreError.invalidUserId
         }
-        try Self.write(account: Account.accessToken, value: accessToken, service: service)
-        if let refreshToken {
-            try Self.write(account: Account.refreshToken, value: refreshToken, service: service)
-        } else {
-            // "No refresh token" is the absence of the item (`getRefreshToken` reads absent and empty
-            // alike). Writing "" over an existing item is not reliable on the macOS keychain, where
-            // the update left the PREVIOUS session's refresh token in place.
-            try Self.delete(account: Account.refreshToken, service: service)
-        }
-        try Self.write(account: Account.userId, value: userId, service: service)
+        let previousAccess = keychain.read(account: Account.accessToken)
+        let previousRefresh = keychain.read(account: Account.refreshToken)
+        let previousUserId = keychain.read(account: Account.userId)
 
-        // Re-emit identity (mirrors DataStore Flow re-emission on edit) — only what was written.
+        try keychain.write(account: Account.accessToken, value: accessToken)
+        do {
+            if let refreshToken {
+                try keychain.write(account: Account.refreshToken, value: refreshToken)
+            } else {
+                // "No refresh token" is the absence of the item (`getRefreshToken` reads absent and empty
+                // alike). Writing "" over an existing item is not reliable on the macOS keychain, where
+                // the update left the PREVIOUS session's refresh token in place.
+                try keychain.delete(account: Account.refreshToken)
+            }
+            try keychain.write(account: Account.userId, value: userId)
+        } catch let mutationError {
+            let previous: [(account: String, value: String?)] = [
+                (Account.accessToken, previousAccess),
+                (Account.refreshToken, previousRefresh),
+                (Account.userId, previousUserId)
+            ]
+            var restoreError: Error?
+            for snapshot in previous {
+                do {
+                    try restore(snapshot.account, snapshot.value)
+                } catch {
+                    if restoreError == nil { restoreError = error }
+                }
+            }
+            if let restoreError { throw restoreError }
+            throw mutationError
+        }
+
+        // Re-emit identity only after access, refresh, and user id have all committed.
         userIdSubject.send(userId)
-        if let username, (try? Self.write(account: Account.username, value: username, service: service)) != nil {
+        if let username, (try? keychain.write(account: Account.username, value: username)) != nil {
             usernameSubject.send(username)
         }
-        if let name, (try? Self.write(account: Account.name, value: name, service: service)) != nil {
+        if let name, (try? keychain.write(account: Account.name, value: name)) != nil {
             nameSubject.send(name)
         }
     }
@@ -222,12 +257,12 @@ actor TokenStore {
     /// Resolves the Hugging Face token used to fetch gated model weights, or `nil`. Independent of
     /// the X session — intentionally **not** removed by `clear()`.
     func getHuggingFaceToken() -> String? {
-        Self.readString(account: Account.huggingFaceToken, service: service)
+        keychain.read(account: Account.huggingFaceToken)
     }
 
     /// Persists the Hugging Face token. Throws when the Keychain rejects the write.
     func saveHuggingFaceToken(_ token: String) throws {
-        try Self.write(account: Account.huggingFaceToken, value: token, service: service)
+        try keychain.write(account: Account.huggingFaceToken, value: token)
     }
 
     // MARK: - xAI key (survives clear(); blank deletes)
@@ -235,16 +270,16 @@ actor TokenStore {
     /// Resolves the user-supplied xAI API key, or `nil`. Independent of the X session — intentionally
     /// **not** removed by `clear()`.
     func getXaiKey() -> String? {
-        Self.readString(account: Account.xaiKey, service: service)
+        keychain.read(account: Account.xaiKey)
     }
 
     /// Persists (or clears, with a blank value) the xAI API key. A blank key removes the item.
     /// Throws when the Keychain rejects the write.
     func saveXaiKey(_ key: String) throws {
         if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try Self.delete(account: Account.xaiKey, service: service)
+            try keychain.delete(account: Account.xaiKey)
         } else {
-            try Self.write(account: Account.xaiKey, value: key, service: service)
+            try keychain.write(account: Account.xaiKey, value: key)
         }
     }
 
@@ -272,18 +307,34 @@ actor TokenStore {
 
     /// Purges the X-session items ONLY (access/refresh/userId/username/name). The HF token and xAI
     /// key intentionally survive (mirrors Kotlin `clear`, which leaves `KEY_HF_TOKEN` / `KEY_XAI_KEY`
-    /// in place). A Keychain rejection other than "not found" is thrown and the account is left
-    /// signed in.
+    /// in place). A missing item is success. If the access-token delete fails, publishers are left
+    /// unchanged and the error is thrown. If a later delete fails after the access token is gone,
+    /// user id, username, and name are published as nil and the first of those errors is thrown so
+    /// a retry can remove whatever remains.
     func clear() throws {
-        try Self.delete(account: Account.accessToken, service: service)
-        try Self.delete(account: Account.refreshToken, service: service)
-        try Self.delete(account: Account.userId, service: service)
-        try Self.delete(account: Account.username, service: service)
-        try Self.delete(account: Account.name, service: service)
-
+        try keychain.delete(account: Account.accessToken)
+        var firstFailure: Error?
+        for account in [Account.refreshToken, Account.userId, Account.username, Account.name] {
+            do {
+                try keychain.delete(account: account)
+            } catch {
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
         userIdSubject.send(nil)
         usernameSubject.send(nil)
         nameSubject.send(nil)
+        if let firstFailure { throw firstFailure }
+    }
+
+    /// Puts one session slot back. An item that was absent is deleted, including a refresh token
+    /// the failed save had just created.
+    private func restore(_ account: String, _ previous: String?) throws {
+        if let previous {
+            try keychain.write(account: account, value: previous)
+        } else {
+            try keychain.delete(account: account)
+        }
     }
 
     // MARK: - Keychain primitives (static — used during init before isolation is established)
@@ -303,7 +354,7 @@ actor TokenStore {
 
     /// Reads a UTF-8 string for `account`, or `nil` if absent. A Keychain rejection other than
     /// "not found" is recorded and logged; it is not reported as a normal signed-out state.
-    private static func readString(account: String, service: String) -> String? {
+    fileprivate static func readString(account: String, service: String) -> String? {
         let (status, item) = copy(account: account, service: service)
         guard status == errSecSuccess else {
             if status != errSecItemNotFound {
@@ -344,7 +395,7 @@ actor TokenStore {
 
     /// Upserts a UTF-8 string for `account`. Accessibility is set on add only; rewriting it on
     /// every update makes macOS prompt again. The value itself is always replaced.
-    private static func write(account: String, value: String, service: String) throws {
+    fileprivate static func write(account: String, value: String, service: String) throws {
         let data = Data(value.utf8)
         for _ in 0..<2 {
             let query = try baseQuery(account: account, service: service)
@@ -389,7 +440,7 @@ actor TokenStore {
     }
 
     /// Removes the item. `errSecItemNotFound` is success. Any other status throws.
-    private static func delete(account: String, service: String) throws {
+    fileprivate static func delete(account: String, service: String) throws {
         if let forced = KeychainFault.injectedDeleteStatus() {
             if forced == errSecSuccess || forced == errSecItemNotFound { return }
             KeychainFailure.record(forced)
@@ -424,6 +475,33 @@ actor TokenStore {
 
     nonisolated static func writeAccount(_ account: String, _ value: String, service: String = TokenStore.defaultService) throws {
         try write(account: account, value: value, service: service)
+    }
+}
+
+/// Read, write, and delete of one generic-password account. The production implementation is
+/// `SecItemTokenKeychain`; tests inject a scripted store so a chosen mutation can fail without
+/// touching the login keychain.
+protocol TokenKeychain: Sendable {
+    func read(account: String) -> String?
+    func write(account: String, value: String) throws
+    func delete(account: String) throws
+}
+
+/// SecItem backend. `delete` still consults `KeychainFault.injectedDeleteStatus()` so the
+/// isolated-service tests keep faulting the real keychain path.
+struct SecItemTokenKeychain: TokenKeychain {
+    let service: String
+
+    func read(account: String) -> String? {
+        TokenStore.readString(account: account, service: service)
+    }
+
+    func write(account: String, value: String) throws {
+        try TokenStore.write(account: account, value: value, service: service)
+    }
+
+    func delete(account: String) throws {
+        try TokenStore.delete(account: account, service: service)
     }
 }
 

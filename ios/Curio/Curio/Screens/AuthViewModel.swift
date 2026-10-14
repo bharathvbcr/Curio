@@ -254,10 +254,18 @@ final class AuthViewModel {
 
     // MARK: - Logout
 
-    /// Purges the session. Port of `onLogout()`.
+    /// Purges the session. Port of `onLogout()`. A keychain failure is written to `loginError`
+    /// so it is not dropped; cancellation is not reported as a login error.
     func onLogout() {
         Task { [weak self] in
-            await self?.authRepository.logout()
+            guard let self else { return }
+            do {
+                try await self.authRepository.logout()
+            } catch is CancellationError {
+                return
+            } catch {
+                self.loginError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 

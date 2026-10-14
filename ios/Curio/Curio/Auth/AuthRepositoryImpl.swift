@@ -22,8 +22,9 @@ import os
 /// bytes X validated). Scope string includes `offline.access` (Auth cross-cutting).
 ///
 /// **`completeLogin` is the ONE auth path that throws** (CONVENTIONS §3): it collapses Kotlin
-/// `Result<Unit>` to `async throws`. On failure it resets to `.signedOut` and rethrows, wrapping the
-/// cause in `AuthError.exchangeFailed` so the UI gets a typed, localizable error.
+/// `Result<Unit>` to `async throws`. A failure before `saveTokens` resets to `.signedOut`. A
+/// `saveTokens` failure re-reads the stored user id and access token and publishes `.signedIn`
+/// only when both remain, or `.signedOut` otherwise, then throws `AuthError.exchangeFailed`.
 ///
 /// `final class` (not `actor`) — its only mutable state is the thread-safe `CurrentValueSubject`;
 /// `Sendable` because it crosses actor boundaries (it conforms to `AuthRepository: Sendable`).
@@ -127,37 +128,27 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
 
     /// Exchanges the auth `code` (with the original `codeVerifier`) for tokens, fetches the user
     /// identity, persists everything, and publishes `.signedIn`. Throws `AuthError.exchangeFailed`
-    /// on any failure (resetting to `.signedOut` first), collapsing Kotlin `Result<Unit>`.
+    /// on failure. Exchange and profile failures still reset to `.signedOut`. A `saveTokens`
+    /// failure publishes the account rollback left in the store only when that account still has
+    /// a user id and a non-empty access token. Otherwise it publishes `.signedOut`.
+    /// `CancellationError` is rethrown.
     func completeLogin(code: String, codeVerifier: String) async throws {
         sessionEpoch.bump()
         authStateSubject.send(.signingIn)
         let clientId = CurioConfig.clientID
         let redirectUri = CurioConfig.xRedirectURI
 
+        let response: TokenResponse
+        let userResponse: UserResponse
         do {
-            let response = try await api.exchangeToken(
+            response = try await api.exchangeToken(
                 grantType: "authorization_code",
                 clientId: clientId,
                 redirectUri: redirectUri,
                 code: code,
                 codeVerifier: codeVerifier
             )
-
-            // Query profile to obtain the numeric user id and X handle.
-            let userResponse = try await api.getUserMe(authorization: "Bearer \(response.accessToken)")
-            let userId = userResponse.data.id
-            let username = userResponse.data.username
-            let name = userResponse.data.name
-
-            try await tokenStore.saveTokens(
-                accessToken: response.accessToken,
-                refreshToken: response.refreshToken,
-                userId: userId,
-                username: username,
-                name: name
-            )
-
-            authStateSubject.send(.signedIn(userId: userId, username: username, name: name))
+            userResponse = try await api.getUserMe(authorization: "Bearer \(response.accessToken)")
         } catch is CancellationError {
             // Cooperative cancellation must propagate, not collapse into a login error
             // (CONVENTIONS §4 "Never swallow CancellationError").
@@ -168,6 +159,34 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
             authStateSubject.send(.signedOut)
             throw AuthError.exchangeFailed(error)
         }
+
+        let userId = userResponse.data.id
+        let username = userResponse.data.username
+        let name = userResponse.data.name
+        do {
+            try await tokenStore.saveTokens(
+                accessToken: response.accessToken,
+                refreshToken: response.refreshToken,
+                userId: userId,
+                username: username,
+                name: name
+            )
+        } catch is CancellationError {
+            authStateSubject.send(.signedOut)
+            throw CancellationError()
+        } catch {
+            Self.logger.error("Token exchange failed")
+            let restored = FailedSaveSession.authState(
+                userId: await tokenStore.getUserId(),
+                accessToken: await tokenStore.getAccessToken(),
+                username: await tokenStore.getUsername(),
+                name: await tokenStore.getName()
+            )
+            authStateSubject.send(restored)
+            throw AuthError.exchangeFailed(error)
+        }
+
+        authStateSubject.send(.signedIn(userId: userId, username: username, name: name))
     }
 
     /// Resolves the currently active user's numeric ID. Plain `async` (no throws).
@@ -175,17 +194,37 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
         await tokenStore.getUserId()
     }
 
-    /// Purges credentials and publishes `.signedOut`. Stays signed in when the Keychain
-    /// refuses the delete, so a failed sign-out is not reported as success.
-    func logout() async {
+    /// Purges credentials. Publishes `.signedOut` when the access token is gone, including when a
+    /// later delete still throws. Stays signed in when the access token remains. Either failure
+    /// is thrown so the caller can surface it.
+    func logout() async throws {
         sessionEpoch.bump()
         do {
             try await tokenStore.clear()
         } catch {
             Self.logger.error("Sign-out failed: \(error.localizedDescription, privacy: .public)")
-            return
+            if await tokenStore.getAccessToken() == nil {
+                authStateSubject.send(.signedOut)
+            }
+            throw error
         }
         authStateSubject.send(.signedOut)
+    }
+}
+
+/// Session to publish when `saveTokens` throws. `userId` and `accessToken` are whatever the
+/// store still holds; username and name are that stored profile, not the sign-in that just failed.
+/// A blank id, or an access token that is missing or empty, is signed out. A leftover user id
+/// with no access token must not look signed in.
+enum FailedSaveSession {
+    static func authState(userId: String?, accessToken: String?, username: String?, name: String?) -> AuthState {
+        guard let userId, !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .signedOut
+        }
+        guard let accessToken, !accessToken.isEmpty else {
+            return .signedOut
+        }
+        return .signedIn(userId: userId, username: username, name: name)
     }
 }
 
