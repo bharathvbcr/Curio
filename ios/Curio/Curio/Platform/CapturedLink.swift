@@ -124,15 +124,22 @@ enum CapturedLink {
         return true
     }
 
+    /// Non-ASCII scalars use the Unicode letter categories (Lu, Ll, Lt, Lm, Lo).
+    /// `Character.isLetter` also accepts letter numbers and other alphabetic marks.
     private static func isHostScalar(_ cp: UInt32) -> Bool {
         if cp < 0x80 {
-            let ascii = cp >= 0x30 && cp <= 0x39
-                || cp >= 0x41 && cp <= 0x5A
-                || cp >= 0x61 && cp <= 0x7A
+            return (cp >= 0x30 && cp <= 0x39)
+                || (cp >= 0x41 && cp <= 0x5A)
+                || (cp >= 0x61 && cp <= 0x7A)
                 || cp == 0x2D
-            return ascii
         }
-        return Character(Unicode.Scalar(cp)!).isLetter
+        guard let scalar = Unicode.Scalar(cp) else { return false }
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isIPv6Literal(_ inner: String) -> Bool {
