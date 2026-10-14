@@ -21,7 +21,8 @@ import Testing
         ("https://example.com/a and then some prose", true),
         ("https://example.com/A", false),
         ("https://example.com/b", false),
-        ("HTTPS://example.com/a", false),
+        // Scheme case is not identity. CapturedLink accepts `HTTPS://` and normalizedURL lowercases it.
+        ("HTTPS://example.com/a", true),
         ("no link at all", false),
     ]
 
