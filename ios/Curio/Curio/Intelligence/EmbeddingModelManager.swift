@@ -200,17 +200,29 @@ final class EmbeddingModelManager {
         }
     }
 
-    /// `true` only for `https` on `huggingface.co` or a host that ends with `.huggingface.co`.
-    /// Compared case-insensitively, after a trailing DNS dot is stripped. A lookalike
-    /// (`huggingface.co.evil.com`, `evilhuggingface.co`), an IP, or any other host is refused.
+    /// `true` only for `https` whose host is a DNS name equal to `huggingface.co` or ending in
+    /// `.huggingface.co`. Compared case-insensitively, after trailing DNS dots are stripped.
+    /// A NUL, colon, non-ASCII character, or empty label is not a DNS name, so a suffix pasted
+    /// onto one of those is refused. A lookalike (`huggingface.co.evil.com`, `evilhuggingface.co`)
+    /// is refused too.
     nonisolated static func allowsModelDownloadURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https" else { return false }
         guard let rawHost = url.host else { return false }
         var host = rawHost.lowercased()
         while host.hasSuffix(".") { host.removeLast() }
         guard !host.isEmpty else { return false }
+        guard host.unicodeScalars.allSatisfy(isDNSHostnameScalar) else { return false }
+        if host.hasPrefix(".") || host.contains("..") { return false }
         if host == "huggingface.co" { return true }
         return host.hasSuffix(".huggingface.co")
+    }
+
+    /// ASCII hostname character: letter, digit, dot, or hyphen. No other scalar is a DNS label.
+    private nonisolated static func isDNSHostnameScalar(_ scalar: Unicode.Scalar) -> Bool {
+        (scalar >= "a" && scalar <= "z")
+            || (scalar >= "0" && scalar <= "9")
+            || scalar == "."
+            || scalar == "-"
     }
 
     /// Bytes the server claims the body will be, or `-1` when it did not say.
