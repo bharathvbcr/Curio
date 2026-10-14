@@ -136,19 +136,32 @@ final class MacDeskModel {
     }
 
     func start(userId: String) {
-        signedInId = userId
+        let userId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
         sessionGeneration &+= 1
         let generation = sessionGeneration
         loadTask?.cancel()
+        guard !userId.isEmpty else {
+            signedInId = ""
+            bookmarks = []
+            spaces = []
+            selection = []
+            suggestions = []
+            duplicateReport = DuplicateReport(clusters: [], examinedPairs: 0, totalPairs: 0, cutShort: false)
+            rebuild()
+            return
+        }
+        signedInId = userId
         loadTask = Task { [weak self] in
             guard let self else { return }
             await self.reload()
-            guard !Task.isCancelled, self.signedInId == userId, self.sessionGeneration == generation else { return }
+            guard !Task.isCancelled, self.sessionUserId == userId, self.sessionGeneration == generation else { return }
             await self.refreshDuplicates()
         }
     }
 
     func acceptBookmarkStream(_ next: [Bookmark]) {
+        let userId = sessionUserId
+        guard !userId.isEmpty, next.allSatisfy({ $0.userId == userId }) else { return }
         let previous = bookmarks
         bookmarks = next
         reconcileSelection()
@@ -157,6 +170,8 @@ final class MacDeskModel {
     }
 
     func acceptSpaceStream(_ next: [Space]) {
+        let userId = sessionUserId
+        guard !userId.isEmpty, next.allSatisfy({ $0.userId == userId }) else { return }
         spaces = next
         if case let .space(id) = scope, !next.contains(where: { $0.id == id }) {
             setScope(.library)
@@ -374,7 +389,7 @@ final class MacDeskModel {
             setStatus("Write something or paste a link to save.", error: true)
             return
         }
-        let userId = signedInId
+        let userId = sessionUserId
         guard !userId.isEmpty else { return }
         if let existing = MacDeskLibrary.existingBookmark(forText: text, in: bookmarks) {
             selection = [existing.id]
@@ -391,27 +406,32 @@ final class MacDeskModel {
         var body = text
         if let url = MacDeskLibrary.firstURL(in: text), url.hasPrefix("https://") {
             let title = await hooks.title(url)
-            guard !Task.isCancelled, signedInId == userId else { return }
+            guard !Task.isCancelled, sessionUserId == userId else { return }
             if let title {
                 body = MacDeskLibrary.bodyWithTitle(body, title: title)
             }
         }
-        guard !Task.isCancelled, signedInId == userId else { return }
+        guard !Task.isCancelled, sessionUserId == userId else { return }
         do {
             let saved = try await repository.addBookmark(userId: userId, text: body)
-            guard !Task.isCancelled, signedInId == userId else { return }
+            // The repository has already stored the row. A sign-out or account switch inside that
+            // await must remove it; cancellation does not unwind the insert.
+            guard !Task.isCancelled, sessionUserId == userId else {
+                await repository.deleteBookmarks(ids: [saved.id])
+                return
+            }
             if case let .space(id) = scope {
                 await repository.assignToSpace(ids: [saved.id], spaceId: id)
-                guard !Task.isCancelled, signedInId == userId else { return }
+                guard !Task.isCancelled, sessionUserId == userId else { return }
             }
             await reload()
-            guard !Task.isCancelled, signedInId == userId else { return }
+            guard !Task.isCancelled, sessionUserId == userId else { return }
             query = ""
             selection = [saved.id]
             setStatus("Saved.")
             runPipeline()
         } catch {
-            guard !Task.isCancelled, signedInId == userId else { return }
+            guard !Task.isCancelled, sessionUserId == userId else { return }
             let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             setStatus(message.isEmpty ? "Couldn’t save the bookmark." : message, error: true)
         }
@@ -585,24 +605,34 @@ final class MacDeskModel {
     }
 
     func reload() async {
-        let userId = signedInId
+        let userId = sessionUserId
         let generation = sessionGeneration
-        guard !userId.isEmpty else { return }
+        guard !userId.isEmpty else {
+            bookmarks = []
+            spaces = []
+            selection = []
+            rebuild()
+            return
+        }
         let rows = await repository.searchBookmarks(userId: userId, query: "")
-        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
+        guard !Task.isCancelled, sessionUserId == userId, sessionGeneration == generation else { return }
         bookmarks = rows
         await reloadSpaces()
-        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
+        guard !Task.isCancelled, sessionUserId == userId, sessionGeneration == generation else { return }
         reconcileSelection()
         rebuild()
     }
 
     private func reloadSpaces() async {
-        let userId = signedInId
+        let userId = sessionUserId
         let generation = sessionGeneration
-        guard !userId.isEmpty else { return }
+        guard !userId.isEmpty else {
+            spaces = []
+            rebuild()
+            return
+        }
         let next = await hooks.loadSpaces(userId)
-        guard !Task.isCancelled, signedInId == userId, sessionGeneration == generation else { return }
+        guard !Task.isCancelled, sessionUserId == userId, sessionGeneration == generation else { return }
         spaces = next
         rebuild()
     }
@@ -691,6 +721,10 @@ final class MacDeskModel {
             }
         }
         return out
+    }
+
+    private var sessionUserId: String {
+        signedInId.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func inFlightSaveKey(_ text: String) -> String {
