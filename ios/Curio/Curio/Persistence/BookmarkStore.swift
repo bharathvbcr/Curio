@@ -34,8 +34,8 @@ struct IdEmbeddingRow: Sendable {
 /// - **Write failures are loud**: every writer `throws`; a failed `save()` rolls the context back
 ///   (no half-applied edit survives to ride along with a later save) and rethrows. Reads that feed
 ///   a merge (`getBookmarksByIds`, `fetchBookmark`) throw too, so "could not read" is never "empty".
-/// - **userId scoping** vs deliberate **device-wide** sweeps (`getAllBookmarksDirect`,
-///   `clearAllEmbeddings`).
+/// - **userId scoping** vs the remaining device-wide reads (`getAllBookmarksDirect`,
+///   `clearAllEmbeddings`). The link sweeper is not one of them: it reads one signed-in user.
 @ModelActor
 actor BookmarkStore {
 
@@ -144,7 +144,8 @@ actor BookmarkStore {
         return fetchDomain(descriptor)
     }
 
-    /// All bookmarks on the device, across users — device-wide background sweep only.
+    /// All bookmarks on the device, across users. The link sweeper does not call this; it reads
+    /// one signed-in user via `getBookmarksByUserDirect`.
     func getAllBookmarksDirect() -> [Bookmark] {
         let descriptor = FetchDescriptor<BookmarkModel>()
         return fetchDomain(descriptor)
@@ -352,15 +353,20 @@ actor BookmarkStore {
     }
 
     /// The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
-    /// (same `url`, exact string) and still satisfies `SweepableRow.isSweepable`, read and deleted in
-    /// ONE actor turn. The selection happens minutes before the delete, so a row the user starred,
-    /// noted, filed or re-pointed meanwhile must survive. Port of `BookmarkDao.deleteIfStillSweepable`
-    /// (`BookmarkDao.kt:127`). Returns the removed row (nil when nothing was removed).
-    func deleteIfStillSweepable(id: String, url: String) throws -> Bookmark? {
-        try atomically {
+    /// (same `url`, exact bytes), still satisfies `SweepableRow.isSweepable`, and its stored userId
+    /// equals the trimmed `userId`, read and deleted in ONE actor turn. A blank `userId` removes
+    /// nothing, even when the stored userId is blank. The stored userId is not trimmed. The
+    /// selection happens minutes before the delete, so a row the user starred, noted, filed,
+    /// re-pointed, or that belongs to someone else, must survive. Port of
+    /// `BookmarkDao.deleteIfStillSweepable` (`BookmarkDao.kt:127`) plus the signed-in owner.
+    /// Returns the removed row (nil when nothing was removed).
+    func deleteIfStillSweepable(id: String, url: String, userId: String) throws -> Bookmark? {
+        let owner = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty else { return nil }
+        return try atomically {
             guard let row = try firstModel(id: id), SweepableRow.urlMatches(row.url, url) else { return nil }
             let current = row.toDomain()
-            guard SweepableRow.isSweepable(current) else { return nil }
+            guard current.userId == owner, SweepableRow.isSweepable(current) else { return nil }
             modelContext.delete(row)
             try commit()
             return current

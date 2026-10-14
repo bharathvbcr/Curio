@@ -554,10 +554,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// Port of `BookmarkDao.deleteIfStillSweepable` (`BookmarkDao.kt:127`) + the sweeper's cloud
     /// delete (`BookmarkLinkSweeper.kt:89`): the local delete is conditional and atomic; only a row
     /// that was actually removed is cloud-deleted and announced.
-    func deleteIfStillSweepable(id: String, url: String, awaitingCloud: Bool) async -> Bool {
+    func deleteIfStillSweepable(id: String, url: String, userId: String, awaitingCloud: Bool) async -> Bool {
         var removed: Bookmark?
         guard await persist("deleteIfStillSweepable", {
-            removed = try await store.deleteIfStillSweepable(id: id, url: url)
+            removed = try await store.deleteIfStillSweepable(id: id, url: url, userId: userId)
         }), let removed else { return false }
         let cloud = spawnBackground { [firebaseSyncManager] in
             await firebaseSyncManager.deleteBookmarks(ids: [removed.id])

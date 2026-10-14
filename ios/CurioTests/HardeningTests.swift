@@ -71,8 +71,8 @@ struct HardeningTests {
         return BookmarkStore(modelContainer: container)
     }
 
-    private func bookmark(_ id: String, url: String?) -> Bookmark {
-        Bookmark(id: id, text: "text \(id)", createdAt: 1_700_000_000_000, userId: uid, url: url)
+    private func bookmark(_ id: String, url: String?, userId: String? = nil) -> Bookmark {
+        Bookmark(id: id, text: "text \(id)", createdAt: 1_700_000_000_000, userId: userId ?? uid, url: url)
     }
 
     @Test("HEAD says 404 but GET serves content — bookmark kept")
@@ -86,7 +86,7 @@ struct HardeningTests {
 
         let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -104,7 +104,7 @@ struct HardeningTests {
         // The spy stands in for the repository: it deletes from the store the way the real one does.
         let suite = TestDefaultsSuite()
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -121,7 +121,7 @@ struct HardeningTests {
 
         let suite = TestDefaultsSuite()
         let spy = MirrorSpy() // records, deletes nothing
-        let sweeper = LinkSweeper(store: store, deleter: spy, defaultsSuite: suite.name, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: spy, currentUserId: { "u1" }, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         #expect(spy.deleted == ["dead2"])
@@ -143,6 +143,7 @@ struct HardeningTests {
     func curatedAndManualRowsAreProtected() async throws {
         let store = try makeStore()
         let suite = TestDefaultsSuite()
+        // Favourites, notes, Spaces, read-later, and manual_ ids of the signed-in user (u1).
         try await store.insertBookmarks([
             curated("manual_abc"),
             curated("2001", notes: "remember this"),
@@ -155,7 +156,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -174,7 +175,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -193,7 +194,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -219,7 +220,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -243,7 +244,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -276,7 +277,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
         return (store, mirror)
@@ -339,7 +340,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy(store: store)
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -354,7 +355,7 @@ struct HardeningTests {
         StubURLProtocol.handler = { request in log.record(request); return .status(404) }
         defer { StubURLProtocol.handler = nil }
 
-        let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), defaultsSuite: suite.name,
+        let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), currentUserId: { "u1" }, defaultsSuite: suite.name,
                                   session: Self.stubbedSession(), interRequestDelayMs: 0)
         await sweeper.runOneCycle()
 
@@ -373,7 +374,7 @@ struct HardeningTests {
 
         func cycle() async -> Set<String> {
             log.reset()
-            let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), defaultsSuite: suite.name,
+            let sweeper = LinkSweeper(store: store, deleter: MirrorSpy(), currentUserId: { "u1" }, defaultsSuite: suite.name,
                                       session: Self.stubbedSession(), interRequestDelayMs: 0)
             await sweeper.runOneCycle()
             return Set(log.entries.map { String($0.split(separator: "/").last ?? "") })
@@ -403,7 +404,7 @@ struct HardeningTests {
 
         let mirror = MirrorSpy(store: store)
         func cycle() async {
-            let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name,
+            let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
                                       session: Self.stubbedSession(), maxChecksPerCycle: 2, interRequestDelayMs: 0)
             await sweeper.runOneCycle()
         }
@@ -425,12 +426,128 @@ struct HardeningTests {
 
         let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
         #expect(all.contains { $0.id == "offline1" }, "transient errors are not deletions")
         #expect(mirror.deleted.isEmpty)
+    }
+
+    @Test("Account B signed in does not delete account A's confirmed-dead bookmark")
+    func otherAccountIsNotSwept() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("a-dead", url: "https://example.com/a-dead"),
+            bookmark("b-dead", url: "https://example.com/b-dead", userId: "uB"),
+        ])
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "uB" }, defaultsSuite: suite.name,
+                                  session: Self.stubbedSession(), interRequestDelayMs: 0)
+        await sweeper.runOneCycle()
+
+        #expect(await store.getBookmarkById(id: "a-dead") != nil, "A's bookmark must survive B's sweep")
+        #expect(mirror.deleted == ["b-dead"])
+        #expect(!mirror.calls.contains { $0.id == "a-dead" }, "the deleter must not be called for A's id")
+        #expect(mirror.calls.allSatisfy { $0.userId == "uB" })
+    }
+
+    @Test("Signed out (nil, empty, or whitespace) deletes nothing and writes no cursor")
+    func signedOutSweepsNobody() async throws {
+        for signedOut in [nil as String?, "", " \n\u{00A0}"] {
+            let store = try makeStore()
+            try await store.insertBookmarks([bookmark("dead-so", url: "https://example.com/dead-so")])
+            let log = RequestLog()
+            StubURLProtocol.handler = { request in log.record(request); return .status(404) }
+            defer { StubURLProtocol.handler = nil }
+
+            let suite = TestDefaultsSuite()
+            let mirror = MirrorSpy(store: store)
+            let providerValue = signedOut
+            let sweeper = LinkSweeper(
+                store: store, deleter: mirror, currentUserId: { providerValue }, defaultsSuite: suite.name,
+                session: Self.stubbedSession(), interRequestDelayMs: 0
+            )
+            await sweeper.runOneCycle()
+
+            #expect(await store.getBookmarkById(id: "dead-so") != nil)
+            #expect(mirror.deleted.isEmpty)
+            #expect(mirror.calls.isEmpty, "signed out must not ask the deleter to remove anything")
+            #expect(log.entries.isEmpty, "signed out must not probe")
+            let domain = UserDefaults(suiteName: suite.name)?.persistentDomain(forName: suite.name) ?? [:]
+            let cursorKeys = domain.keys.filter { $0.hasPrefix("curio.sweeper") }
+            #expect(cursorKeys.isEmpty, "wrote \(cursorKeys) for \(String(describing: signedOut))")
+        }
+    }
+
+    @Test("A's cursor and the legacy device-wide key do not skip B's row")
+    func anotherAccountsCursorDoesNotSkipThisUser() async throws {
+        let store = try makeStore()
+        let suite = TestDefaultsSuite()
+        try await store.insertBookmarks([
+            bookmark("b-halfway", url: "https://example.com/b-halfway"),
+            bookmark("b-early", url: "https://example.com/b-early", userId: "uB"),
+            bookmark("b-late", url: "https://example.com/b-late", userId: "uB"),
+        ])
+        let log = RequestLog()
+        StubURLProtocol.handler = { request in log.record(request); return .status(200) }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy()
+        let asA = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name,
+                              session: Self.stubbedSession(), maxChecksPerCycle: 1, interRequestDelayMs: 0)
+        await asA.runOneCycle()
+        let defaults = UserDefaults(suiteName: suite.name)
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.u1") == "b-halfway")
+
+        // A's cursor sits between B's ids, and the legacy key names B's first row. Either one,
+        // if honored, would start B on b-late.
+        defaults?.set("b-early", forKey: "curio.sweeper.cursor")
+        log.reset()
+        let asB = LinkSweeper(store: store, deleter: MirrorSpy(), currentUserId: { "uB" }, defaultsSuite: suite.name,
+                              session: Self.stubbedSession(), maxChecksPerCycle: 1, interRequestDelayMs: 0)
+        await asB.runOneCycle()
+
+        let heads = log.entries.filter { $0.hasPrefix("HEAD") }.map { $0.components(separatedBy: "/").last ?? "" }
+        #expect(heads == ["b-early"], "B starts at its own first row, not after A's cursor: \(heads)")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor") == "b-early", "the legacy key is left untouched")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.u1") == "b-halfway", "A's cursor is not rewritten")
+        #expect(defaults?.string(forKey: "curio.sweeper.cursor.v2.uB") == "b-early")
+    }
+
+    @Test("A cycle that started as A keeps deleting as A if the provider then switches")
+    func cycleDoesNotSwitchAccountsMidRun() async throws {
+        let store = try makeStore()
+        try await store.insertBookmarks([
+            bookmark("a-dead", url: "https://example.com/a-dead"),
+            bookmark("b-dead", url: "https://example.com/b-dead", userId: "uB"),
+        ])
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let suite = TestDefaultsSuite()
+        let mirror = MirrorSpy(store: store)
+        let sweeper = LinkSweeper(
+            store: store, deleter: mirror,
+            currentUserId: {
+                reads.withLock { n in
+                    n += 1
+                    return n == 1 ? "u1" : "uB"
+                }
+            },
+            defaultsSuite: suite.name, session: Self.stubbedSession(), interRequestDelayMs: 0
+        )
+        await sweeper.runOneCycle()
+
+        #expect(reads.withLock { $0 } == 1, "the signed-in id is read once per cycle")
+        #expect(mirror.deleted == ["a-dead"])
+        #expect(mirror.calls.allSatisfy { $0.userId == "u1" })
+        #expect(await store.getBookmarkById(id: "b-dead") != nil)
     }
 
     @Test("Healthy link and URL-less rows are untouched")
@@ -445,7 +562,7 @@ struct HardeningTests {
 
         let suite = TestDefaultsSuite()
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, deleter: mirror, defaultsSuite: suite.name, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, deleter: mirror, currentUserId: { "u1" }, defaultsSuite: suite.name, session: Self.stubbedSession())
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -527,6 +644,7 @@ final class StubURLProtocol: URLProtocol {
 /// `withLock` is the async-context-safe primitive Swift 6 complete checking requires here.
 final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: [String]())
+    private let callState = OSAllocatedUnfairLock(initialState: [(id: String, userId: String)]())
     private let store: BookmarkStore?
 
     init(store: BookmarkStore? = nil) {
@@ -537,15 +655,21 @@ final class MirrorSpy: LinkSweeper.Deleter, @unchecked Sendable {
         state.withLock { $0 }
     }
 
+    /// Every call, including ones that remove nothing. `deleted` records only a row that was removed.
+    var calls: [(id: String, userId: String)] {
+        callState.withLock { $0 }
+    }
+
     /// With a store: the real conditional delete, recording the id only when a row was removed (as
     /// the repository only cloud-deletes a removed row). Without one: records the request.
-    func deleteIfStillSweepable(id: String, url: String) async -> Bool {
+    func deleteIfStillSweepable(id: String, url: String, userId: String) async -> Bool {
+        callState.withLock { $0.append((id, userId)) }
         guard let store else {
             state.withLock { $0.append(id) }
             return true
         }
         // A failed local delete is logged by the real repository, not surfaced to the sweeper.
-        guard (try? await store.deleteIfStillSweepable(id: id, url: url)) != nil else { return false }
+        guard (try? await store.deleteIfStillSweepable(id: id, url: url, userId: userId)) != nil else { return false }
         state.withLock { $0.append(id) }
         return true
     }
