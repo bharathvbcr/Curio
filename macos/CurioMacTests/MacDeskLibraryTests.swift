@@ -127,6 +127,172 @@ import Testing
         let prose = DeskResearchPresentation.from(ok: false, code: nil, payload: " model down ")
         #expect(prose.failure == "model down")
     }
+
+    /// `source:post` is tweets only. A bookmark with no source type stays out of that chip
+    /// and still counts as unresolved when it has a link.
+    @Test func sourcePostMatchesTweetsOnly() {
+        let tweet = mark(id: "tweet", text: "a post", sourceType: .TWEET, authorUsername: "ada")
+        let paper = mark(id: "paper", text: "a paper", url: "https://arxiv.org/abs/2401.00001", sourceType: .ARXIV)
+        let clip = mark(id: "clip", text: "a clip", url: "https://example.com/clip")
+        let rows = [tweet, paper, clip]
+
+        #expect(clip.sourceType == nil)
+        #expect(MacDeskLibrary.link(clip)?.hasPrefix("https://") == true)
+
+        let post = DeskQuery.parse("source:post")
+        #expect(rows.filter { post.matches($0, spaces: []) }.map(\.id) == ["tweet"])
+
+        let empty = DeskQuery.parse("")
+        #expect(rows.allSatisfy { empty.matches($0, spaces: []) })
+
+        let arxiv = DeskQuery.parse("source:arxiv")
+        #expect(rows.filter { arxiv.matches($0, spaces: []) }.map(\.id) == ["paper"])
+
+        let all = MacDeskLibrary.healthCounts(bookmarks: rows, duplicateGroups: 0, embeddedIds: [])
+        let withoutClip = MacDeskLibrary.healthCounts(bookmarks: [tweet, paper], duplicateGroups: 0, embeddedIds: [])
+        #expect(all.unresolved == 1)
+        #expect(withoutClip.unresolved == 0)
+    }
+
+    /// `source:` values are lowercased. Uppercase still means tweets, not every row whose text says post.
+    @Test func sourcePostCaseStillSelectsTweetsOnly() {
+        let tweet = mark(id: "tweet", text: "snow", sourceType: .TWEET)
+        let clip = mark(id: "clip", text: "POST", url: "https://example.com/clip")
+        let rows = [clip, tweet]
+        for raw in ["source:POST", "source:Post"] {
+            let parsed = DeskQuery.parse(raw)
+            #expect(parsed.sources == Set(["post"]))
+            #expect(parsed.freeText.isEmpty)
+            #expect(queryIds(rows, raw) == ["tweet"])
+        }
+    }
+
+    /// Leftover words stay free text. Starred composes with the source token; a starred clip is still out.
+    @Test func sourcePostKeepsLeftoverWordsAndStarredFlag() {
+        let hit = mark(id: "hit", text: "雪 leftover words", sourceType: .TWEET, favorite: true)
+        let miss = mark(id: "miss", text: "unrelated tweet", sourceType: .TWEET, favorite: true)
+        let decoy = mark(id: "decoy", text: "leftover words", url: "https://example.com/decoy", favorite: true)
+        let plain = mark(id: "plain", text: "leftover words", sourceType: .TWEET)
+
+        let words = DeskQuery.parse("source:post leftover words")
+        #expect(words.sources == Set(["post"]))
+        #expect(words.freeText == "leftover words")
+        #expect(queryIds([hit, miss, decoy, plain], "source:post leftover words") == ["hit", "plain"])
+
+        let starred = DeskQuery.parse("is:starred source:post")
+        #expect(starred.starred)
+        #expect(starred.sources == Set(["post"]))
+        #expect(starred.freeText.isEmpty)
+        #expect(queryIds([hit, miss, decoy, plain], "is:starred source:post") == ["hit", "miss"])
+    }
+
+    /// A tweet with no stored URL still matches. A nil-source row with no link is not unresolved:
+    /// the id is not all digits, so `link` does not synthesize an x.com status URL.
+    @Test func sourcePostIncludesTweetWithoutUrlAndSkipsBareNote() {
+        let tweet = mark(id: "tweet-nil", text: "no stored url", sourceType: .TWEET)
+        let numeric = mark(id: "1001", text: "numeric id", sourceType: .TWEET)
+        let note = mark(id: "bare-note", text: "just a note")
+        #expect(tweet.url == nil)
+        #expect(numeric.url == nil)
+        #expect(note.url == nil)
+        #expect(note.sourceType == nil)
+        #expect(MacDeskLibrary.link(tweet) == nil)
+        #expect(MacDeskLibrary.link(note) == nil)
+        #expect(MacDeskLibrary.link(numeric) == "https://x.com/i/web/status/1001")
+        #expect(queryIds([note, tweet, numeric], "source:post") == ["1001", "tweet-nil"])
+        let health = MacDeskLibrary.healthCounts(bookmarks: [tweet, numeric, note], duplicateGroups: 0, embeddedIds: [])
+        #expect(health.unresolved == 0)
+        #expect(DeskQuery.parse("").matches(note, spaces: []))
+    }
+
+    /// `link` returns a stored http URL unchanged. `source:post` still excludes that nil-source row.
+    @Test func sourcePostExcludesNilSourceHttpUrl() {
+        let http = mark(id: "http-clip", text: "plain http", url: "http://example.com/clip")
+        let https = mark(id: "https-clip", text: "plain https", url: "https://example.com/clip")
+        let tweet = mark(id: "tweet", text: "snow", sourceType: .TWEET)
+        #expect(MacDeskLibrary.link(http) == "http://example.com/clip")
+        #expect(MacDeskLibrary.link(https) == "https://example.com/clip")
+        #expect(queryIds([https, http, tweet], "source:post") == ["tweet"])
+        let httpHealth = MacDeskLibrary.healthCounts(bookmarks: [http], duplicateGroups: 0, embeddedIds: [])
+        #expect(httpHealth.unresolved == 1)
+    }
+
+    @Test func sourcePostOmitsGithubDoiAndHuggingFace() {
+        let tweet = mark(id: "tweet", text: "snow", sourceType: .TWEET)
+        let github = mark(id: "gh", text: "post", url: "https://github.com/org/repo", sourceType: .GITHUB)
+        let doi = mark(id: "doi", text: "post", url: "https://doi.org/10.1000/xyz", sourceType: .DOI)
+        let hugging = mark(id: "hf", text: "post", url: "https://huggingface.co/org/model", sourceType: .HUGGING_FACE)
+        #expect(queryIds([github, doi, hugging, tweet], "source:post") == ["tweet"])
+    }
+
+    /// Two `source:` tokens both parse. The nil-source clip is in neither filter.
+    @Test func sourcePostCombinedWithArxivExcludesTheClip() {
+        let clip = mark(id: "clip", text: "a clip", url: "https://example.com/clip")
+        let tweet = mark(id: "tweet", text: "a tweet", sourceType: .TWEET)
+        let paper = mark(id: "paper", text: "a paper", url: "https://arxiv.org/abs/2401.00001", sourceType: .ARXIV)
+        let rows = [clip, tweet, paper]
+        for raw in ["source:post source:arxiv", "source:ARXIV source:POST"] {
+            let parsed = DeskQuery.parse(raw)
+            #expect(parsed.sources == Set(["arxiv", "post"]))
+            #expect(parsed.freeText.isEmpty)
+            let hit = rows.filter { parsed.matches($0, spaces: []) }.map(\.id)
+            #expect(!hit.contains("clip"))
+        }
+        #expect(queryIds(rows, "source:post") == ["tweet"])
+        #expect(queryIds(rows, "source:arxiv") == ["paper"])
+        #expect(!queryIds(rows, "source:post").contains("clip"))
+        #expect(!queryIds(rows, "source:arxiv").contains("clip"))
+    }
+
+    /// The bare word `post` is text, not a source chip. A clip that says post stays; a tweet that does not, goes.
+    @Test func plainPostDoesNotFilterToTweets() {
+        let clip = mark(id: "word-clip", text: "post", url: "https://example.com/word")
+        let github = mark(id: "gh", text: "post", url: "https://github.com/org/repo", sourceType: .GITHUB)
+        let quiet = mark(id: "quiet-tweet", text: "snow", sourceType: .TWEET)
+        let parsed = DeskQuery.parse("post")
+        #expect(parsed.sources.isEmpty)
+        #expect(parsed.freeText == "post")
+        #expect(queryIds([quiet, github, clip], "post") == ["gh", "word-clip"])
+    }
+
+    @Test func sourcePostKeepsUnicodeTweetAndDropsUnicodeHost() {
+        let tweet = mark(id: "uni-tweet", text: "雪 café — naïve", sourceType: .TWEET)
+        let url = "https://bücher.example/雪"
+        let clip = mark(id: "uni-clip", text: "ユニコード", url: url)
+        #expect(MacDeskLibrary.link(clip) == url)
+        #expect(queryIds([clip, tweet], "source:post") == ["uni-tweet"])
+        let health = MacDeskLibrary.healthCounts(bookmarks: [clip], duplicateGroups: 0, embeddedIds: [])
+        #expect(health.unresolved == 1)
+    }
+
+    /// `source:` with an empty value stays text. A trailing space after `source:post` does not change the token.
+    @Test func emptySourceTokenIsTextAndTrailingSpaceStillMatchesTweets() {
+        let clip = mark(id: "clip", text: "source:", url: "https://example.com/s")
+        let tweet = mark(id: "tweet", text: "other", sourceType: .TWEET)
+        let other = mark(id: "other-tweet", text: "second", sourceType: .TWEET)
+        let empty = DeskQuery.parse("source:")
+        #expect(empty.sources.isEmpty)
+        #expect(empty.freeText == "source:")
+        #expect(empty.matches(tweet, spaces: []))
+        #expect(empty.matches(clip, spaces: []))
+        #expect(queryIds([tweet, clip], "source:") == ["clip"])
+
+        let spaced = DeskQuery.parse("source:post ")
+        #expect(spaced.sources == Set(["post"]))
+        #expect(spaced.freeText.isEmpty)
+        #expect(queryIds([other, clip, tweet], "source:post ") == ["other-tweet", "tweet"])
+    }
+
+    @Test func sourcePostReturnsBothTweetsBesideOneClip() {
+        let first = mark(id: "tweet-b", text: "later", sourceType: .TWEET)
+        let second = mark(id: "tweet-a", text: "earlier", sourceType: .TWEET)
+        let clip = mark(id: "clip", text: "not a tweet", url: "https://example.com/clip")
+        #expect(queryIds([first, clip, second], "source:post") == ["tweet-a", "tweet-b"])
+    }
+}
+
+private func queryIds(_ rows: [Bookmark], _ query: String) -> [String] {
+    rows.filter { MacDeskLibrary.matchesQuery($0, query: query) }.map(\.id).sorted()
 }
 
 private func mark(

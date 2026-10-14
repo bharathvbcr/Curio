@@ -121,7 +121,9 @@ struct DeskQuery: Equatable, Sendable {
         case .GITHUB: return "github"
         case .DOI: return "doi"
         case .HUGGING_FACE: return "hf"
-        case .TWEET, nil: return "post"
+        case .TWEET: return "post"
+        // A missing source is not a post. Stay outside sourceTokens so no chip selects it.
+        case nil: return ""
         }
     }
 
