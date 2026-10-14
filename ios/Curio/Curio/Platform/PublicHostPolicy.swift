@@ -30,6 +30,7 @@ import Foundation
 /// address (DNS rebinding / split-horizon DNS — hostnames are never resolved here), redirects
 /// (check every hop with this same function), and other special-purpose ranges that are not
 /// routable in practice (TEST-NET, 198.18/15, 2001:db8::/32, Teredo).
+/// PageTitleFetcher is the caller that resolves a hostname and checks every address with isPublicHost before connecting; this policy still never resolves.
 enum PublicHostPolicy {
 
     /// `true` when `url` is an http(s) URL whose host passes the rules above.
