@@ -152,6 +152,232 @@ import Testing
         #expect(resortedIDs == byAuthor.map(\.id))
     }
 
+    /// Whitespace, emoji, an embedded NUL, and a huge space run are still one parse and one body
+    /// step per bookmark. The cached ids are whatever `visible` returns for that same string.
+    @Test @MainActor func setQueryWeirdStringsScanOnce() throws {
+        let rows = [
+            mark(id: "cafe", text: "Cafe"),
+            mark(id: "accent", text: "café"),
+            mark(id: "emoji", text: "a 🔥 note"),
+            mark(id: "plain", text: "tea")
+        ]
+        let model = attackModel(rows)
+        let pass = MacDeskLibrary.FilterPass()
+        let queries: [(String, String)] = [
+            ("whitespace", " \n\t "),
+            ("emoji", "🔥"),
+            ("null", "a\u{0000}b"),
+            ("long-gap", String(repeating: " ", count: 100_000) + "q")
+        ]
+        for (label, query) in queries {
+            let cached = try MacDeskLibrary.$filterPass.withValue(pass) { () throws -> [String] in
+                pass.reset()
+                model.setQuery(query)
+                try #require(pass.parseCount == 1, Comment(rawValue: "\(label) parsed once"))
+                try #require(pass.bodyCount == rows.count, Comment(rawValue: "\(label) read every body"))
+                let shown = model.visibleBookmarks
+                _ = model.deskSubtitle()
+                _ = model.visibleBookmarks
+                _ = model.deskSubtitle()
+                try #require(pass.parseCount == 1, Comment(rawValue: "\(label) subtitle did not rescan"))
+                try #require(pass.bodyCount == rows.count, Comment(rawValue: "\(label) subtitle did not reread bodies"))
+                return shown.map(\.id)
+            }
+            let oracle = MacDeskLibrary.visible(
+                rows,
+                scope: model.scope,
+                query: query,
+                spaces: model.spaces,
+                sort: model.sort,
+                direction: model.direction
+            )
+            #expect(cached == oracle.map(\.id), Comment(rawValue: "\(label) cache"))
+        }
+    }
+
+    /// `in:"A Name"` uses the model's spaces. The no-space overload stays equal to `spaces: []`.
+    @Test @MainActor func quotedSpaceAndTagQueriesMatchVisible() throws {
+        let named = space(id: "sp-a", name: "A Name")
+        let extra = space(id: "sp-b", name: "A Name Extra")
+        let rows = [
+            mark(id: "in", text: "inside", spaceId: named.id),
+            mark(id: "tagged", text: "outside", tags: ["zephyr"]),
+            mark(id: "both", text: "both", spaceId: named.id, tags: ["Zephyr"]),
+            mark(id: "extra", text: "nearby", spaceId: extra.id),
+            mark(id: "plain", text: "plain")
+        ]
+        let spaces = [named, extra]
+        let model = attackModel(rows, spaces: spaces)
+        let pass = MacDeskLibrary.FilterPass()
+        let queries = ["in:\"A Name\"", "tag:zephyr", "tag:\"Zephyr\""]
+        for query in queries {
+            let cached = try MacDeskLibrary.$filterPass.withValue(pass) { () throws -> [String] in
+                pass.reset()
+                model.setQuery(query)
+                try #require(pass.parseCount == 1)
+                try #require(pass.bodyCount == rows.count)
+                let shown = model.visibleBookmarks.map(\.id)
+                _ = model.deskSubtitle()
+                try #require(pass.parseCount == 1)
+                try #require(pass.bodyCount == rows.count)
+                return shown
+            }
+            let withSpaces = MacDeskLibrary.visible(
+                rows,
+                scope: model.scope,
+                query: query,
+                spaces: spaces,
+                sort: model.sort,
+                direction: model.direction
+            )
+            #expect(cached == withSpaces.map(\.id))
+            let bare = MacDeskLibrary.visible(
+                rows, scope: model.scope, query: query, sort: model.sort, direction: model.direction
+            )
+            let emptySpaces = MacDeskLibrary.visible(
+                rows,
+                scope: model.scope,
+                query: query,
+                spaces: [],
+                sort: model.sort,
+                direction: model.direction
+            )
+            #expect(bare.map(\.id) == emptySpaces.map(\.id))
+        }
+    }
+
+    /// A second keystroke is its own pass. Resetting between them must show one parse, not two.
+    @Test @MainActor func repeatedSetQueryScansOnceEach() throws {
+        let rows = (0..<8).map { index in
+            mark(
+                id: "r\(index)",
+                text: index.isMultiple(of: 2) ? "keep \(index)" : "drop \(index)",
+                createdAt: Int64(index)
+            )
+        }
+        let model = attackModel(rows)
+        let pass = MacDeskLibrary.FilterPass()
+        let first = try oneQueryPass(model, pass, rows: rows, query: "keep")
+        let second = try oneQueryPass(model, pass, rows: rows, query: "drop")
+        #expect(first == oracleIDs(rows, model: model, query: "keep"))
+        #expect(second == oracleIDs(rows, model: model, query: "drop"))
+        #expect(first != second)
+    }
+
+    /// Scope and sort each rebuild once. The subtitle's filtered count is the cached list, and a
+    /// second subtitle read does not scan. Sidebar `count` does not touch the pass.
+    @Test @MainActor func setScopeAndSetSortScanOnce() throws {
+        let rows = [
+            mark(id: "fav-keep", text: "keep alpha", title: "Zebra", favorite: true),
+            mark(id: "fav-drop", text: "other", title: "Middle", favorite: true),
+            mark(id: "plain-keep", text: "keep beta", title: "Alpha")
+        ]
+        let model = attackModel(rows)
+        model.setQuery("keep")
+        let pass = MacDeskLibrary.FilterPass()
+        let scoped = try MacDeskLibrary.$filterPass.withValue(pass) { () throws -> [String] in
+            pass.reset()
+            model.setScope(.favorites)
+            try #require(pass.parseCount == 1)
+            try #require(pass.bodyCount == rows.count)
+            let shown = model.visibleBookmarks
+            let total = MacDeskLibrary.count(rows, scope: model.scope)
+            let subtitle = model.deskSubtitle()
+            #expect(subtitle == "\(shown.count) of \(total)")
+            #expect(model.deskSubtitle() == subtitle)
+            _ = model.visibleBookmarks
+            let parses = pass.parseCount
+            let bodies = pass.bodyCount
+            _ = MacDeskLibrary.count(rows, scope: .library)
+            _ = MacDeskLibrary.count(rows, scope: .favorites)
+            _ = MacDeskLibrary.count(rows, scope: .later)
+            _ = MacDeskLibrary.count(rows, scope: .unfiled)
+            _ = MacDeskLibrary.count(rows, scope: .annotated)
+            _ = MacDeskLibrary.count(rows, scope: .duplicates)
+            _ = MacDeskLibrary.count(rows, scope: .space("missing"))
+            _ = model.count(.library)
+            try #require(pass.parseCount == parses)
+            try #require(pass.bodyCount == bodies)
+            return shown.map(\.id)
+        }
+        #expect(scoped == oracleIDs(rows, model: model, query: model.query))
+
+        let resorted = try MacDeskLibrary.$filterPass.withValue(pass) { () throws -> [String] in
+            pass.reset()
+            model.setSort(.title)
+            try #require(pass.parseCount == 1)
+            try #require(pass.bodyCount == rows.count)
+            let shown = model.visibleBookmarks.map(\.id)
+            _ = model.deskSubtitle()
+            _ = model.visibleBookmarks
+            try #require(pass.parseCount == 1)
+            try #require(pass.bodyCount == rows.count)
+            return shown
+        }
+        #expect(resorted == oracleIDs(rows, model: model, query: model.query))
+    }
+
+    @Test @MainActor func emptyLibraryScansNoBodies() throws {
+        let model = attackModel([])
+        let pass = MacDeskLibrary.FilterPass()
+        let cached = try oneQueryPass(model, pass, rows: [], query: "keep")
+        #expect(cached.isEmpty)
+        #expect(cached == oracleIDs([], model: model, query: "keep"))
+    }
+
+    /// Case and accents follow `visible`. This does not lock a folding rule of its own.
+    @Test @MainActor func accentAndCaseFollowVisible() throws {
+        let rows = [
+            mark(id: "cafe", text: "Cafe"),
+            mark(id: "accent", text: "café"),
+            mark(id: "upper", text: "CAFÉ"),
+            mark(id: "prefix", text: "cafeteria"),
+            mark(id: "other", text: "tea room")
+        ]
+        let model = attackModel(rows)
+        let pass = MacDeskLibrary.FilterPass()
+        for query in ["Cafe", "café", "CAFE", "caf"] {
+            let cached = try oneQueryPass(model, pass, rows: rows, query: query)
+            #expect(cached == oracleIDs(rows, model: model, query: query))
+        }
+    }
+
+    /// A hit on the last row still considers every body once. The cache is that one row.
+    @Test @MainActor func lastMatchingRowStillScansEveryBody() throws {
+        let rowCount = 2_000
+        let needle = "unique-needle"
+        let rows = (0..<rowCount).map { index in
+            mark(
+                id: String(format: "row-%04d", index),
+                text: index == rowCount - 1 ? needle : "filler \(index)",
+                createdAt: Int64(index),
+                title: "Paper \(index)"
+            )
+        }
+        let model = attackModel(rows)
+        let pass = MacDeskLibrary.FilterPass()
+        let cached = try oneQueryPass(model, pass, rows: rows, query: needle)
+        #expect(cached == ["row-1999"])
+        #expect(cached == oracleIDs(rows, model: model, query: needle))
+    }
+
+    /// Production leaves the pass nil. `setQuery` still matches `visible` and does not crash.
+    @Test @MainActor func nilFilterPassStillMatchesVisible() {
+        let rows = [
+            mark(id: "keep", text: "keep this"),
+            mark(id: "drop", text: "other")
+        ]
+        let model = attackModel(rows)
+        #expect(MacDeskLibrary.filterPass == nil)
+        model.setQuery("keep")
+        #expect(MacDeskLibrary.filterPass == nil)
+        let cached = model.visibleBookmarks.map(\.id)
+        _ = model.deskSubtitle()
+        _ = model.visibleBookmarks
+        #expect(cached == oracleIDs(rows, model: model, query: "keep"))
+        #expect(model.visibleBookmarks.map(\.id) == cached)
+    }
+
     @Test func titlesFallThroughAndTruncateTheFirstLine() {
         #expect(MacDeskLibrary.title(mark(id: "1", title: "  ")) == "body")
         #expect(MacDeskLibrary.title(mark(id: "1", text: "   ", title: "  ", sourceTitle: " Paper ")) == "Paper")
@@ -228,7 +454,8 @@ private func mark(
     later: Bool = false,
     authorName: String? = nil,
     authorUsername: String? = nil,
-    spaceId: String? = nil
+    spaceId: String? = nil,
+    tags: [String] = []
 ) -> Bookmark {
     Bookmark(
         id: id,
@@ -238,6 +465,7 @@ private func mark(
         title: title,
         url: url,
         summary: summary,
+        tags: tags,
         sourceType: sourceType,
         sourceTitle: sourceTitle,
         isFavorite: favorite,
@@ -247,6 +475,49 @@ private func mark(
         spaceId: spaceId,
         savedAt: savedAt
     )
+}
+
+@MainActor
+private func attackModel(_ bookmarks: [Bookmark], spaces: [Space] = []) -> MacDeskModel {
+    let defaults = UserDefaults(suiteName: "curio.desk.attack." + UUID().uuidString)!
+    let model = MacDeskModel(repository: UndoSpaceRepository(), hooks: DeskHooks(defaults: defaults))
+    model.bookmarks = bookmarks
+    model.spaces = spaces
+    return model
+}
+
+@MainActor
+private func oneQueryPass(
+    _ model: MacDeskModel,
+    _ pass: MacDeskLibrary.FilterPass,
+    rows: [Bookmark],
+    query: String
+) throws -> [String] {
+    try MacDeskLibrary.$filterPass.withValue(pass) { () throws -> [String] in
+        pass.reset()
+        model.setQuery(query)
+        try #require(pass.parseCount == 1)
+        try #require(pass.bodyCount == rows.count)
+        let shown = model.visibleBookmarks.map(\.id)
+        _ = model.deskSubtitle()
+        _ = model.visibleBookmarks
+        _ = model.deskSubtitle()
+        try #require(pass.parseCount == 1)
+        try #require(pass.bodyCount == rows.count)
+        return shown
+    }
+}
+
+@MainActor
+private func oracleIDs(_ rows: [Bookmark], model: MacDeskModel, query: String) -> [String] {
+    MacDeskLibrary.visible(
+        rows,
+        scope: model.scope,
+        query: query,
+        spaces: model.spaces,
+        sort: model.sort,
+        direction: model.direction
+    ).map(\.id)
 }
 
 private func space(id: String, name: String, pinned: Bool = false, sort: Int = 0) -> Space {
