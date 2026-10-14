@@ -53,9 +53,9 @@ class BookmarkLinkSweeperTest {
     private var respond: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(200) }
 
     private class MemoryCursor : SweepCursor {
-        private var value: String? = null
-        override fun get(): String? = value
-        override fun set(id: String) { value = id }
+        private val values = mutableMapOf<String, String>()
+        override fun get(userId: String): String? = values[userId]
+        override fun set(userId: String, id: String) { values[userId] = id }
     }
 
     private val cursor = MemoryCursor()
@@ -84,9 +84,9 @@ class BookmarkLinkSweeperTest {
 
     private fun row(id: String, path: String? = "/$id", url: String? = path?.let { server.url(it).toString() },
                     notes: String? = null, isFavorite: Boolean = false, isSavedForLater: Boolean = false,
-                    spaceId: String? = null) =
+                    spaceId: String? = null, userId: String = "u1") =
         BookmarkEntity(
-            id = id, text = "text $id", createdAt = 1_700_000_000_000, userId = "u1", url = url,
+            id = id, text = "text $id", createdAt = 1_700_000_000_000, userId = userId, url = url,
             notes = notes, isFavorite = isFavorite, isSavedForLater = isSavedForLater, spaceId = spaceId
         )
 
@@ -100,9 +100,11 @@ class BookmarkLinkSweeperTest {
         callTimeoutMs: Long = BookmarkLinkSweeper.CALL_TIMEOUT_MS,
         urlDeadlineMs: Long = BookmarkLinkSweeper.URL_DEADLINE_MS,
         client: OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build()
+            .connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build(),
+        userId: String = "u1"
     ) = BookmarkLinkSweeper(
         dao = db.bookmarkDao(),
+        userId = userId,
         client = client,
         cursor = cursor,
         deleteFromCloud = { cloudDeleted += it },
@@ -333,7 +335,7 @@ class BookmarkLinkSweeperTest {
 
         assertEquals(listOf("HEAD /5901"), requests.toList())
         assertEquals(setOf("5901"), ids())
-        assertNull("an interrupted row must be re-checked next cycle", cursor.get())
+        assertNull("an interrupted row must be re-checked next cycle", cursor.get("u1"))
     }
 
     @Test
@@ -431,12 +433,12 @@ class BookmarkLinkSweeperTest {
         val lookalike = row("manualX2") // '_' is not a wildcard: only the literal prefix is protected
         dao.insertBookmarks(listOf(manual, plain, lookalike, row("5702", isFavorite = true), row("5703", notes = "n")))
 
-        assertEquals(0, dao.deleteIfStillSweepable("manual_1", manual.url!!))
-        assertEquals(0, dao.deleteIfStillSweepable("5702", server.url("/5702").toString()))
-        assertEquals(0, dao.deleteIfStillSweepable("5703", server.url("/5703").toString()))
-        assertEquals(0, dao.deleteIfStillSweepable("5701", "https://example.com/changed"))
-        assertEquals(1, dao.deleteIfStillSweepable("5701", plain.url!!))
-        assertEquals(1, dao.deleteIfStillSweepable("manualX2", lookalike.url!!))
+        assertEquals(0, dao.deleteIfStillSweepable("manual_1", manual.url!!, "u1"))
+        assertEquals(0, dao.deleteIfStillSweepable("5702", server.url("/5702").toString(), "u1"))
+        assertEquals(0, dao.deleteIfStillSweepable("5703", server.url("/5703").toString(), "u1"))
+        assertEquals(0, dao.deleteIfStillSweepable("5701", "https://example.com/changed", "u1"))
+        assertEquals(1, dao.deleteIfStillSweepable("5701", plain.url!!, "u1"))
+        assertEquals(1, dao.deleteIfStillSweepable("manualX2", lookalike.url!!, "u1"))
         assertEquals(setOf("manual_1", "5702", "5703"), ids())
     }
 
@@ -455,8 +457,8 @@ class BookmarkLinkSweeperTest {
         )
         dao.insertBookmarks(rows)
 
-        val selected = dao.getSweepableBookmarks().map { it.id }.toSet()
-        val deletable = rows.filter { it.url != null && dao.deleteIfStillSweepable(it.id, it.url!!) == 1 }
+        val selected = dao.getSweepableBookmarks("u1").map { it.id }.toSet()
+        val deletable = rows.filter { it.url != null && dao.deleteIfStillSweepable(it.id, it.url!!, "u1") == 1 }
             .map { it.id }.toSet()
 
         assertEquals(selected, deletable)
@@ -519,7 +521,7 @@ class BookmarkLinkSweeperTest {
         runCycle()
 
         assertTrue(requests.isEmpty())
-        assertEquals(null, cursor.get())
+        assertEquals(null, cursor.get("u1"))
     }
 
     @Test
@@ -557,5 +559,380 @@ class BookmarkLinkSweeperTest {
 
         assertEquals(setOf("8001", "8003"), ids())
         assertEquals("resumes after the deleted row, then wraps", listOf("HEAD /8003", "HEAD /8001"), requests.toList())
+    }
+
+    @Test
+    fun sweepAsBDeletesOnlyBsDeadLink() {
+        insert(row("dead-a", userId = "userA"), row("dead-b", userId = "userB"))
+        respond = { dead() }
+
+        runCycle(sweeper(userId = "userB"))
+
+        assertEquals(setOf("dead-a"), ids())
+        assertEquals(listOf("dead-b"), cloudDeleted.toList())
+    }
+
+    @Test
+    fun sweepAsBKeepsBsFavoriteReadLaterNoteSpaceAndManualRows() {
+        insert(
+            row("b-plain", userId = "userB"),
+            row("b-fav", userId = "userB", isFavorite = true),
+            row("b-later", userId = "userB", isSavedForLater = true),
+            row("b-note", userId = "userB", notes = "keep"),
+            row("b-space", userId = "userB", spaceId = "space_1"),
+            row("manual_b", userId = "userB")
+        )
+        respond = { dead() }
+
+        runCycle(sweeper(userId = "userB"))
+
+        assertEquals(setOf("b-fav", "b-later", "b-note", "b-space", "manual_b"), ids())
+        assertEquals(listOf("b-plain"), cloudDeleted.toList())
+        assertTrue(
+            "curated rows must not be probed: $requests",
+            requests.none { req ->
+                req.contains("/b-fav") || req.contains("/b-later") || req.contains("/b-note") ||
+                    req.contains("/b-space") || req.contains("/manual_b")
+            }
+        )
+    }
+
+    @Test
+    fun blankUserIdRemovesNothingAndRecordsNoCloudDelete() {
+        insert(row("blank-target", userId = "userA"), row("empty-owner", userId = ""))
+        respond = { dead() }
+
+        runCycle(sweeper(userId = ""))
+        runCycle(sweeper(userId = " \t\n "))
+
+        assertEquals(setOf("blank-target", "empty-owner"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun deleteIfStillSweepableRejectsADifferentUser() = runBlocking {
+        val dao = db.bookmarkDao()
+        val a = row("row-a", userId = "userA")
+        dao.insertBookmarks(listOf(a))
+
+        assertEquals(0, dao.deleteIfStillSweepable(a.id, a.url!!, "userB"))
+        assertEquals(setOf("row-a"), ids())
+        assertEquals(1, dao.deleteIfStillSweepable(a.id, a.url!!, "userA"))
+    }
+
+    @Test
+    fun cursorStoredForADoesNotSkipBsOnlyRow() {
+        insert(
+            row("a0", userId = "userA"),
+            row("a1", userId = "userA"),
+            row("b-only", userId = "userB")
+        )
+        cursor.set("userA", "a0")
+        respond = { MockResponse().setResponseCode(200) }
+
+        runCycle(sweeper(userId = "userB", maxChecks = 1))
+
+        assertTrue("B's only row must be checked: $requests", requests.any { it.contains("/b-only") })
+        assertEquals("A's cursor must stay A's", "a0", cursor.get("userA"))
+        assertEquals("b-only", cursor.get("userB"))
+        assertEquals(setOf("a0", "a1", "b-only"), ids())
+    }
+
+    @Test
+    fun injectedUserIdCannotDeleteBobAndExactOddIdDeletesOnlyItself() = runBlocking {
+        val injected = "alice' OR '1'='1"
+        val payloads = listOf(
+            injected,
+            "alice' OR 1=1--",
+            "x' OR userId='bob",
+            "bob' OR '1'='1",
+            "' OR 1=1 --",
+            "alice'; DELETE FROM bookmarks WHERE '1'='1",
+            "%",
+            "_"
+        )
+        val dao = db.bookmarkDao()
+        dao.insertBookmarks(
+            listOf(
+                row("bob-row", userId = "bob"),
+                row("bob-fav", userId = "bob", isFavorite = true),
+                row("alice-row", userId = "alice")
+            )
+        )
+        respond = { dead() }
+
+        for (payload in payloads) {
+            assertEquals(emptyList<String>(), dao.getSweepableBookmarks(payload).map { it.id })
+            assertEquals(0, dao.deleteIfStillSweepable("bob-row", server.url("/bob-row").toString(), payload))
+            requests.clear()
+            sweeper(userId = payload).runCycle()
+        }
+
+        assertEquals(setOf("bob-row", "bob-fav", "alice-row"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertTrue("an unbound predicate would have probed Bob: $requests", requests.isEmpty())
+
+        dao.insertBookmarks(listOf(row("odd-row", userId = injected)))
+        assertEquals(listOf("odd-row"), dao.getSweepableBookmarks(injected).map { it.id })
+        sweeper(userId = injected).runCycle()
+
+        assertEquals(setOf("bob-row", "bob-fav", "alice-row"), ids())
+        assertEquals(listOf("odd-row"), cloudDeleted.toList())
+
+        cloudDeleted.clear()
+        sweeper(userId = "bob").runCycle()
+        assertEquals(setOf("bob-fav", "alice-row"), ids())
+        assertEquals(listOf("bob-row"), cloudDeleted.toList())
+    }
+
+    @Test
+    fun unicodeAndPaddedUserIdsDoNotSweepEachOther() {
+        val exact = "λ-書籍"
+        val trailed = "λ-書籍 "
+        val lead = " λ-書籍"
+        insert(
+            row("exact", userId = exact),
+            row("trailed", userId = trailed),
+            row("lead", userId = lead),
+            row("alice", userId = "alice"),
+            row("Alice", userId = "Alice")
+        )
+        respond = { dead() }
+
+        runCycle(sweeper(userId = exact))
+        assertEquals(setOf("trailed", "lead", "alice", "Alice"), ids())
+        assertEquals(listOf("exact"), cloudDeleted.toList())
+
+        cloudDeleted.clear()
+        requests.clear()
+        runCycle(sweeper(userId = trailed))
+        assertEquals(setOf("lead", "alice", "Alice"), ids())
+        assertEquals(listOf("trailed"), cloudDeleted.toList())
+
+        cloudDeleted.clear()
+        requests.clear()
+        runCycle(sweeper(userId = "alice"))
+        assertEquals(setOf("lead", "Alice"), ids())
+        assertEquals(listOf("alice"), cloudDeleted.toList())
+
+        cloudDeleted.clear()
+        runCycle(sweeper(userId = lead))
+        assertEquals(setOf("Alice"), ids())
+        assertEquals(listOf("lead"), cloudDeleted.toList())
+    }
+
+    @Test
+    fun blankUserIdsDeleteNothingAndAliceDoesNotSweepPaddedAlice() {
+        val blanks = listOf("", " ", "\t", "\n", "\r", " \t\n ", "\u000B", "\u000C", " \t\n\r\u000B\u000C")
+        insert(
+            row("empty-owner", userId = ""),
+            row("space-owner", userId = " "),
+            row("tab-owner", userId = "\t"),
+            row("mix-owner", userId = " \t\n\r\u000B\u000C"),
+            row("alice-row", userId = "alice"),
+            row("lead-alice", userId = " alice"),
+            row("trail-alice", userId = "alice "),
+            row("alice-tab", userId = "alice\t")
+        )
+        respond = { dead() }
+
+        for (blank in blanks) {
+            var started: Int? = null
+            runBlocking { sweeper(userId = blank).runCycle(onStart = { started = it }) }
+            assertEquals("blank user must not select a batch: ${blank.toList()}", 0, started)
+            assertNull(cursor.get(blank))
+        }
+
+        assertEquals(
+            setOf("empty-owner", "space-owner", "tab-owner", "mix-owner", "alice-row", "lead-alice", "trail-alice", "alice-tab"),
+            ids()
+        )
+        assertTrue(cloudDeleted.isEmpty())
+        assertTrue(requests.isEmpty())
+
+        runCycle(sweeper(userId = "alice"))
+        assertEquals(
+            setOf("empty-owner", "space-owner", "tab-owner", "mix-owner", "lead-alice", "trail-alice", "alice-tab"),
+            ids()
+        )
+        assertEquals(listOf("alice-row"), cloudDeleted.toList())
+
+        cloudDeleted.clear()
+        runCycle(sweeper(userId = " alice"))
+        assertEquals(listOf("lead-alice"), cloudDeleted.toList())
+        assertTrue(ids().contains("trail-alice"))
+        assertTrue(ids().contains("empty-owner"))
+
+        cloudDeleted.clear()
+        runCycle(sweeper(userId = "alice "))
+        assertEquals(listOf("trail-alice"), cloudDeleted.toList())
+        assertTrue(ids().contains("alice-tab"))
+
+        cloudDeleted.clear()
+        runCycle(sweeper(userId = "alice\t"))
+        assertEquals(listOf("alice-tab"), cloudDeleted.toList())
+        assertEquals(setOf("empty-owner", "space-owner", "tab-owner", "mix-owner"), ids())
+    }
+
+    @Test
+    fun deleteIfStillSweepableRemovesZeroForTheWrongUserAndOneForTheRightUser() = runBlocking {
+        val dao = db.bookmarkDao()
+        val alice = row("same", userId = "alice")
+        val bob = row("bob-row", userId = "bob")
+        val trailed = row("trail-row", userId = "alice ")
+        dao.insertBookmarks(listOf(alice, bob, trailed))
+        val url = alice.url!!
+
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, "bob"))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, "alice' OR '1'='1"))
+        assertEquals(0, dao.deleteIfStillSweepable("same' OR '1'='1", url, "alice"))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, " alice"))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, "alice "))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, "Alice"))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, ""))
+        assertEquals(0, dao.deleteIfStillSweepable("same", url, " "))
+        assertEquals(0, dao.deleteIfStillSweepable("bob-row", bob.url!!, "alice"))
+        assertEquals(0, dao.deleteIfStillSweepable("trail-row", trailed.url!!, "alice"))
+        assertEquals(setOf("same", "bob-row", "trail-row"), ids())
+
+        assertEquals(1, dao.deleteIfStillSweepable("same", url, "alice"))
+        assertEquals(setOf("bob-row", "trail-row"), ids())
+        assertEquals(1, dao.deleteIfStillSweepable("bob-row", bob.url!!, "bob"))
+        assertEquals(1, dao.deleteIfStillSweepable("trail-row", trailed.url!!, "alice "))
+        assertEquals(emptySet<String>(), ids())
+    }
+
+    @Test
+    fun signedInUserKeepsCuratedRowsSweepsAsciiBlankNotesAndKeepsNbspNote() {
+        insert(
+            row("fav", userId = "alice", isFavorite = true),
+            row("later", userId = "alice", isSavedForLater = true),
+            row("note", userId = "alice", notes = "keep me"),
+            row("space", userId = "alice", spaceId = "space_9"),
+            row("manual_kept", userId = "alice"),
+            row("spaces-tabs", userId = "alice", notes = " \t "),
+            row("tabs-only", userId = "alice", notes = "\t\t"),
+            row("nbsp-note", userId = "alice", notes = "\u00A0"),
+            row("bob-plain", userId = "bob")
+        )
+        respond = { dead() }
+
+        runCycle(sweeper(userId = "alice"))
+
+        assertEquals(
+            setOf("fav", "later", "note", "space", "manual_kept", "nbsp-note", "bob-plain"),
+            ids()
+        )
+        assertEquals(listOf("spaces-tabs", "tabs-only"), cloudDeleted.toList())
+        assertTrue(
+            "curated, NBSP, manual, and Bob must not be probed: $requests",
+            requests.none { req ->
+                val path = req.substringAfter(' ')
+                path == "/fav" || path == "/later" || path == "/note" || path == "/space" ||
+                    path == "/manual_kept" || path == "/nbsp-note" || path == "/bob-plain"
+            }
+        )
+    }
+
+    @Test
+    fun stopAfterConfirmedDeadAndBeforeDeleteLeavesTheRow() {
+        insert(row("dead-stop", userId = "alice"), row("later-row", userId = "alice"), row("bob-row", userId = "bob"))
+        // Before both of Alice's ids, so the cycle's first probe is dead-stop and later-row is
+        // reached only if the stop check fails to abort before the delete.
+        cursor.set("alice", "aaa")
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        respond = {
+            if (it.method == "GET" && it.path == "/dead-stop") stopped.set(true)
+            dead()
+        }
+
+        runBlocking { sweeper(userId = "alice").runCycle(isStopped = { stopped.get() }) }
+
+        assertEquals(listOf("HEAD /dead-stop", "GET /dead-stop"), requests.toList())
+        assertEquals(setOf("dead-stop", "later-row", "bob-row"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertEquals("an interrupted probe must not advance the cursor", "aaa", cursor.get("alice"))
+        assertNull(cursor.get("bob"))
+    }
+
+    @Test
+    fun cancelAfterConfirmedDeadAndBeforeDeleteLeavesTheRow() {
+        insert(row("dead-cancel", userId = "alice"), row("other-alice", userId = "alice"), row("bob-row", userId = "bob"))
+        val running = java.util.concurrent.atomic.AtomicReference<Job?>()
+        respond = {
+            if (it.method == "GET" && it.path == "/dead-cancel") running.get()?.cancel()
+            dead()
+        }
+
+        runBlocking {
+            val job = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                sweeper(userId = "alice").runCycle()
+            }
+            running.set(job)
+            job.start()
+            job.join()
+            assertTrue(job.isCancelled)
+        }
+
+        assertTrue("GET must have run before cancel: $requests", requests.any { it == "GET /dead-cancel" })
+        assertEquals(setOf("dead-cancel", "other-alice", "bob-row"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertNull(cursor.get("alice"))
+    }
+
+    @Test
+    fun aliceCursorDoesNotHideBobsOnlyRowAndAliceRemainsAfterBobIsSwept() {
+        // Bob's id sorts last. An unfiltered window of 1 that resumed from Alice's cursor would
+        // check Alice and never reach Bob; a per-user query cannot see that cursor.
+        insert(
+            row("m-alice", userId = "alice"),
+            row("m-alice-2", userId = "alice"),
+            row("z-bob", userId = "bob")
+        )
+        cursor.set("alice", "m-alice")
+        respond = { dead() }
+
+        runCycle(sweeper(userId = "bob", maxChecks = 1))
+
+        assertEquals(listOf("HEAD /z-bob", "GET /z-bob"), requests.toList())
+        assertEquals(setOf("m-alice", "m-alice-2"), ids())
+        assertEquals(listOf("z-bob"), cloudDeleted.toList())
+        assertEquals("m-alice", cursor.get("alice"))
+        assertEquals("z-bob", cursor.get("bob"))
+
+        requests.clear()
+        cloudDeleted.clear()
+        respond = { MockResponse().setResponseCode(200) }
+        runCycle(sweeper(userId = "alice", maxChecks = 1))
+
+        assertEquals(listOf("HEAD /m-alice-2"), requests.toList())
+        assertEquals(setOf("m-alice", "m-alice-2"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertEquals("m-alice-2", cursor.get("alice"))
+    }
+
+    @Test
+    fun sameBookmarkIdIsReplacedSoTheSweepFollowsTheStoredUser() {
+        // Identity card ft-7f26d63d00b36d667abdf768e8bac949: the primary key is id alone, so the
+        // second insert replaces the first. Two accounts cannot share one bookmark id. Not a
+        // sweeper-scope failure — the sweep may touch only the user who is actually stored.
+        insert(row("shared-id", userId = "alice", url = server.url("/from-alice").toString()))
+        insert(row("shared-id", userId = "bob", url = server.url("/from-bob").toString()))
+        val stored = runBlocking { db.bookmarkDao().getAllBookmarksDirect() }
+        assertEquals(1, stored.size)
+        assertEquals("bob", stored.single().userId)
+        assertEquals(server.url("/from-bob").toString(), stored.single().url)
+
+        respond = { dead() }
+        runCycle(sweeper(userId = "alice"))
+        assertEquals(setOf("shared-id"), ids())
+        assertTrue(cloudDeleted.isEmpty())
+        assertTrue(requests.isEmpty())
+
+        runCycle(sweeper(userId = "bob"))
+        assertEquals(emptySet<String>(), ids())
+        assertEquals(listOf("shared-id"), cloudDeleted.toList())
+        assertEquals(listOf("HEAD /from-bob", "GET /from-bob"), requests.toList())
     }
 }

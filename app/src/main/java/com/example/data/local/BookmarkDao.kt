@@ -112,20 +112,21 @@ interface BookmarkDao {
     suspend fun deleteBookmarks(ids: List<String>)
 
     /**
-     * The stale-link sweeper's candidates: every row with a URL that [SWEEPABLE_ROW_SQL] allows it
-     * to probe (the sweeper still filters by URL scheme / public host).
+     * The stale-link sweeper's candidates for one signed-in user: every row of that user with a URL
+     * that [SWEEPABLE_ROW_SQL] allows it to probe (the sweeper still filters by URL scheme / public
+     * host). Another user's rows are never selected.
      */
-    @Query("SELECT * FROM bookmarks WHERE url IS NOT NULL AND $SWEEPABLE_ROW_SQL")
-    suspend fun getSweepableBookmarks(): List<BookmarkEntity>
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND url IS NOT NULL AND $SWEEPABLE_ROW_SQL")
+    suspend fun getSweepableBookmarks(userId: String): List<BookmarkEntity>
 
     /**
-     * The stale-link sweeper's delete: removes the row ONLY if it is still the one that was probed
-     * (same [url]) and still satisfies [SWEEPABLE_ROW_SQL] — the very predicate that selected it.
-     * The selection happens minutes before the delete, so this re-checks atomically.
-     * Returns the number of rows removed (0 or 1).
+     * The stale-link sweeper's delete: removes the row ONLY if it belongs to [userId], is still the
+     * one that was probed (same [url]) and still satisfies [SWEEPABLE_ROW_SQL] — the very predicate
+     * that selected it. The selection happens minutes before the delete, so this re-checks atomically.
+     * A different user matches nothing. Returns the number of rows removed (0 or 1).
      */
-    @Query("DELETE FROM bookmarks WHERE id = :id AND url = :url AND $SWEEPABLE_ROW_SQL")
-    suspend fun deleteIfStillSweepable(id: String, url: String): Int
+    @Query("DELETE FROM bookmarks WHERE userId = :userId AND id = :id AND url = :url AND $SWEEPABLE_ROW_SQL")
+    suspend fun deleteIfStillSweepable(id: String, url: String, userId: String): Int
 
     @Query("UPDATE bookmarks SET category = :category WHERE id IN (:ids)")
     suspend fun updateCategoryForIds(ids: List<String>, category: String)

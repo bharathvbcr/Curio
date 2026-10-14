@@ -16,10 +16,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-/** Where the sweep resumes: the id of the last row checked, persisted between cycles. */
+/**
+ * Where the sweep resumes for one signed-in user: the id of the last row that user had checked,
+ * persisted between cycles. A cursor stored for another user must not be visible here — a missing
+ * entry starts that user's cycle at the beginning.
+ */
 interface SweepCursor {
-    fun get(): String?
-    fun set(id: String)
+    fun get(userId: String): String?
+    fun set(userId: String, id: String)
 }
 
 /**
@@ -36,12 +40,13 @@ interface SweepCursor {
  * - it is STILL uncurated and still has the probed URL at the moment of deletion
  *   ([BookmarkDao.deleteIfStillSweepable]), since a cycle can run for minutes.
  *
- * Each cycle checks at most [maxChecksPerCycle] rows, resuming after the id stored in [cursor] and
- * wrapping around, so a large library is covered over successive cycles instead of re-checking the
- * same first rows forever.
+ * Each cycle checks at most [maxChecksPerCycle] rows of [userId] only, resuming after that user's
+ * cursor and wrapping around, so a large library is covered over successive cycles instead of
+ * re-checking the same first rows forever. A blank [userId] checks and deletes nothing.
  */
 class BookmarkLinkSweeper(
     private val dao: BookmarkDao,
+    private val userId: String,
     client: OkHttpClient,
     private val cursor: SweepCursor,
     private val deleteFromCloud: suspend (List<String>) -> Unit,
@@ -71,6 +76,11 @@ class BookmarkLinkSweeper(
         onStart: (Int) -> Unit = {},
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ) {
+        // "" is not "every user". Whitespace-only is the same: select nothing, delete nothing.
+        if (userId.isBlank()) {
+            onStart(0)
+            return
+        }
         val batch = nextBatch()
         onStart(batch.size)
         var lastChecked: String? = null
@@ -84,13 +94,16 @@ class BookmarkLinkSweeper(
                 if (isStopped()) break
                 lastChecked = entry.first.id
                 if (broken) {
-                    // The row was chosen minutes ago; the conditional delete re-checks curation and
-                    // the URL at delete time, so a row edited meanwhile survives (and is not mirrored).
-                    val removed = entry.first.url?.let { dao.deleteIfStillSweepable(entry.first.id, it) } ?: 0
+                    // The row was chosen minutes ago; the conditional delete re-checks the user,
+                    // curation and the URL at delete time, so a row edited meanwhile survives
+                    // (and is not mirrored).
+                    val removed = entry.first.url?.let { dao.deleteIfStillSweepable(entry.first.id, it, userId) } ?: 0
                     if (removed > 0) {
                         Log.w(TAG, "Dead bookmark link (404/410 on HEAD and GET). Removed.")
                         try {
                             deleteFromCloud(listOf(entry.first.id))
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.e(TAG, "Failed to sync link deletion to Firestore: ${e.message}")
                         }
@@ -99,17 +112,18 @@ class BookmarkLinkSweeper(
                 delay(interRequestDelayMs)
             }
         } finally {
-            lastChecked?.let(cursor::set)
+            lastChecked?.let { cursor.set(userId, it) }
         }
     }
 
-    /** The next window of sweepable rows (with their parsed URLs), in id order starting after the cursor. */
+    /** The next window of this user's sweepable rows (with their parsed URLs), in id order after their cursor. */
     private suspend fun nextBatch(): List<Pair<BookmarkEntity, HttpUrl>> {
-        val sweepable = dao.getSweepableBookmarks()
+        if (userId.isBlank()) return emptyList()
+        val sweepable = dao.getSweepableBookmarks(userId)
             .mapNotNull { entity -> sweepableUrl(entity)?.let { entity to it } }
             .sortedBy { it.first.id }
         if (sweepable.isEmpty()) return emptyList()
-        val after = cursor.get()
+        val after = cursor.get(userId)
         val start = if (after == null) 0 else sweepable.indexOfFirst { it.first.id > after }.coerceAtLeast(0)
         return List(minOf(maxChecksPerCycle, sweepable.size)) { sweepable[(start + it) % sweepable.size] }
     }
