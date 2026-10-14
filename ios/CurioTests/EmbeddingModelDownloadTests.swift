@@ -988,4 +988,181 @@ struct EmbeddingModelDownloadTests {
         #expect(ModelDownloadStubURLProtocol.hits("cdn-lfs.huggingface.co") == 1)
         try assertKeepsOriginal(dest: dest, original: original)
     }
+
+    @Test func realHostsWithAPortAndATrailingDotAreFetched() async throws {
+        let rows = [
+            "https://huggingface.co/x",
+            "https://cdn-lfs.huggingface.co:443/model",
+            "https://CDN-LFS.HUGGINGFACE.CO./model",
+        ]
+        let fixture = Data("hf-name-fixture".utf8)
+        ModelDownloadStubURLProtocol.reset()
+        var keysByRaw: [String: [String]] = [:]
+        for raw in rows {
+            let url = try #require(URL(string: raw))
+            #expect(EmbeddingModelManager.allowsModelDownloadURL(url), "\(raw)")
+            let host = try #require(url.host).lowercased()
+            var bare = host
+            while bare.hasSuffix(".") { bare.removeLast() }
+            let keys = host == bare ? [host] : [host, bare]
+            keysByRaw[raw] = keys
+            for key in keys {
+                ModelDownloadStubURLProtocol.serve(key, .bytes(fixture, advertiseLength: true))
+            }
+        }
+        let session = session()
+        defer { session.finishTasksAndInvalidate() }
+        for raw in rows {
+            let keys = try #require(keysByRaw[raw])
+            let (dir, dest) = try scratch()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let before = keys.map { ModelDownloadStubURLProtocol.hits($0) }
+            try await fetch(raw, dest: dest, session: session)
+            let gained = zip(keys, before).reduce(0) { sum, pair in
+                sum + (ModelDownloadStubURLProtocol.hits(pair.0) - pair.1)
+            }
+            #expect(gained == 1, "\(raw)")
+            #expect(try Data(contentsOf: dest) == fixture, "\(raw)")
+            #expect(!exists(dest.appendingPathExtension("part")))
+        }
+    }
+
+    @Test func nonDNSAndLookalikeHostsAreNotRequested() async throws {
+        let original = Data("original-model".utf8)
+        // Percent-encoded ü stays in `URL.host` (a literal ü is rewritten to punycode).
+        let refused = [
+            "https://huggingface.co@evil.example/x",
+            "https://huggingface.co.evil.com/x",
+            "https://evilhuggingface.co/x",
+            "https://.huggingface.co/x",
+            "https://cdn..huggingface.co/x",
+            "http://huggingface.co/x",
+            "https://user:pass@evil.example/x",
+            "https://cdn-lfs.huggingface.co@evil.example/x",
+            "https://cdn%20lfs.huggingface.co/x",
+            "https://evil.example%5C.huggingface.co/x",
+            "https://cdn_lfs.huggingface.co/x",
+            "https://m%C3%BCnchen.huggingface.co/x",
+        ]
+        ModelDownloadStubURLProtocol.reset()
+        for (index, raw) in refused.enumerated() {
+            let source = "adv\(index).huggingface.co"
+            ModelDownloadStubURLProtocol.serve(source, .redirect(raw))
+            if let host = URL(string: raw)?.host?.lowercased() {
+                ModelDownloadStubURLProtocol.serve(host, .bytes(Data("pwned".utf8), advertiseLength: true))
+            }
+        }
+        let session = session()
+        defer { session.finishTasksAndInvalidate() }
+        for (index, raw) in refused.enumerated() {
+            let url = try #require(URL(string: raw), "\(raw)")
+            let host = url.host?.lowercased()
+            #expect(EmbeddingModelManager.allowsModelDownloadURL(url) == false, "\(raw) host=\(host ?? "nil")")
+            let (dir, dest) = try scratch()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try original.write(to: dest)
+            let beforeDirect = host.map { ModelDownloadStubURLProtocol.hits($0) } ?? 0
+            await #expect(throws: (any Error).self) {
+                try await fetch(raw, dest: dest, session: session)
+            }
+            if let host {
+                #expect(ModelDownloadStubURLProtocol.hits(host) == beforeDirect, "direct \(raw)")
+            }
+            try assertKeepsOriginal(dest: dest, original: original)
+
+            let source = "adv\(index).huggingface.co"
+            let (dir2, dest2) = try scratch()
+            defer { try? FileManager.default.removeItem(at: dir2) }
+            try original.write(to: dest2)
+            let beforeRedirect = host.map { ModelDownloadStubURLProtocol.hits($0) } ?? 0
+            await #expect(throws: (any Error).self) {
+                try await fetch("https://\(source)/start", dest: dest2, session: session)
+            }
+            if let host {
+                #expect(ModelDownloadStubURLProtocol.hits(host) == beforeRedirect, "redirect \(raw)")
+            }
+            try assertKeepsOriginal(dest: dest2, original: original)
+        }
+    }
+
+    @Test func hyphenLabelsThatStayUnderTheSuffixDoNotLeaveIt() async throws {
+        let raws = [
+            "https://-cdn.huggingface.co/x",
+            "https://cdn-.huggingface.co/x",
+        ]
+        let fixture = Data("hyphen-fixture".utf8)
+        let original = Data("original-model".utf8)
+        ModelDownloadStubURLProtocol.reset()
+        ModelDownloadStubURLProtocol.serve(
+            "evil.example", .bytes(Data("pwned".utf8), advertiseLength: true)
+        )
+        for raw in raws {
+            let url = try #require(URL(string: raw))
+            let host = try #require(url.host).lowercased()
+            #expect(host.hasSuffix(".huggingface.co"), "\(raw)")
+            ModelDownloadStubURLProtocol.serve(host, .bytes(fixture, advertiseLength: true))
+        }
+        let session = session()
+        defer { session.finishTasksAndInvalidate() }
+        for raw in raws {
+            let url = try #require(URL(string: raw))
+            let host = try #require(url.host).lowercased()
+            let allowed = EmbeddingModelManager.allowsModelDownloadURL(url)
+            print("hyphen-label host=\(host) allowed=\(allowed)")
+            let (dir, dest) = try scratch()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try original.write(to: dest)
+            let before = ModelDownloadStubURLProtocol.hits(host)
+            let beforeEvil = ModelDownloadStubURLProtocol.hits("evil.example")
+            if allowed {
+                try await fetch(raw, dest: dest, session: session)
+                #expect(ModelDownloadStubURLProtocol.hits(host) == before + 1, "\(raw)")
+                #expect(try Data(contentsOf: dest) == fixture, "\(raw)")
+            } else {
+                await #expect(throws: (any Error).self) {
+                    try await fetch(raw, dest: dest, session: session)
+                }
+                #expect(ModelDownloadStubURLProtocol.hits(host) == before, "\(raw)")
+                try assertKeepsOriginal(dest: dest, original: original)
+            }
+            #expect(ModelDownloadStubURLProtocol.hits("evil.example") == beforeEvil, "\(raw)")
+            #expect(!exists(dest.appendingPathExtension("part")))
+        }
+    }
+
+    @Test func aLiteralNonASCIILetterRewrittenToPunycodeDoesNotLeaveTheSuffix() async throws {
+        let raw = "https://münchen.huggingface.co/x"
+        let url = try #require(URL(string: raw))
+        let host = try #require(url.host).lowercased()
+        let allowed = EmbeddingModelManager.allowsModelDownloadURL(url)
+        print("rewritten-idn host=\(host) allowed=\(allowed)")
+        #expect(host.unicodeScalars.allSatisfy { $0.value < 128 }, "\(host)")
+        #expect(host == "huggingface.co" || host.hasSuffix(".huggingface.co"), "\(host)")
+        let fixture = Data("idn-fixture".utf8)
+        let original = Data("original-model".utf8)
+        ModelDownloadStubURLProtocol.reset()
+        ModelDownloadStubURLProtocol.serve(host, .bytes(fixture, advertiseLength: true))
+        ModelDownloadStubURLProtocol.serve(
+            "evil.example", .bytes(Data("pwned".utf8), advertiseLength: true)
+        )
+        let session = session()
+        defer { session.finishTasksAndInvalidate() }
+        let (dir, dest) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try original.write(to: dest)
+        if allowed {
+            try await fetch(raw, dest: dest, session: session)
+            #expect(ModelDownloadStubURLProtocol.hits(host) == 1, "\(raw)")
+            #expect(ModelDownloadStubURLProtocol.hits("evil.example") == 0)
+            #expect(try Data(contentsOf: dest) == fixture)
+        } else {
+            await #expect(throws: (any Error).self) {
+                try await fetch(raw, dest: dest, session: session)
+            }
+            #expect(ModelDownloadStubURLProtocol.hits(host) == 0, "\(raw)")
+            #expect(ModelDownloadStubURLProtocol.hits("evil.example") == 0)
+            try assertKeepsOriginal(dest: dest, original: original)
+        }
+        #expect(!exists(dest.appendingPathExtension("part")))
+    }
 }
