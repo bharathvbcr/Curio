@@ -112,14 +112,19 @@ enum PageTitleFetcher {
         let owned = session == nil
         let session = session ?? makeSession()
         defer { if owned { session.finishTasksAndInvalidate() } }
+        let redirects = RedirectGuard(resolver: resolver, resolveTimeout: resolveTimeout)
+        // A redirect lookup started from the session delegate is not a child of this task.
+        // Cancel it on the way out so a late answer cannot open the next hop.
+        defer { redirects.cancel() }
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue("text/html", forHTTPHeaderField: "Accept")
         do {
-            let (bytes, response) = try await session.bytes(
-                for: request,
-                delegate: RedirectGuard(resolver: resolver, resolveTimeout: resolveTimeout)
-            )
+            let (bytes, response) = try await withTaskCancellationHandler {
+                try await session.bytes(for: request, delegate: redirects)
+            } onCancel: {
+                redirects.cancel()
+            }
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             var data = Data()
             data.reserveCapacity(min(byteCap, 16_384))
@@ -245,14 +250,49 @@ enum PageTitleFetcher {
     }
 
     /// Declines a redirect the fetcher would not have started. The handler is invoked exactly once, off this queue.
+    /// `cancel()` is tied to `title()`: the lookup task is unstructured, so parent cancellation would otherwise miss it.
     private final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+        private struct State: Sendable {
+            var cancelled = false
+            var lookup: Task<Void, Never>?
+        }
+
         private let resolver: any PageHostResolving
         private let resolveTimeout: Duration
+        private let state = Mutex(State())
 
         init(resolver: any PageHostResolving, resolveTimeout: Duration) {
             self.resolver = resolver
             self.resolveTimeout = resolveTimeout
             super.init()
+        }
+
+        /// Idempotent. In-flight redirect resolution stops, and a later answer cannot follow the hop.
+        func cancel() {
+            let lookup = state.withLock { s -> Task<Void, Never>? in
+                s.cancelled = true
+                let lookup = s.lookup
+                s.lookup = nil
+                return lookup
+            }
+            lookup?.cancel()
+        }
+
+        private func track(_ lookup: Task<Void, Never>) {
+            let cancelNow = state.withLock { s -> Bool in
+                if s.cancelled { return true }
+                s.lookup = lookup
+                return false
+            }
+            if cancelNow { lookup.cancel() }
+        }
+
+        /// `true` only when this guard has not been cancelled. Clears the tracked lookup.
+        private func shouldFollow(_ allowed: Bool) -> Bool {
+            state.withLock { s in
+                s.lookup = nil
+                return allowed && !s.cancelled
+            }
         }
 
         func urlSession(
@@ -266,16 +306,22 @@ enum PageTitleFetcher {
                 completionHandler(nil)
                 return
             }
+            if state.withLock({ $0.cancelled }) {
+                completionHandler(nil)
+                return
+            }
             let resolver = resolver
             let resolveTimeout = resolveTimeout
-            Task {
+            let lookup = Task {
                 let allowed = await PageTitleFetcher.addressesAreAllPublic(
                     host: host,
                     resolver: resolver,
                     timeout: resolveTimeout
                 )
-                completionHandler(allowed ? request : nil)
+                let follow = self.shouldFollow(allowed) && !Task.isCancelled
+                completionHandler(follow ? request : nil)
             }
+            track(lookup)
         }
     }
 
