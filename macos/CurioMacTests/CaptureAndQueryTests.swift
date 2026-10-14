@@ -130,6 +130,78 @@ import Testing
         #expect(MacDeskLibrary.existingBookmark(forText: "see https://example.com:8443/a", in: [saved])?.id == "p")
     }
 
+    /// A non-ASCII host scalar has to be a Unicode letter. Alphabetic scalars that are not
+    /// letters (roman numerals, combining marks, U+1F170) are rejected. NUL outside the token,
+    /// U+2028, and U+3000 are boundaries; NUL inside the first token is not.
+    @Test func capturedLinkAttackShape() {
+        let nulBefore = "see \u{0000}https://ok.example/b"
+        let nulInside = "https://bad\u{0000}.example/a https://ok.example/b"
+        let modifier = "https://a\u{02B0}.example/p"
+        let zwj = "https://\u{1F468}\u{200D}\u{1F469}.example/p"
+        let roman = "https://\u{2160}.example/p"
+        let mark = "https://a\u{0345}.example/p"
+        let squared = "https://\u{1F170}.example/p"
+        let querySlash = "https://example.com/a?q=1\\2"
+        let lineSep = "https://ok.example/a\u{2028}https://other.example/b"
+        let head = "\u{1D400}"
+        let host2048 = head + String(repeating: "a", count: 2045) + ".x"
+        let host2049 = head + String(repeating: "a", count: 2046) + ".x"
+        let link2048 = "https://" + host2048 + "/p"
+        let link2049 = "https://" + host2049 + "/z"
+        let oneMb = String(repeating: "x", count: 1_000_000) + " https://ok.example/end"
+        #expect(head.unicodeScalars.count == 1)
+        #expect(head.utf16.count == 2)
+        #expect(host2048.unicodeScalars.count == 2048)
+        #expect(host2048.utf16.count == 2049)
+        #expect(host2049.unicodeScalars.count == 2049)
+        let pairs: [(String, String, String?)] = [
+            ("nul-before", nulBefore, "https://ok.example/b"),
+            ("nul-inside-first", nulInside, nil),
+            ("ipv4-mapped", "https://[::ffff:127.0.0.1]/a", nil),
+            ("empty-zone", "https://[fe80::1%]/a", nil),
+            ("triple-colon", "https://[:::1]/a", nil),
+            ("second-compression", "https://[1::2::3]/a", nil),
+            ("modifier-letter", modifier, modifier),
+            ("zwj-emoji", zwj, nil),
+            ("roman-numeral", roman, nil),
+            ("combining-mark", mark, nil),
+            ("squared-letter", squared, nil),
+            ("port-leading-zero", "https://example.com:0443/a", "https://example.com:0443/a"),
+            ("space-in-host", "https://exam ple.example/a", "https://exam"),
+            ("backslash-after-query", querySlash, querySlash),
+            ("line-separator", lineSep, "https://ok.example/a"),
+            ("ideographic-space", "see\u{3000}https://ok.example/b", "https://ok.example/b"),
+            ("percent40-path", "https://cdn.example/files/a%40b.txt", "https://cdn.example/files/a%40b.txt"),
+            ("percent40-host", "https://a%40b.example/p", nil),
+            ("one-mb", oneMb, "https://ok.example/end"),
+            ("host-2048-scalars", link2048, link2048),
+            ("host-2049-scalars", link2049, nil),
+        ]
+        var failures: [String] = []
+        for (name, input, want) in pairs {
+            let actual = MacDeskLibrary.firstURL(in: input)
+            if actual != want {
+                failures.append("\(name) expected \(shown(want)) actual \(shown(actual))")
+            }
+        }
+        if MacDeskLibrary.firstURL(in: nulInside) == "https://ok.example/b" {
+            failures.append("nul-inside-first used the later link")
+        }
+        if MacDeskLibrary.firstURL(in: nulBefore) == nil {
+            failures.append("nul-before dropped the link")
+        }
+        #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+    }
+
+}
+
+private func shown(_ value: String?) -> String {
+    guard let value else { return "nil" }
+    if value.unicodeScalars.count > 80 {
+        return "len \(value.unicodeScalars.count)"
+    }
+    let scalars = value.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined(separator: " ")
+    return "\(value) [\(scalars)]"
 }
 
 /// Walks parents of this file so the fixture is found without a machine-specific path.

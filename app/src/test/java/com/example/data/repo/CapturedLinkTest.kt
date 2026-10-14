@@ -86,6 +86,72 @@ class CapturedLinkTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
+    /**
+     * A non-ASCII host scalar has to be a Unicode letter. Alphabetic scalars that are not
+     * letters (roman numerals, combining marks, U+1F170) are rejected. NUL outside the token,
+     * U+2028, and U+3000 are boundaries; NUL inside the first token is not.
+     */
+    @Test
+    fun capturedLinkAttackShape() {
+        val nulBefore = "see \u0000https://ok.example/b"
+        val nulInside = "https://bad\u0000.example/a https://ok.example/b"
+        val modifier = "https://a\u02B0.example/p"
+        val zwj = "https://\uD83D\uDC68\u200D\uD83D\uDC69.example/p"
+        val roman = "https://\u2160.example/p"
+        val mark = "https://a\u0345.example/p"
+        val squared = "https://" + String(Character.toChars(0x1F170)) + ".example/p"
+        val querySlash = "https://example.com/a?q=1\\2"
+        val lineSep = "https://ok.example/a\u2028https://other.example/b"
+        val head = String(Character.toChars(0x1D400))
+        val host2048 = head + "a".repeat(2045) + ".x"
+        val host2049 = head + "a".repeat(2046) + ".x"
+        val link2048 = "https://$host2048/p"
+        val link2049 = "https://$host2049/z"
+        val oneMb = "x".repeat(1_000_000) + " https://ok.example/end"
+        assertTrue(head.codePointCount(0, head.length) == 1)
+        assertTrue(head.length == 2)
+        assertTrue(host2048.codePointCount(0, host2048.length) == 2048)
+        assertTrue(host2048.length == 2049)
+        assertTrue(host2049.codePointCount(0, host2049.length) == 2049)
+        val pairs = listOf(
+            Triple("nul-before", nulBefore, "https://ok.example/b"),
+            Triple("nul-inside-first", nulInside, null),
+            Triple("ipv4-mapped", "https://[::ffff:127.0.0.1]/a", null),
+            Triple("empty-zone", "https://[fe80::1%]/a", null),
+            Triple("triple-colon", "https://[:::1]/a", null),
+            Triple("second-compression", "https://[1::2::3]/a", null),
+            Triple("modifier-letter", modifier, modifier),
+            Triple("zwj-emoji", zwj, null),
+            Triple("roman-numeral", roman, null),
+            Triple("combining-mark", mark, null),
+            Triple("squared-letter", squared, null),
+            Triple("port-leading-zero", "https://example.com:0443/a", "https://example.com:0443/a"),
+            Triple("space-in-host", "https://exam ple.example/a", "https://exam"),
+            Triple("backslash-after-query", querySlash, querySlash),
+            Triple("line-separator", lineSep, "https://ok.example/a"),
+            Triple("ideographic-space", "see\u3000https://ok.example/b", "https://ok.example/b"),
+            Triple("percent40-path", "https://cdn.example/files/a%40b.txt", "https://cdn.example/files/a%40b.txt"),
+            Triple("percent40-host", "https://a%40b.example/p", null),
+            Triple("one-mb", oneMb, "https://ok.example/end"),
+            Triple("host-2048-scalars", link2048, link2048),
+            Triple("host-2049-scalars", link2049, null),
+        )
+        val failures = mutableListOf<String>()
+        for ((name, input, want) in pairs) {
+            val actual = firstCapturedLink(input)
+            if (actual != want) {
+                failures += "$name expected ${shown(want)} actual ${shown(actual)}"
+            }
+        }
+        if (firstCapturedLink(nulInside) == "https://ok.example/b") {
+            failures += "nul-inside-first used the later link"
+        }
+        if (firstCapturedLink(nulBefore) == null) {
+            failures += "nul-before dropped the link"
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     private fun fixtureFile(): File {
         val start = System.getProperty("user.dir") ?: error("user.dir is unset")
         var dir = File(start)
@@ -96,5 +162,21 @@ class CapturedLinkTest {
             dir = parent
         }
         return File(start, "ios/CurioTests/Fixtures/captured-urls.txt")
+    }
+
+    private fun shown(value: String?): String {
+        if (value == null) return "nil"
+        if (value.codePointCount(0, value.length) > 80) {
+            return "len ${value.codePointCount(0, value.length)}"
+        }
+        val scalars = StringBuilder()
+        var i = 0
+        while (i < value.length) {
+            val cp = value.codePointAt(i)
+            if (scalars.isNotEmpty()) scalars.append(' ')
+            scalars.append(String.format("U+%04X", cp))
+            i += Character.charCount(cp)
+        }
+        return "$value [$scalars]"
     }
 }
