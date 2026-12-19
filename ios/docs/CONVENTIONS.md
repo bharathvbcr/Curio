@@ -29,15 +29,11 @@ Shared conventions ALL modules MUST follow. These are binding rules; `DESIGN.md`
 
 ## 3. Error model — sealed enums
 
-- **Root error** in `Domain/CurioError.swift`:
-  ```swift
-  enum CurioError: Error { case notSignedIn; case decoding(Error); case unknown(Error?) }
-  ```
-- **Per-domain error enums**, each `Error` (and `LocalizedError` where surfaced to UI/App Intents):
+- **Per-domain error types**, each `Error` (and `LocalizedError` where surfaced to UI/App Intents):
+  - `RateLimitError` (Domain, `Domain/CurioError.swift`, used by Repository): `struct RateLimitError: Error, Equatable { let resetTimeSeconds: Int64 }` — `Int64` to avoid 2038 overflow.
   - `AuthError` (Auth): `.stateMismatch, .cancelled, .missingCode, .exchangeFailed(Error)`.
-  - `RateLimitError` (Domain, used by Repository): `struct RateLimitError: Error { let resetTimeSeconds: Int64 }` — `Int64` to avoid 2038 overflow.
   - `APIError` (Networking): `case http(status: Int, headers: [String:String], body: Data); case transport(URLError); case decoding(Error)`.
-  - `SyncError`, `RepositoryError` (Repository) wrap/forward the above.
+  - `SyncError` (Repository, `Repository/RepositoryError.swift`): generic sync fall-through (`.failed`).
   - `NanoUnavailable` (AI): `enum NanoUnavailable: Error { … }` — caught inside the selector, never surfaced.
 - **Result→throws collapse:** Kotlin `suspend …: Result<Unit>` → Swift `func … async throws` (no return). Kotlin `suspend …: Result<Bookmark>` → `async throws -> Bookmark`. Plain `suspend` (no Result) → `async` (NO throws) — do **not** add throwing to `currentUserId`, `getBookmarkById`, `logout`, DAO reads, etc.
 - **Resilience contract:** all network clients (Arxiv/Crossref/GitHub/HF/Firebase/TokenStore decrypt) and OCR **log + return `nil`/empty/fallback-string instead of throwing**. The ONLY path that surfaces a typed failure to the UI is `AuthRepository.completeLogin` (throws) and `syncBookmarks` (throws `RateLimitError`). Never force-unwrap a network/JSON result.
@@ -84,7 +80,7 @@ Shared conventions ALL modules MUST follow. These are binding rules; `DESIGN.md`
 - **Indices** via `#Index<Model>([...])` declared on the model, matching Room's composite indices (no raw CREATE INDEX). SwiftData recreates them from the model definition.
 - **Defaults** mirror Kotlin defaults exactly (`isOcrScheduled=false`, `isAnalyzed=false`, `referenceCount=1`, `isFavorite=false`, `isPinned=false`, `sortIndex=0`, `count=0` transient on domain).
 - **No relationships / no cascade:** `spaceId` is a loose `String?`, NOT a SwiftData `@Relationship`. Deleting a Space does NOT cascade — the caller manually nulls membership (`clearSpace`) in the same actor op. Do not add a `.cascade` rule.
-- **Migrations:** `VersionedSchema` per Room version (6→11), `SchemaMigrationPlan` with `.lightweight` stages (additive columns with defaults + index declarations). Store file `curio_database` in Application Support. DEBUG: delete-store-and-rebuild on incompatible store; RELEASE: propagate/`fatalError` (never silently wipe).
+- **Migrations:** `VersionedSchema` (`SchemaV11` → `SchemaV12`), `SchemaMigrationPlan` with `.lightweight` stage (additive models/columns with defaults + index declarations). Store file `curio_database` in Application Support. DEBUG: delete-store-and-rebuild on incompatible store; RELEASE: propagate/`fatalError` (never silently wipe).
 - **Search semantics:** Room `LIKE … COLLATE NOCASE` is ASCII-only. Use a non-localized case-insensitive `range(of:options:.caseInsensitive)` over a `FetchDescriptor` + closure filter (NOT `localizedStandardContains`) across `text/title/summary/ocrText` OR'd. `categories` distinct = fetch non-nil → `Set` → sort. `fetchLimit = 200` for `getUnembedded`; `propertiesToFetch` projection for `getIdsAndEmbeddings`.
 - **userId scoping** on nearly every query; device-wide sweeps (`observeAll`, `getAllBookmarksDirect`, `clearAllEmbeddings`) deliberately span all users — keep that distinction.
 

@@ -4,11 +4,10 @@
 //
 //  Ports: app/src/main/java/com/example/ui/CurioComponents.kt
 //         (TagChip, DetailPanel, MarkdownDetailPanel, StatTile,
-//          CurioFallbackCover, FeedIconAction, QuickFilterPill, TypingDots).
+//          CurioFallbackCover, QuickFilterPill, TypingDots).
 //
 //  Reusable feed/detail widgets: chips, pills, panels, tiles, the no-image fallback cover,
-//  the spinning circular feed-icon action, the quick-filter pill with count badge, and the
-//  3-dot typing indicator.
+//  the quick-filter pill with count badge, and the 3-dot typing indicator.
 //
 //  CONVENTIONS §8/§9 (Components):
 //   - uniform press feedback via the shared `.curioPressBounce` ButtonStyle (replaces ripple);
@@ -229,59 +228,6 @@ struct CurioFallbackCover: View {
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1) }
-    }
-}
-
-// MARK: - FeedIconAction
-
-/// Compact circular glass icon button used in the feed control strip. `active` tints it
-/// primary; `spinning` rotates the glyph continuously (sync in progress).
-struct FeedIconAction: View {
-    let systemImage: String
-    let accessibilityLabel: String
-    var active: Bool = false
-    var spinning: Bool = false
-    let onTap: () -> Void
-
-    @Environment(\.curioColors) private var colors
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var angle: Double = 0
-
-    private var tint: Color {
-        active ? colors.primary : colors.onSurface.opacity(0.7)
-    }
-
-    var body: some View {
-        Button(action: onTap) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(tint)
-                .rotationEffect(.degrees(spinning ? angle : 0))
-                .frame(width: 38, height: 38)
-                .background(
-                    (active ? colors.primary.opacity(0.16) : colors.onSurface.opacity(0.06)),
-                    in: Circle()
-                )
-        }
-        .buttonStyle(.curioPressBounce(pressedScale: 0.85))
-        .accessibilityLabel(accessibilityLabel)
-        .onChange(of: spinning) { _, isSpinning in
-            if isSpinning && !reduceMotion {
-                angle = 0
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    angle = 360
-                }
-            } else {
-                withAnimation(.linear(duration: 0)) { angle = 0 }
-            }
-        }
-        .onAppear {
-            if spinning && !reduceMotion {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    angle = 360
-                }
-            }
-        }
     }
 }
 

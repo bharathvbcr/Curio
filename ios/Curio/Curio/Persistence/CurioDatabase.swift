@@ -8,9 +8,8 @@ import os
 /// Mirrors the Android setup point-for-point:
 /// - Store file named **`curio_database`** (same as the Room db name), placed in **Application
 ///   Support** (the iOS analogue of the app's internal database dir).
-/// - The `Schema` carries both `@Model`s (`BookmarkModel`, `SpaceModel`).
-/// - The `CurioMigrationPlan` (v6→v11 lightweight stages) is applied — the analogue of Room's
-///   `.addMigrations(MIGRATION_6_7 … MIGRATION_10_11)`.
+/// - The `Schema` carries the `@Model`s (`BookmarkModel`, `SpaceModel`, `SemanticCacheEntry`).
+/// - The `CurioMigrationPlan` (`SchemaV11` → `SchemaV12` lightweight stage) is applied.
 /// - **DEBUG destructive fallback** (Room `fallbackToDestructiveMigration()` gated on
 ///   `BuildConfig.DEBUG`): on an incompatible store the store file is deleted and rebuilt, matching
 ///   the Android debug-only "wipe and continue" behaviour for fast iteration.
