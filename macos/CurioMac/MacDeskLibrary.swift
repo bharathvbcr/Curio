@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// What the desk is showing. `library` is the whole collection on this Mac.
 enum DeskScope: Hashable, Sendable {
@@ -129,6 +130,151 @@ struct DeskResearchPresentation: Equatable, Sendable {
     }
 }
 
+/// Single-pass counts for all sidebar scopes and every Space badge.
+struct ScopeCounts: Equatable, Sendable {
+    let library: Int
+    let favorites: Int
+    let later: Int
+    let unfiled: Int
+    let annotated: Int
+    let bySpace: [String: Int]
+
+    static let empty = ScopeCounts(
+        library: 0,
+        favorites: 0,
+        later: 0,
+        unfiled: 0,
+        annotated: 0,
+        bySpace: [:]
+    )
+
+    func count(for scope: DeskScope) -> Int {
+        switch scope {
+        case .library: return library
+        case .favorites: return favorites
+        case .later: return later
+        case .unfiled: return unfiled
+        case .annotated: return annotated
+        case .space(let id): return bySpace[id] ?? 0
+        }
+    }
+}
+
+/// Cached, main-actor derived collections for `MacDeskView`.
+/// Recomputes each derived output only when its exact source inputs change,
+/// so unrelated SwiftUI state changes (notes typing, selection, research draft)
+/// trigger zero full-library filter, sort, or count passes.
+@MainActor
+@Observable
+final class MacDeskDerivedState {
+    private(set) var bookmarks: [Bookmark] = []
+    private(set) var spaces: [Space] = []
+    private(set) var scope: DeskScope = .library
+    private(set) var query: String = ""
+    private(set) var sort: DeskSort
+
+    private(set) var visible: [Bookmark] = []
+    private(set) var visibleIds: [String] = []
+    private(set) var orderedSpaces: [Space] = []
+    private(set) var spacesById: [String: Space] = [:]
+    private(set) var scopeCounts: ScopeCounts = .empty
+
+    /// Diagnostic recomputation counters (non-observed) for regression and benchmark tests.
+    @ObservationIgnored private(set) var visibleRecomputeCount: Int = 0
+    @ObservationIgnored private(set) var spacesRecomputeCount: Int = 0
+    @ObservationIgnored private(set) var scopeCountsRecomputeCount: Int = 0
+
+    init(sort: DeskSort = .newest) {
+        self.sort = sort
+    }
+
+    func updateBookmarks(_ next: [Bookmark]) {
+        guard next != bookmarks else { return }
+        bookmarks = next
+        recomputeScopeCounts()
+        recomputeVisible()
+    }
+
+    func updateSpaces(_ next: [Space]) {
+        guard next != spaces else { return }
+        spaces = next
+        recomputeSpaces()
+    }
+
+    func updateScope(_ next: DeskScope) {
+        guard next != scope else { return }
+        scope = next
+        recomputeVisible()
+    }
+
+    func updateQuery(_ next: String) {
+        guard next != query else { return }
+        query = next
+        recomputeVisible()
+    }
+
+    func updateSort(_ next: DeskSort) {
+        guard next != sort else { return }
+        sort = next
+        recomputeVisible()
+    }
+
+    func update(
+        bookmarks: [Bookmark]? = nil,
+        spaces: [Space]? = nil,
+        scope: DeskScope? = nil,
+        query: String? = nil,
+        sort: DeskSort? = nil
+    ) {
+        var bookmarksChanged = false
+        var spacesChanged = false
+        var filterOrSortChanged = false
+
+        if let bookmarks, bookmarks != self.bookmarks {
+            self.bookmarks = bookmarks
+            bookmarksChanged = true
+        }
+        if let spaces, spaces != self.spaces {
+            self.spaces = spaces
+            spacesChanged = true
+        }
+        if let scope, scope != self.scope {
+            self.scope = scope
+            filterOrSortChanged = true
+        }
+        if let query, query != self.query {
+            self.query = query
+            filterOrSortChanged = true
+        }
+        if let sort, sort != self.sort {
+            self.sort = sort
+            filterOrSortChanged = true
+        }
+
+        if bookmarksChanged { recomputeScopeCounts() }
+        if spacesChanged { recomputeSpaces() }
+        if bookmarksChanged || filterOrSortChanged { recomputeVisible() }
+    }
+
+    private func recomputeVisible() {
+        visibleRecomputeCount += 1
+        let next = MacDeskLibrary.visible(bookmarks, scope: scope, query: query, sort: sort)
+        visible = next
+        visibleIds = next.map(\.id)
+    }
+
+    private func recomputeSpaces() {
+        spacesRecomputeCount += 1
+        orderedSpaces = MacDeskLibrary.orderedSpaces(spaces)
+        spacesById = MacDeskLibrary.spacesById(spaces)
+    }
+
+    private func recomputeScopeCounts() {
+        scopeCountsRecomputeCount += 1
+        scopeCounts = MacDeskLibrary.scopeCounts(bookmarks)
+    }
+}
+
 /// Sorting, search, and labels for the Mac desk. Category is never part of a label:
 /// it only seeds Spaces and must not appear in the UI.
 enum MacDeskLibrary {
@@ -201,6 +347,38 @@ enum MacDeskLibrary {
         }
     }
 
+    /// Computes all five sidebar scope counts and every Space badge count in a single `O(N)` pass.
+    static func scopeCounts(_ bookmarks: [Bookmark]) -> ScopeCounts {
+        var favorites = 0
+        var later = 0
+        var unfiled = 0
+        var annotated = 0
+        var bySpace: [String: Int] = [:]
+        for bookmark in bookmarks {
+            if bookmark.isFavorite { favorites += 1 }
+            if bookmark.isSavedForLater { later += 1 }
+            if let sid = bookmark.spaceId {
+                bySpace[sid, default: 0] += 1
+            } else {
+                unfiled += 1
+            }
+            if nonempty(bookmark.notes) != nil { annotated += 1 }
+        }
+        return ScopeCounts(
+            library: bookmarks.count,
+            favorites: favorites,
+            later: later,
+            unfiled: unfiled,
+            annotated: annotated,
+            bySpace: bySpace
+        )
+    }
+
+    /// Indexes spaces by id for `O(1)` row lookups, preserving first-seen order on duplicate ids.
+    static func spacesById(_ spaces: [Space]) -> [String: Space] {
+        Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// Pinned spaces float, then manual order, then name. Equal names break ties by id
     /// so the sidebar does not reorder itself between reloads.
     static func orderedSpaces(_ spaces: [Space]) -> [Space] {
@@ -225,10 +403,29 @@ enum MacDeskLibrary {
         }
     }
 
+    static func scopeTitle(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "All Bookmarks"
+        case .favorites: return "Favorites"
+        case .later: return "Read Later"
+        case .unfiled: return "Unfiled"
+        case .annotated: return "With Notes"
+        case .space(let id):
+            return spacesById[id]?.name ?? "Space"
+        }
+    }
+
     static func scopePhrase(_ scope: DeskScope, spaces: [Space]) -> String {
         switch scope {
         case .library: return "the library"
         default: return scopeTitle(scope, spaces: spaces)
+        }
+    }
+
+    static func scopePhrase(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "the library"
+        default: return scopeTitle(scope, spacesById: spacesById)
         }
     }
 
@@ -241,6 +438,18 @@ enum MacDeskLibrary {
         case .annotated: return "note.text"
         case .space(let id):
             return spaceIcon(spaces.first { $0.id == id }?.icon)
+        }
+    }
+
+    static func scopeSymbol(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "books.vertical.fill"
+        case .favorites: return "star.fill"
+        case .later: return "bookmark.fill"
+        case .unfiled: return "tray"
+        case .annotated: return "note.text"
+        case .space(let id):
+            return spaceIcon(spacesById[id]?.icon)
         }
     }
 
@@ -348,11 +557,13 @@ enum MacDeskLibrary {
     }
 
     static func librarySummary(bookmarks: [Bookmark], spaces: [Space]) -> String {
-        let saved = bookmarks.count
+        librarySummary(scopeCounts: scopeCounts(bookmarks), spaceCount: spaces.count)
+    }
+
+    static func librarySummary(scopeCounts: ScopeCounts, spaceCount: Int) -> String {
+        let saved = scopeCounts.library
         let noun = saved == 1 ? "bookmark" : "bookmarks"
-        let starred = bookmarks.filter(\.isFavorite).count
-        let later = bookmarks.filter(\.isSavedForLater).count
-        return "\(saved) \(noun) · \(starred) starred · \(later) to read · \(spaces.count) spaces"
+        return "\(saved) \(noun) · \(scopeCounts.favorites) starred · \(scopeCounts.later) to read · \(spaceCount) spaces"
     }
 
     static func nonempty(_ raw: String?) -> String? {

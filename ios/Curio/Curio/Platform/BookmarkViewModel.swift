@@ -206,7 +206,8 @@ final class BookmarkViewModel {
         embeddingService: embeddingService,
         repository: repository,
         rawBookmarks: { [weak self] in self?.rawBookmarks ?? [] },
-        currentUserId: { [weak self] in self?.userId }
+        currentUserId: { [weak self] in self?.userId },
+        onFilterChange: { [weak self] in self?.recomputeBookmarks() }
     )
     @ObservationIgnored private let curationController: CurationController
     @ObservationIgnored private lazy var digestController = DigestController(
@@ -394,11 +395,31 @@ final class BookmarkViewModel {
         self.chronosFlowInstalled = ChronosFlowBridge.isAvailable()
     }
 
-    // MARK: - Derived state (computed; recomputed from source arrays + controller input)
+    // MARK: - Derived state (cached stored properties; invalidated only when exact inputs change)
 
     /// The displayed, filtered feed. **Verbatim** port of the Kotlin 5-input `combine` filter
     /// (CONVENTIONS §4 "the 5-input feed filter predicate is ported verbatim").
-    var bookmarks: [Bookmark] {
+    private(set) var bookmarks: [Bookmark] = []
+
+    /// User-created Spaces with live membership counts, newest first. Port of the Kotlin
+    /// `combine(getSpacesFlow(uid), rawBookmarks)` mapping (`groupingBy { it.spaceId }.eachCount()`).
+    private(set) var spaces: [Space] = []
+
+    /// Aggregated library statistics. Port of the Kotlin `rawBookmarks.map { … CurioStats(...) }`.
+    private(set) var stats: CurioStats = CurioStats()
+
+    /// A small rotating set of older, not-yet-starred saves with a source link — items worth
+    /// revisiting. Oldest-first; `shuffleRediscover` rotates the window. Port of `rediscoverPicks`.
+    private(set) var rediscoverPicks: [Bookmark] = []
+
+    /// Diagnostic recomputation counters (non-observed) for regression and benchmark tests.
+    @ObservationIgnored private(set) var bookmarksRecomputeCount: Int = 0
+    @ObservationIgnored private(set) var spacesRecomputeCount: Int = 0
+    @ObservationIgnored private(set) var statsRecomputeCount: Int = 0
+    @ObservationIgnored private(set) var rediscoverPicksRecomputeCount: Int = 0
+
+    private func recomputeBookmarks() {
+        bookmarksRecomputeCount += 1
         let list = rawBookmarks
         let query = searchController.searchQuery
         let category = searchController.selectedCategory
@@ -410,7 +431,7 @@ final class BookmarkViewModel {
         let spaceId = searchController.selectedSpaceId
 
         let base = (mode == .semantic && !query.isBlankVM) ? semanticList : list
-        return base.filter { item in
+        bookmarks = base.filter { item in
             let matchQuery = mode == .semantic || query.isBlankVM ||
                 item.text.containsCI(query) ||
                 (item.title?.containsCI(query) ?? false) ||
@@ -447,15 +468,17 @@ final class BookmarkViewModel {
         }
     }
 
-    /// User-created Spaces with live membership counts, newest first. Port of the Kotlin
-    /// `combine(getSpacesFlow(uid), rawBookmarks)` mapping (`groupingBy { it.spaceId }.eachCount()`).
-    var spaces: [Space] {
-        if userId == nil { return [] }
+    private func recomputeSpaces() {
+        spacesRecomputeCount += 1
+        if userId == nil {
+            spaces = []
+            return
+        }
         var counts: [String: Int] = [:]
         for b in rawBookmarks {
             if let sid = b.spaceId { counts[sid, default: 0] += 1 }
         }
-        return rawSpaces.map { space in
+        spaces = rawSpaces.map { space in
             Space(
                 id: space.id, userId: space.userId, name: space.name, color: space.color,
                 icon: space.icon, createdAt: space.createdAt, count: counts[space.id] ?? 0,
@@ -465,15 +488,15 @@ final class BookmarkViewModel {
         }
     }
 
-    /// Aggregated library statistics. Port of the Kotlin `rawBookmarks.map { … CurioStats(...) }`.
-    var stats: CurioStats {
+    private func recomputeStats() {
+        statsRecomputeCount += 1
         let list = rawBookmarks
-        let curated = list.count { $0.isAnalyzed }
-        let ocr = list.count { !($0.ocrText?.isBlankVM ?? true) }
-        let withSource = list.count { $0.sourceType != nil }
-        let deepAnalyzed = list.count { $0.isDeepAnalyzed }
-        let favorites = list.count { $0.isFavorite }
-        let readLater = list.count { $0.isSavedForLater }
+        var curated = 0
+        var ocr = 0
+        var withSource = 0
+        var deepAnalyzed = 0
+        var favorites = 0
+        var readLater = 0
         var counts: [String: Int] = [:]
         // `tagsMap` mirrors Kotlin `mutableMapOf` (a LinkedHashMap — **insertion-ordered**). The order
         // is load-bearing: `sortedByDescending` is a *stable* sort, so tied tag counts keep first-seen
@@ -482,6 +505,12 @@ final class BookmarkViewModel {
         var tagsMap: [String: Int] = [:]
         var tagOrder: [String] = []
         for item in list {
+            if item.isAnalyzed { curated += 1 }
+            if !(item.ocrText?.isBlankVM ?? true) { ocr += 1 }
+            if item.sourceType != nil { withSource += 1 }
+            if item.isDeepAnalyzed { deepAnalyzed += 1 }
+            if item.isFavorite { favorites += 1 }
+            if item.isSavedForLater { readLater += 1 }
             if let cat = item.category?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
                 counts[cat, default: 0] += 1
             }
@@ -501,32 +530,37 @@ final class BookmarkViewModel {
                 if ca != cb { return ca > cb }
                 return a.offset < b.offset
             }
-            .map { ($0.element, tagsMap[$0.element] ?? 0) }
             .prefix(8)
-        return CurioStats(
+            .map { ($0.element, tagsMap[$0.element] ?? 0) }
+        stats = CurioStats(
             totalCount: list.count, curatedCount: curated, ocrCount: ocr,
-            categoryCounts: counts, topTags: Array(topTags),
+            categoryCounts: counts, topTags: topTags,
             sourceCount: withSource, deepAnalyzedCount: deepAnalyzed,
             favoriteCount: favorites, readLaterCount: readLater
         )
     }
 
-    /// A small rotating set of older, not-yet-starred saves with a source link — items worth
-    /// revisiting. Oldest-first; `shuffleRediscover` rotates the window. Port of `rediscoverPicks`.
-    var rediscoverPicks: [Bookmark] {
+    private func recomputeRediscoverPicks() {
+        rediscoverPicksRecomputeCount += 1
         let cutoff = Self.nowMillis() - Self.rediscoverMinAgeMs
         let candidates = rawBookmarks
             .filter { !$0.isFavorite && !($0.url?.isBlankVM ?? true) && $0.createdAt <= cutoff }
             .sorted { $0.createdAt < $1.createdAt }
-        if candidates.isEmpty { return [] }
+        if candidates.isEmpty {
+            rediscoverPicks = []
+            return
+        }
         let start = rediscoverOffset % candidates.count
-        return (0..<min(Self.rediscoverBatch, candidates.count)).map {
+        rediscoverPicks = (0..<min(Self.rediscoverBatch, candidates.count)).map {
             candidates[(start + $0) % candidates.count]
         }
     }
 
     /// Rotates to the next batch of rediscovery picks. Port of `shuffleRediscover`.
-    func shuffleRediscover() { rediscoverOffset += Self.rediscoverBatch }
+    func shuffleRediscover() {
+        rediscoverOffset += Self.rediscoverBatch
+        recomputeRediscoverPicks()
+    }
 
     // MARK: - Embedding model management
 
@@ -858,6 +892,7 @@ final class BookmarkViewModel {
 
     func setUserId(_ userId: String) {
         self.userId = userId
+        recomputeSpaces()
         // (Re)subscribe the eager bookmarks + spaces streams for this user.
         subscribeStreams(userId: userId)
 
@@ -1460,14 +1495,21 @@ final class BookmarkViewModel {
         rawBookmarksCancellable = repository.getBookmarksFlow(userId: userId)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in
-                self?.rawBookmarks = list
-                self?.pruneStaleSuggestions()
+                guard let self else { return }
+                self.rawBookmarks = list
+                self.recomputeBookmarks()
+                self.recomputeSpaces()
+                self.recomputeStats()
+                self.recomputeRediscoverPicks()
+                self.pruneStaleSuggestions()
             }
         spacesCancellable = repository.getSpacesFlow(userId: userId)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in
-                self?.rawSpaces = list
-                self?.pruneStaleSuggestions()
+                guard let self else { return }
+                self.rawSpaces = list
+                self.recomputeSpaces()
+                self.pruneStaleSuggestions()
             }
     }
 
@@ -1537,14 +1579,5 @@ private extension String {
     /// Mirrors Kotlin `equals(other, ignoreCase = true)`.
     func caseInsensitiveEquals(_ other: String) -> Bool {
         compare(other, options: .caseInsensitive) == .orderedSame
-    }
-}
-
-// MARK: - Count-by-predicate helper
-
-private extension Array {
-    /// Mirrors Kotlin `Iterable.count { predicate }`.
-    func count(_ predicate: (Element) -> Bool) -> Int {
-        reduce(0) { predicate($1) ? $0 + 1 : $0 }
     }
 }
