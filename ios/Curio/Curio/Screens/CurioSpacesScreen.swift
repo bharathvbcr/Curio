@@ -22,8 +22,8 @@
 //    `Color` ONLY here at the UI boundary via `Color(packedARGB:)`. The `spacePalette` longs are
 //    stored as `Int64` and unpacked the same way.
 //  - §8 "Glass": every surface uses `glassSurface(tier:shape:tint:borderColor:)`; the dialogs use the
-//    shared `SlideUpCard` (a `.sheet` detented to 92%); in-card Cancel/confirm route through
-//    `@Environment(\.slideUpDismiss)`.
+//    shared `SlideUpCard` (a `.sheet` detented to 92%); in-card Cancel routes through native
+//    `@Environment(\.dismiss)`.
 //  - §8 "Motion": taps use `Button { }.buttonStyle(.curioPressBounce)` (the `pressBounce` analogue),
 //    selection pops use `.bounceScale(active:)` (the non-hit-testing `bounceScale`).
 //  - Every user-facing string, testTag (→ `.accessibilityIdentifier`), and contentDescription
@@ -467,7 +467,7 @@ struct SpaceEditorDialog: View {
     let tier: GlassTier
     let onConfirm: (_ name: String, _ color: Int64, _ icon: String, _ description: String, _ rules: SpaceRules, _ isPinned: Bool) -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     // Editor state, seeded from `existing` (Compose `remember { mutableStateOf(existing?…) }`).
@@ -621,7 +621,7 @@ struct SpaceEditorDialog: View {
 
             // Cancel / Create-or-Save actions.
             HStack(spacing: 12) {
-                Button { dismissCard() } label: {
+                Button { dismiss() } label: {
                     Text("CANCEL")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
@@ -875,7 +875,7 @@ struct DeleteSpaceDialog: View {
     let tier: GlassTier
     let onConfirm: () -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     /// `"Delete \"{name}\"? The {n} bookmark[s] inside stay in your library — they're just unfiled
@@ -901,7 +901,7 @@ struct DeleteSpaceDialog: View {
                 .foregroundStyle(colors.onSurface.opacity(0.7))
 
             HStack(spacing: 12) {
-                Button { dismissCard() } label: {
+                Button { dismiss() } label: {
                     Text("CANCEL")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))

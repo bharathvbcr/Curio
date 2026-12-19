@@ -166,6 +166,7 @@ struct BookmarkApp: View {
                             bookmarkViewModel.runAiAnalysis(newBookmark)
                         }
                     }
+                    showInputForm = false
                 },
                 onRequestPreview: { text, completion in
                     bookmarkViewModel.getInstantSummaryPreview(text: text) { preview in
