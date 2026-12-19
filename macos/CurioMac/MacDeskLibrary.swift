@@ -65,17 +65,88 @@ enum DeskExportFormat: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// How a research result is shown. A failed call keeps the sentence and drops the raw payload
-/// when that payload is an id list rather than something a person can read.
+/// Tabs in the macOS Settings window.
+enum MacSettingsTab: String, Hashable, Sendable {
+    case research
+    case agent
+}
+
+/// Targeted recovery action offered inline next to a setup failure in `DeskResearchCard`.
+enum DeskResearchRecoveryAction: Equatable, Sendable {
+    case configureXaiKey
+    case installEmbeddingModel
+    case indexLibrary
+    case enableLiveWebResearch
+
+    var buttonTitle: String {
+        switch self {
+        case .configureXaiKey: return "Add xAI Key…"
+        case .installEmbeddingModel: return "Download Model…"
+        case .indexLibrary: return "Index Library…"
+        case .enableLiveWebResearch: return "Enable Live Web Research"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .configureXaiKey: return "key"
+        case .installEmbeddingModel: return "arrow.down.circle"
+        case .indexLibrary: return "sparkles"
+        case .enableLiveWebResearch: return "globe"
+        }
+    }
+
+    var accessibilitySuffix: String {
+        switch self {
+        case .configureXaiKey: return "xai_key"
+        case .installEmbeddingModel: return "embedding_model"
+        case .indexLibrary: return "index_library"
+        case .enableLiveWebResearch: return "live_web"
+        }
+    }
+
+    var settingsTab: MacSettingsTab {
+        switch self {
+        case .configureXaiKey, .installEmbeddingModel, .indexLibrary, .enableLiveWebResearch:
+            return .research
+        }
+    }
+
+    static func forFailure(_ code: AgentFailure?) -> DeskResearchRecoveryAction? {
+        guard let code else { return nil }
+        switch code {
+        case .keyMissing:
+            return .configureXaiKey
+        case .embeddingModelMissing:
+            return .installEmbeddingModel
+        case .indexEmpty:
+            return .indexLibrary
+        case .privateMode:
+            return .enableLiveWebResearch
+        case .notSignedIn, .writesDisabled, .contextExceeded, .appUnavailable,
+             .citationRejected, .modelUnavailable, .accessDisabled, .badToken,
+             .unknownTool, .notFound, .invalidArguments:
+            return nil
+        }
+    }
+}
+
+/// How a research result is shown. A failed call keeps the sentence and structured failure code,
+/// and drops the raw payload when that payload is an id list rather than something readable.
 struct DeskResearchPresentation: Equatable, Sendable {
     var answer: String
     var caveats: String
     var readingList: [String]
     var citations: [String]
     var failure: String?
+    var failureCode: AgentFailure? = nil
 
     var hasBody: Bool {
         !answer.isEmpty || !caveats.isEmpty || !readingList.isEmpty || !citations.isEmpty
+    }
+
+    var recoveryAction: DeskResearchRecoveryAction? {
+        DeskResearchRecoveryAction.forFailure(failureCode)
     }
 
     static func from(ok: Bool, code: String?, payload: String) -> DeskResearchPresentation {
@@ -85,7 +156,8 @@ struct DeskResearchPresentation: Equatable, Sendable {
                 caveats: trimmed(brief.caveats),
                 readingList: brief.readingList.map(trimmed).filter { !$0.isEmpty },
                 citations: brief.citationURLs.map(trimmed).filter { !$0.isEmpty },
-                failure: nil
+                failure: nil,
+                failureCode: nil
             )
         }
         return DeskResearchPresentation(
@@ -93,7 +165,8 @@ struct DeskResearchPresentation: Equatable, Sendable {
             caveats: "",
             readingList: [],
             citations: [],
-            failure: failureMessage(code: code, payload: payload)
+            failure: failureMessage(code: code, payload: payload),
+            failureCode: code.flatMap(AgentFailure.init(rawValue:))
         )
     }
 

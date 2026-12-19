@@ -60,6 +60,7 @@ actor EmbeddingIndexer {
     ///   embed iteration so the loop breaks promptly when the BGTask expires.
     @discardableResult
     func run(
+        includeUnanalyzed: Bool = false,
         isStopped: @Sendable () -> Bool = { false },
         onProgress: @Sendable (Int, Int) -> Void = { _, _ in }
     ) async -> IndexResult {
@@ -80,7 +81,9 @@ actor EmbeddingIndexer {
                 return .success
             }
 
-            let pending = await bookmarkRepository.getUnembeddedAnalyzed(userId: userId)
+            let pending = includeUnanalyzed
+                ? await bookmarkRepository.getAllUnembedded(userId: userId)
+                : await bookmarkRepository.getUnembeddedAnalyzed(userId: userId)
             if pending.isEmpty {
                 Self.logger.debug("No unembedded bookmarks — index up to date")
                 return .success
