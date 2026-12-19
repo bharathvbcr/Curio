@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftData
 import Testing
@@ -247,5 +248,234 @@ struct RepositorySyncTests {
             }
             #expect(SyncMockURLProtocol.bookmarkRequests.count == 1)
         }
+    }
+}
+
+// MARK: - Batch writes, cloud deletes, and multi-user notifications
+
+/// Spy `BookmarkCloudMirror` that records every `deleteBookmarks(ids:)` batch call so tests can
+/// assert single-batch cloud deletion without touching Firebase.
+private actor RecordingBookmarkCloudMirror: BookmarkCloudMirror {
+    private(set) var deleteBatches: [[String]] = []
+
+    func pushBookmark(userId: String, bookmark: Bookmark) async {}
+    func pushBookmarks(userId: String, bookmarks: [Bookmark]) async {}
+    func pullBookmarks(userId: String) async -> [Bookmark] { [] }
+
+    func deleteBookmarks(ids: [String]) async {
+        deleteBatches.append(ids)
+    }
+}
+
+/// Thread-safe box for capturing Combine `sink` emissions under Swift 6 strict concurrency.
+private final class LockedEmissions<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [T] = []
+
+    func append(_ value: T) {
+        lock.withLock { values.append(value) }
+    }
+
+    var snapshot: [T] {
+        lock.withLock { values }
+    }
+}
+
+@Suite("BookmarkRepository batch writes and notifications")
+struct RepositoryBatchAndNotificationTests {
+
+    private let store: BookmarkStore
+    private let spaceStore: SpaceStore
+    private let cloudMirror: RecordingBookmarkCloudMirror
+    private let repo: BookmarkRepositoryImpl
+
+    init() throws {
+        let schema = Schema([BookmarkModel.self, SpaceModel.self])
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        store = BookmarkStore(modelContainer: container)
+        spaceStore = SpaceStore(modelContainer: container)
+        cloudMirror = RecordingBookmarkCloudMirror()
+
+        let session = URLSession(configuration: .ephemeral)
+        let http = HTTPClient(primarySession: session, metadataSession: session)
+        let baseURL = URL(string: "https://mock.test/")!
+
+        repo = BookmarkRepositoryImpl(
+            api: XBookmarksApiClient(http: http, baseURL: baseURL),
+            store: store,
+            spaceStore: spaceStore,
+            tokenStore: TokenStore(),
+            firebaseSyncManager: cloudMirror,
+            authApi: XAuthApiClient(http: http, baseURL: baseURL)
+        )
+    }
+
+    private func waitUntil(
+        timeoutMs: Int = 5_000,
+        condition: () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    @Test("deleteBookmarks issues 1 cloud delete batch with all resolved IDs and notifies affected users")
+    func deleteBookmarksIssuesSingleCloudBatch() async {
+        let bookmarks = [
+            Bookmark(id: "b1", text: "alpha", createdAt: 1, userId: "u1", ocrText: "ocr alpha"),
+            Bookmark(id: "b2", text: "beta", createdAt: 2, userId: "u1", ocrText: "ocr beta"),
+            Bookmark(id: "b3", text: "gamma", createdAt: 3, userId: "u2", ocrText: "ocr gamma"),
+            Bookmark(id: "b4", text: "keep", createdAt: 4, userId: "u1")
+        ]
+        await store.insertBookmarks(bookmarks)
+
+        let u1Emissions = LockedEmissions<[Bookmark]>()
+        let u2Emissions = LockedEmissions<[Bookmark]>()
+        var cancellables: Set<AnyCancellable> = []
+        repo.getBookmarksFlow(userId: "u1")
+            .sink { u1Emissions.append($0) }
+            .store(in: &cancellables)
+        repo.getBookmarksFlow(userId: "u2")
+            .sink { u2Emissions.append($0) }
+            .store(in: &cancellables)
+
+        // Wait for initial async stream seeds before mutating.
+        let seeded = await waitUntil {
+            u1Emissions.snapshot.last?.count == 3 && u2Emissions.snapshot.last?.count == 1
+        }
+        #expect(seeded)
+
+        await repo.deleteBookmarks(ids: ["b1", "b2", "b3", "missing_id"])
+
+        let cloudCalled = await waitUntil {
+            await cloudMirror.deleteBatches.count == 1
+        }
+        #expect(cloudCalled)
+
+        let batches = await cloudMirror.deleteBatches
+        #expect(batches.count == 1)
+        #expect(batches.first.map(Set.init) == Set(["b1", "b2", "b3"]))
+
+        let remainingU1 = await store.getBookmarks(userId: "u1")
+        let remainingU2 = await store.getBookmarks(userId: "u2")
+        #expect(remainingU1.map(\.id) == ["b4"])
+        #expect(remainingU2.isEmpty)
+
+        let streamsUpdated = await waitUntil {
+            u1Emissions.snapshot.last?.map(\.id) == ["b4"]
+                && u2Emissions.snapshot.last?.isEmpty == true
+        }
+        #expect(streamsUpdated)
+
+        withExtendedLifetime(cancellables) {}
+        await repo.close()
+    }
+
+    @Test("notifyChange(forBookmarkIds:) notifies every affected user stream")
+    func notifyChangeForBookmarkIdsNotifiesAllAffectedUsers() async {
+        await store.insertBookmarks([
+            Bookmark(id: "n1", text: "one", createdAt: 1, userId: "u1", category: "old"),
+            Bookmark(id: "n2", text: "two", createdAt: 2, userId: "u2", category: "old"),
+            Bookmark(id: "n3", text: "three", createdAt: 3, userId: "u3", category: "old")
+        ])
+
+        let u1Emissions = LockedEmissions<[Bookmark]>()
+        let u2Emissions = LockedEmissions<[Bookmark]>()
+        let u3Emissions = LockedEmissions<[Bookmark]>()
+        var cancellables: Set<AnyCancellable> = []
+        repo.getBookmarksFlow(userId: "u1")
+            .sink { u1Emissions.append($0) }
+            .store(in: &cancellables)
+        repo.getBookmarksFlow(userId: "u2")
+            .sink { u2Emissions.append($0) }
+            .store(in: &cancellables)
+        repo.getBookmarksFlow(userId: "u3")
+            .sink { u3Emissions.append($0) }
+            .store(in: &cancellables)
+
+        let seeded = await waitUntil {
+            u1Emissions.snapshot.last?.count == 1
+                && u2Emissions.snapshot.last?.count == 1
+                && u3Emissions.snapshot.last?.count == 1
+        }
+        #expect(seeded)
+
+        // updateCategoryForIds triggers notifyChange(forBookmarkIds:) across u1 and u2 (not u3).
+        await repo.updateCategoryForIds(ids: ["n1", "n2", "missing_id"], category: "new_cat")
+
+        let notified = await waitUntil {
+            u1Emissions.snapshot.last?.first?.category == "new_cat"
+                && u2Emissions.snapshot.last?.first?.category == "new_cat"
+        }
+        #expect(notified)
+        #expect(u3Emissions.snapshot.last?.first?.category == "old")
+
+        withExtendedLifetime(cancellables) {}
+        await repo.close()
+    }
+
+    @Test("applyRulesToLibrary and deleteBookmarks handle 1,000 bookmarks across 20 Smart Spaces in batched calls")
+    func batchRuleFilingAndDeleteAtScale() async {
+        let userId = "scale_user"
+        let spaceCount = 20
+        let bookmarkCount = 1_000
+
+        for s in 0..<spaceCount {
+            let space = Space(
+                id: "space_\(s)",
+                userId: userId,
+                name: "Topic \(s)",
+                color: 0xFF1E88E5,
+                icon: "folder",
+                createdAt: Int64(s),
+                rules: SpaceRules(
+                    match: .ANY,
+                    autoFile: true,
+                    rules: [SpaceRule(field: .KEYWORD, op: .CONTAINS, value: "topic_\(s)_token")]
+                )
+            )
+            await spaceStore.upsertSpace(space)
+        }
+
+        let bookmarks = (0..<bookmarkCount).map { i in
+            let bucket = i % spaceCount
+            return Bookmark(
+                id: "scale_\(i)",
+                text: "Bookmark \(i) covering topic_\(bucket)_token with detailed notes",
+                createdAt: Int64(i),
+                userId: userId,
+                ocrText: "OCR payload for item \(i) topic_\(bucket)_token"
+            )
+        }
+        await store.insertBookmarks(bookmarks)
+
+        let filed = await repo.applyRulesToLibrary(userId: userId)
+        #expect(filed == bookmarkCount)
+
+        let storedById = Dictionary(
+            uniqueKeysWithValues: await store.getBookmarks(userId: userId).map { ($0.id, $0) }
+        )
+        #expect(storedById.count == bookmarkCount)
+        for i in 0..<bookmarkCount {
+            #expect(storedById["scale_\(i)"]?.spaceId == "space_\(i % spaceCount)")
+        }
+
+        let allIds = (0..<bookmarkCount).map { "scale_\($0)" }
+        await repo.deleteBookmarks(ids: allIds)
+
+        let cloudDeleted = await waitUntil {
+            await cloudMirror.deleteBatches.count == 1
+        }
+        #expect(cloudDeleted)
+        let batches = await cloudMirror.deleteBatches
+        #expect(batches.count == 1)
+        #expect(batches.first?.count == bookmarkCount)
+        #expect(await store.getBookmarks(userId: userId).isEmpty)
+
+        await repo.close()
     }
 }
