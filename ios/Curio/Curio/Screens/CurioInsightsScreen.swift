@@ -568,8 +568,8 @@ private struct RediscoverCard: View {
 
     /// `b.sourceTitle?.takeIf { it.isNotBlank() } ?: b.title?.takeIf { it.isNotBlank() } ?: b.text.take(80).trim()`.
     private func rediscoverTitle(_ b: Bookmark) -> String {
-        if let st = b.sourceTitle, !st.isBlankInsights { return st }
-        if let t = b.title, !t.isBlankInsights { return t }
+        if let st = b.sourceTitle, !st.isBlank { return st }
+        if let t = b.title, !t.isBlank { return t }
         // CONVENTIONS §10 char-count: Kotlin `take(80)` is UTF-16 code units; `prefix(80)` on Character
         // is acceptable for this short, non-byte-sensitive snippet.
         return String(b.text.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -659,12 +659,4 @@ private struct InsightsFlowLayout: Layout {
             rowHeight = max(rowHeight, size.height)
         }
     }
-}
-
-// MARK: - String.isBlank parity
-
-private extension String {
-    /// Kotlin `String.isBlank()`: empty or whitespace-only. Named distinctly to avoid colliding with
-    /// blank helpers in sibling files.
-    var isBlankInsights: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

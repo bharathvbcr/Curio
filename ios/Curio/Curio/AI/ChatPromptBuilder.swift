@@ -48,17 +48,17 @@ enum ChatPromptBuilder {
                 // Kotlin: b.sourceTitle ?: b.title ?: "Untitled"
                 let titleLine = b.sourceTitle ?? b.title ?? "Untitled"
                 contextPrompt += "- \(sourceInfo)\(titleLine)\n"
-                if let authors = b.sourceAuthors, !authors.isBlankPrompt {
+                if let authors = b.sourceAuthors, !authors.isBlank {
                     contextPrompt += "  Authors: \(authors)\n"
                 }
                 // Kotlin: "  Category: ${b.category ?: "?"} | Tags: ${b.tags.take(4).joinToString(",")}"
                 let category = b.category ?? "?"
                 let tags = b.tags.prefix(4).joined(separator: ",")
                 contextPrompt += "  Category: \(category) | Tags: \(tags)\n"
-                if let summary = b.summary, !summary.isBlankPrompt {
+                if let summary = b.summary, !summary.isBlank {
                     contextPrompt += "  Summary: \(summary)\n"
                 }
-                if let deep = b.deepSummary, !deep.isBlankPrompt {
+                if let deep = b.deepSummary, !deep.isBlank {
                     // Kotlin: b.deepSummary?.take(200) — UTF-16 code-unit take; prefix on Character is
                     // acceptable here (CONVENTIONS §10 char-count note).
                     contextPrompt += "  Deep: \(String(deep.prefix(200)))\n"
@@ -111,13 +111,5 @@ enum ChatPromptBuilder {
     /// Mirrors Kotlin string interpolation of a nullable: `${b.sourceId}` prints `"null"` when nil.
     private static func stringify(_ value: String?) -> String {
         value ?? "null"
-    }
-}
-
-private extension String {
-    /// Mirrors Kotlin `isNullOrBlank()` on a non-optional (whitespace-only ⇒ blank). Distinct name to
-    /// avoid colliding with the `isBlank` extension defined in the Networking module.
-    var isBlankPrompt: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

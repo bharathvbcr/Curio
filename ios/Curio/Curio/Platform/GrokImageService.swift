@@ -145,4 +145,4 @@ final class GrokImageService: Sendable {
     }
 }
 
-// `String.isBlank` is provided module-wide by CurioComponents.swift.
+// `String.isBlank` is provided module-wide by Domain/String+Blank.swift.

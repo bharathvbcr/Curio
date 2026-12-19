@@ -409,9 +409,9 @@ final class BookmarkViewModel {
         let library = searchController.libraryFilter
         let spaceId = searchController.selectedSpaceId
 
-        let base = (mode == .semantic && !query.isBlankVM) ? semanticList : list
+        let base = (mode == .semantic && !query.isBlank) ? semanticList : list
         return base.filter { item in
-            let matchQuery = mode == .semantic || query.isBlankVM ||
+            let matchQuery = mode == .semantic || query.isBlank ||
                 item.text.containsCI(query) ||
                 (item.title?.containsCI(query) ?? false) ||
                 (item.url?.containsCI(query) ?? false) ||
@@ -469,7 +469,7 @@ final class BookmarkViewModel {
     var stats: CurioStats {
         let list = rawBookmarks
         let curated = list.count { $0.isAnalyzed }
-        let ocr = list.count { !($0.ocrText?.isBlankVM ?? true) }
+        let ocr = list.count { !($0.ocrText?.isBlank ?? true) }
         let withSource = list.count { $0.sourceType != nil }
         let deepAnalyzed = list.count { $0.isDeepAnalyzed }
         let favorites = list.count { $0.isFavorite }
@@ -516,7 +516,7 @@ final class BookmarkViewModel {
     var rediscoverPicks: [Bookmark] {
         let cutoff = Self.nowMillis() - Self.rediscoverMinAgeMs
         let candidates = rawBookmarks
-            .filter { !$0.isFavorite && !($0.url?.isBlankVM ?? true) && $0.createdAt <= cutoff }
+            .filter { !$0.isFavorite && !($0.url?.isBlank ?? true) && $0.createdAt <= cutoff }
             .sorted { $0.createdAt < $1.createdAt }
         if candidates.isEmpty { return [] }
         let start = rediscoverOffset % candidates.count
@@ -696,7 +696,7 @@ final class BookmarkViewModel {
     /// they only *suggest* a Space here. Port of `acceptCategorySuggestion`.
     func acceptCategorySuggestion(_ bookmark: Bookmark) {
         guard let uid = userId else { return }
-        guard let category = bookmark.category, !category.isBlankVM else { return }
+        guard let category = bookmark.category, !category.isBlank else { return }
         spaceSuggestions.removeValue(forKey: bookmark.id)
         launch { [weak self] in
             guard let self else { return }
@@ -754,12 +754,12 @@ final class BookmarkViewModel {
     /// installed. When ChronosFlow IS installed we also mirror the item into its reading list
     /// (best-effort) so it appears in the user's planner — but that no longer gates the confirmation.
     func remindToReadLaterInChronosFlow(_ bookmark: Bookmark, choice: ChronosReminderChoice) {
-        let url = bookmark.url?.nilIfBlankVM ?? bookmark.text.nilIfBlankVM
+        let url = bookmark.url?.nonBlank ?? bookmark.text.nonBlank
         guard let url else {
             setTransientSyncState(.error("This bookmark has no link to read later."))
             return
         }
-        let title = (bookmark.sourceTitle ?? bookmark.title)?.nilIfBlankVM
+        let title = (bookmark.sourceTitle ?? bookmark.title)?.nonBlank
         let remindAt = choice.toEpochMillis()
         let notes = bookmark.notes
         let bookmarkId = bookmark.id
@@ -788,12 +788,12 @@ final class BookmarkViewModel {
     /// Drops `bookmark` into ChronosFlow's quick-capture inbox. Port of `captureToChronosFlowInbox`.
     func captureToChronosFlowInbox(_ bookmark: Bookmark) {
         var parts: [String] = []
-        if let title = (bookmark.sourceTitle ?? bookmark.title)?.nilIfBlankVM { parts.append(title) }
-        parts.append(bookmark.url?.nilIfBlankVM ?? bookmark.text)
+        if let title = (bookmark.sourceTitle ?? bookmark.title)?.nonBlank { parts.append(title) }
+        parts.append(bookmark.url?.nonBlank ?? bookmark.text)
         // Kotlin `listOfNotNull(...).distinct().joinToString("\n").ifBlank { bookmark.text }`.
         var seen = Set<String>()
         let text = parts.filter { seen.insert($0).inserted }.joined(separator: "\n")
-        let payload = text.isBlankVM ? bookmark.text : text
+        let payload = text.isBlank ? bookmark.text : text
         launch { [weak self] in
             guard let self else { return }
             do {
@@ -807,7 +807,7 @@ final class BookmarkViewModel {
 
     /// Creates a follow-up task in ChronosFlow from `bookmark`. Port of `createChronosFlowTask`.
     func createChronosFlowTask(_ bookmark: Bookmark) {
-        let title = (bookmark.sourceTitle ?? bookmark.title)?.nilIfBlankVM
+        let title = (bookmark.sourceTitle ?? bookmark.title)?.nonBlank
             ?? String(bookmark.text.prefix(80))
         launch { [weak self] in
             guard let self else { return }
@@ -815,7 +815,7 @@ final class BookmarkViewModel {
                 try await self.chronosFlowBridge.createTask(
                     title: title,
                     notes: bookmark.summary ?? bookmark.notes,
-                    url: bookmark.url?.nilIfBlankVM
+                    url: bookmark.url?.nonBlank
                 )
                 self.setTransientSyncState(.success("Created a task in ChronosFlow"))
             } catch {
@@ -1038,7 +1038,7 @@ final class BookmarkViewModel {
                     imageUrl: bookmark.imageUrl
                 )
                 let suggestedTags: [String]
-                if !result.category.isBlankVM {
+                if !result.category.isBlank {
                     let catTag = result.category.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
                     let lowered = result.tags.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
                     suggestedTags = lowered.contains(catTag) ? result.tags : result.tags + [catTag]
@@ -1062,7 +1062,7 @@ final class BookmarkViewModel {
                         tags: suggestedTags, entities: result.entities
                     )
                     let filedByRule = await self.repository.fileByRules(bookmark: analysed)
-                    if filedByRule == nil && !result.category.isBlankVM {
+                    if filedByRule == nil && !result.category.isBlank {
                         if let spaceId = await self.repository.ensureCategorySpace(userId: uid, category: result.category) {
                             await self.repository.assignToSpace(ids: [bookmark.id], spaceId: spaceId)
                         }
@@ -1515,20 +1515,9 @@ final class BookmarkViewModel {
 //
 // Kotlin `contains(query, ignoreCase = true)` / `equals(x, ignoreCase = true)` are ASCII/locale-
 // independent case-insensitive comparisons. Mirror with `.caseInsensitive` (NOT
-// `localizedStandardContains`, per CONVENTIONS §6 search semantics). Named distinctly to avoid
-// colliding with blank helpers in sibling files.
+// `localizedStandardContains`, per CONVENTIONS §6 search semantics).
 
 private extension String {
-    /// Mirrors Kotlin `String.isBlank()` (whitespace-only ⇒ blank).
-    var isBlankVM: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    /// Mirrors Kotlin `takeIf { it.isNotBlank() }`.
-    var nilIfBlankVM: String? {
-        isBlankVM ? nil : self
-    }
-
     /// Mirrors Kotlin `contains(other, ignoreCase = true)`.
     func containsCI(_ other: String) -> Bool {
         range(of: other, options: .caseInsensitive) != nil

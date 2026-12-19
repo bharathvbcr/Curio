@@ -330,7 +330,7 @@ struct AddNoteToBookmarkIntent: AppIntent {
             return .result(value: nil)
         }
         // `note.takeIf { it.isNotBlank() }` — blank (whitespace-only) clears to nil.
-        let cleaned = note.isBlankNote ? nil : note
+        let cleaned = note.isBlank ? nil : note
         await bookmarkRepository.updateNotes(id: bookmarkId, notes: cleaned)
         // `stored.copy(notes = cleaned).toSummary()` — note is not part of the summary projection, but
         // the copy is faithfully reproduced so any future summary field derived from notes stays correct.
@@ -454,13 +454,13 @@ private func requireChronosFlow() throws {
 
 /// Best URL to hand off: the bookmark's link, else its raw text (Android `Bookmark.bestUrl()`).
 private func chronosBestUrl(_ bookmark: Bookmark) -> String? {
-    bookmark.url.flatMap { $0.isBlankNote ? nil : $0 }
-        ?? (bookmark.text.isBlankNote ? nil : bookmark.text)
+    bookmark.url.flatMap { $0.isBlank ? nil : $0 }
+        ?? (bookmark.text.isBlank ? nil : bookmark.text)
 }
 
 /// Best title to hand off (Android `Bookmark.bestTitle()`).
 private func chronosBestTitle(_ bookmark: Bookmark) -> String? {
-    (bookmark.sourceTitle ?? bookmark.title).flatMap { $0.isBlankNote ? nil : $0 }
+    (bookmark.sourceTitle ?? bookmark.title).flatMap { $0.isBlank ? nil : $0 }
 }
 
 /// Save a bookmark to ChronosFlow's reading list ("remind me to read later").
@@ -575,7 +575,7 @@ struct CaptureToChronosInboxIntent: AppIntent {
         parts.append(chronosBestUrl(bookmark) ?? bookmark.text)
         var seen = Set<String>()
         let joined = parts.filter { seen.insert($0).inserted }.joined(separator: "\n")
-        let text = joined.isBlankNote ? bookmark.text : joined
+        let text = joined.isBlank ? bookmark.text : joined
         do {
             try await chronosFlowBridge.captureToInbox(text)
             return .result(value: "Captured to ChronosFlow inbox.")
@@ -800,18 +800,5 @@ private extension Bookmark {
             authorName: authorName, authorUsername: authorUsername, imageAltText: imageAltText,
             spaceId: spaceId, notes: notes
         )
-    }
-}
-
-// MARK: - Blank-string helper
-//
-// Mirrors Kotlin `String.isNotBlank()` (whitespace-only counts as blank) for the
-// `note.takeIf { it.isNotBlank() }` clear semantics. Named distinctly to avoid colliding with the
-// `isBlankQuery` helper in `SearchController.swift`.
-
-private extension String {
-    /// `true` when the string is empty or only whitespace (Kotlin `isBlank()`).
-    var isBlankNote: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

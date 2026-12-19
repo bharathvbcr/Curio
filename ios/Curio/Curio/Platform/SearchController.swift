@@ -89,7 +89,7 @@ final class SearchController {
 
     func updateQuery(_ query: String) {
         searchQuery = query
-        if searchMode == .semantic && !query.isBlankQuery {
+        if searchMode == .semantic && !query.isBlank {
             // Debounce: coalesce rapid typing into one search.
             semanticSearchTask?.cancel()
             semanticSearchTask = Task { [weak self] in
@@ -109,7 +109,7 @@ final class SearchController {
         if mode == .keyword {
             semanticSearchTask?.cancel()
             semanticResults = []
-        } else if !searchQuery.isBlankQuery {
+        } else if !searchQuery.isBlank {
             semanticSearchTask?.cancel()
             let q = searchQuery
             semanticSearchTask = Task { [weak self] in
@@ -191,14 +191,4 @@ enum QuickFilter: String, CaseIterable, Sendable, Hashable {
     case saved = "SAVED"
     case papers = "PAPERS"
     case code = "CODE"
-}
-
-// MARK: - Blank-string helper
-
-private extension String {
-    /// Mirrors Kotlin `String.isNotBlank()` negation (`isBlank()`): whitespace-only counts as blank.
-    /// Named distinctly to avoid colliding with `isBlank`/`isBlankPrompt` defined in other modules.
-    var isBlankQuery: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }

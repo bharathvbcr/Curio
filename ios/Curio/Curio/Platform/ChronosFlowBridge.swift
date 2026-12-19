@@ -157,13 +157,3 @@ actor ChronosFlowBridge {
         }
     }
 }
-
-// MARK: - Blank helpers (Kotlin `takeIf { it.isNotBlank() }`)
-
-private extension Optional where Wrapped == String {
-    /// `nil` when absent or whitespace-only, else the value — Kotlin `?.takeIf { it.isNotBlank() }`.
-    var nonBlank: String? {
-        guard let self, !self.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return self
-    }
-}

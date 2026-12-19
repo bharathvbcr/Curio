@@ -377,11 +377,6 @@ enum BibtexExporter {
 
 // MARK: - org.json-style helpers
 
-private extension String {
-    /// Kotlin `takeIf { it.isNotBlank() }` parity. (`isBlank` is provided by CurioComponents.swift.)
-    var nonBlank: String? { isBlank ? nil : self }
-}
-
 /// Lenient read view over a parsed `sourceExtra` object, mirroring `org.json.JSONObject` `optString`
 /// / `optJSONArray` (returns "" / nil for missing or wrong-typed keys; never throws).
 private struct ParsedExtra {

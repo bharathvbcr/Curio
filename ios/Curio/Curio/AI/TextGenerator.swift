@@ -41,7 +41,7 @@ final class CloudTextGenerator: TextGenerator {
     }
 
     func analyze(text: String, ocrText: String?, sourceAbstract: String?, imageUrl: String?) async throws -> AnalysisResult {
-        if let imageUrl, !imageUrl.isBlankAI {
+        if let imageUrl, !imageUrl.isBlank {
             return try await xAiAnalyzer.analyzeImageBookmark(
                 imageUrl: imageUrl, text: text, ocrText: ocrText, sourceAbstract: sourceAbstract
             )
@@ -115,7 +115,7 @@ final class OnDeviceTextGenerator: TextGenerator {
             throw NanoUnavailable.message("On-device model not available on this device")
         }
         // The on-device model is text-only; an image-bearing bookmark must go to the cloud vision backend.
-        if let imageUrl, !imageUrl.isBlankAI {
+        if let imageUrl, !imageUrl.isBlank {
             throw NanoUnavailable.message("Image bookmark requires cloud vision")
         }
         // Mirrors Kotlin `listOfNotNull(sourceAbstract, text, ocrText).joinToString("\n")`.
@@ -211,7 +211,7 @@ final class TextGeneratorSelector: TextGenerator {
         }
 
         // An image-bearing bookmark goes straight to the cloud vision backend (the on-device model can't see).
-        if let imageUrl, !imageUrl.isBlankAI {
+        if let imageUrl, !imageUrl.isBlank {
             return try await cloud.analyze(text: text, ocrText: ocrText, sourceAbstract: sourceAbstract, imageUrl: imageUrl)
         }
 
@@ -233,15 +233,5 @@ final class TextGeneratorSelector: TextGenerator {
     /// Protocol conformance: delegates with `forceLocal = false` (port of the Kotlin override).
     func analyze(text: String, ocrText: String?, sourceAbstract: String?, imageUrl: String?) async throws -> AnalysisResult {
         try await analyze(text: text, ocrText: ocrText, sourceAbstract: sourceAbstract, forceLocal: false, imageUrl: imageUrl)
-    }
-}
-
-// MARK: - Blank helper
-
-private extension String {
-    /// Mirrors Kotlin `isNullOrBlank()`/`isBlank()` on a non-optional (whitespace-only ⇒ blank).
-    /// Distinct name to avoid colliding with the `isBlank` extension in the Networking module.
-    var isBlankAI: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

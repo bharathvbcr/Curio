@@ -82,7 +82,7 @@ final class ChatController {
     }
 
     func send(_ textInput: String, includeUserMessage: Bool = true) {
-        if textInput.isBlankChat { return }
+        if textInput.isBlank { return }
         let sources = chatSources
         if includeUserMessage {
             let userMsg = ChatMessage(id: UUID().uuidString, sender: .user, text: textInput)
@@ -426,13 +426,5 @@ private extension Error {
     /// Mirrors Kotlin `Throwable.localizedMessage` for the "Failed to respond: …" fallback.
     var localizedMessage: String {
         (self as? LocalizedError)?.errorDescription ?? (self as NSError).localizedDescription
-    }
-}
-
-private extension String {
-    /// Mirrors Kotlin `String.isBlank()` (whitespace-only ⇒ blank). Named distinctly to avoid
-    /// colliding with blank helpers in sibling modules.
-    var isBlankChat: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
