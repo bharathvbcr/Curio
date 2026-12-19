@@ -157,11 +157,7 @@ actor BookmarkStore {
     /// `SELECT * FROM bookmarks WHERE id IN (:ids)`.
     func getBookmarksByIds(ids: [String]) -> [Bookmark] {
         guard !ids.isEmpty else { return [] }
-        let idSet = Set(ids)
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { idSet.contains($0.id) }
-        )
-        return fetchDomain(descriptor)
+        return modelsById(ids: ids).values.map { $0.toDomain() }
     }
 
     /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
@@ -184,11 +180,15 @@ actor BookmarkStore {
 
     /// `@Insert(onConflict = REPLACE)` of a batch. Upsert per id (whole-row REPLACE), one `save()`.
     func insertBookmarks(_ bookmarks: [Bookmark]) {
+        guard !bookmarks.isEmpty else { return }
+        var existingById = modelsById(ids: bookmarks.map(\.id))
         for b in bookmarks {
-            if let existing = firstModel(id: b.id) {
+            if let existing = existingById[b.id] {
                 existing.apply(b)
             } else {
-                modelContext.insert(BookmarkModel.from(b))
+                let model = BookmarkModel.from(b)
+                modelContext.insert(model)
+                existingById[b.id] = model
             }
         }
         try? modelContext.save()
@@ -207,12 +207,8 @@ actor BookmarkStore {
     /// `DELETE FROM bookmarks WHERE id IN (:ids)`.
     func deleteBookmarks(ids: [String]) {
         guard !ids.isEmpty else { return }
-        let idSet = Set(ids)
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { idSet.contains($0.id) }
-        )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
-        for row in rows { modelContext.delete(row) }
+        let models = modelsById(ids: ids)
+        for row in models.values { modelContext.delete(row) }
         try? modelContext.save()
     }
 
@@ -248,24 +244,16 @@ actor BookmarkStore {
     /// `UPDATE … SET category WHERE id IN (:ids)`.
     func updateCategoryForIds(ids: [String], category: String) {
         guard !ids.isEmpty else { return }
-        let idSet = Set(ids)
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { idSet.contains($0.id) }
-        )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
-        for row in rows { row.category = category }
+        let models = modelsById(ids: ids)
+        for row in models.values { row.category = category }
         try? modelContext.save()
     }
 
     /// `UPDATE … SET spaceId WHERE id IN (:ids)` — files (or unfiles, when `spaceId == nil`).
     func updateSpaceForIds(ids: [String], spaceId: String?) {
         guard !ids.isEmpty else { return }
-        let idSet = Set(ids)
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { idSet.contains($0.id) }
-        )
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
-        for row in rows { row.spaceId = spaceId }
+        let models = modelsById(ids: ids)
+        for row in models.values { row.spaceId = spaceId }
         try? modelContext.save()
     }
 
@@ -346,8 +334,9 @@ actor BookmarkStore {
     /// `save()`. Mirrors `updateEmbeddings(updates: List<Pair<String, ByteArray>>)`.
     func updateEmbeddings(updates: [(String, Data)]) {
         guard !updates.isEmpty else { return }
+        let existingById = modelsById(ids: updates.map(\.0))
         for (id, vec) in updates {
-            firstModel(id: id)?.embedding = vec
+            existingById[id]?.embedding = vec
         }
         try? modelContext.save()
     }
@@ -357,8 +346,10 @@ actor BookmarkStore {
     /// list are ignored (Kotlin `zip` truncates to the shorter).
     func batchUpdateEmbeddings(ids: [String], embeddings: [Data]) {
         guard !ids.isEmpty, !embeddings.isEmpty else { return }
+        let count = Swift.min(ids.count, embeddings.count)
+        let existingById = modelsById(ids: Array(ids.prefix(count)))
         for (id, emb) in zip(ids, embeddings) {
-            firstModel(id: id)?.embedding = emb
+            existingById[id]?.embedding = emb
         }
         try? modelContext.save()
     }
@@ -452,6 +443,37 @@ actor BookmarkStore {
     }
 
     // MARK: - Private helpers
+
+    /// Maximum number of IDs per SwiftData `IN` predicate chunk to stay well below SQLite's
+    /// bind-parameter limit.
+    private static let queryChunkSize = 500
+
+    /// Fetches all `BookmarkModel` rows matching `ids`, splitting into chunks of `queryChunkSize`
+    /// (500) and returning a `[String: BookmarkModel]` map.
+    private func modelsById(ids: [String]) -> [String: BookmarkModel] {
+        guard !ids.isEmpty else { return [:] }
+        var uniqueIds: [String] = []
+        uniqueIds.reserveCapacity(ids.count)
+        var seen: Set<String> = []
+        seen.reserveCapacity(ids.count)
+        for id in ids where seen.insert(id).inserted {
+            uniqueIds.append(id)
+        }
+        var result: [String: BookmarkModel] = [:]
+        result.reserveCapacity(uniqueIds.count)
+        for start in stride(from: 0, to: uniqueIds.count, by: Self.queryChunkSize) {
+            let end = Swift.min(start + Self.queryChunkSize, uniqueIds.count)
+            let chunkSet = Set(uniqueIds[start..<end])
+            let descriptor = FetchDescriptor<BookmarkModel>(
+                predicate: #Predicate { chunkSet.contains($0.id) }
+            )
+            let rows = (try? modelContext.fetch(descriptor)) ?? []
+            for row in rows {
+                result[row.id] = row
+            }
+        }
+        return result
+    }
 
     /// Fetches the single model with the given unique `id` (nil when absent).
     private func firstModel(id: String) -> BookmarkModel? {
