@@ -312,7 +312,7 @@ struct CurioInsightsView: View {
             } else {
                 // `(topTags.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)`.
                 let maxCount = max(stats.topTags.map { $0.1 }.max() ?? 1, 1)
-                InsightsFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                FlowLayout(spacing: 8) {
                     ForEach(Array(stats.topTags.enumerated()), id: \.offset) { _, pair in
                         let tag = pair.0
                         let count = pair.1
@@ -605,59 +605,6 @@ private struct DigestActionButton: View {
                 )
         }
         .buttonStyle(.curioPressBounce)
-    }
-}
-
-// MARK: - InsightsFlowLayout
-//
-// A wrapping flow layout (the Compose `FlowRow` analogue) used by the hot-topics tag cloud. Lays out
-// subviews left→right, wrapping when the row width is exceeded.
-
-private struct InsightsFlowLayout: Layout {
-    var horizontalSpacing: CGFloat
-    var verticalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var rowWidth: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var totalHeight: CGFloat = 0
-        var totalWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if rowWidth > 0 && rowWidth + horizontalSpacing + size.width > maxWidth {
-                totalHeight += rowHeight + verticalSpacing
-                totalWidth = max(totalWidth, rowWidth)
-                rowWidth = size.width
-                rowHeight = size.height
-            } else {
-                rowWidth += (rowWidth > 0 ? horizontalSpacing : 0) + size.width
-                rowHeight = max(rowHeight, size.height)
-            }
-        }
-        totalHeight += rowHeight
-        totalWidth = max(totalWidth, rowWidth)
-        return CGSize(width: min(totalWidth, maxWidth), height: totalHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
-        let maxWidth = bounds.width
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.minX + maxWidth {
-                x = bounds.minX
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
-            x += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-        }
     }
 }
 
