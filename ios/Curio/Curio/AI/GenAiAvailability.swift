@@ -54,31 +54,29 @@ struct GenAiAvailability: Sendable {
         probe()
     }
 
-    /// Live device gate. `#available(iOS 26, *)` alone is false on a native Mac target, which would
-    /// report Apple Intelligence as missing on macOS 26.
+    /// Live device gate querying `SystemLanguageModel.default.availability`.
     static func systemProbe() -> FeatureStatus {
         #if canImport(FoundationModels)
-        if #available(iOS 26, macOS 26, *) {
-            switch SystemLanguageModel.default.availability {
-            case .available:
-                return .AVAILABLE
-            case .unavailable(let reason):
-                switch reason {
-                case .deviceNotEligible:
-                    return .UNAVAILABLE
-                case .appleIntelligenceNotEnabled:
-                    return .DOWNLOADABLE
-                case .modelNotReady:
-                    return .DOWNLOADING
-                @unknown default:
-                    return .UNAVAILABLE
-                }
+        switch SystemLanguageModel.default.availability {
+        case .available:
+            return .AVAILABLE
+        case .unavailable(let reason):
+            switch reason {
+            case .deviceNotEligible:
+                return .UNAVAILABLE
+            case .appleIntelligenceNotEnabled:
+                return .DOWNLOADABLE
+            case .modelNotReady:
+                return .DOWNLOADING
             @unknown default:
                 return .UNAVAILABLE
             }
+        @unknown default:
+            return .UNAVAILABLE
         }
-        #endif
+        #else
         return .UNAVAILABLE
+        #endif
     }
 
     /// True only when the on-device model is ready to run inference right now.

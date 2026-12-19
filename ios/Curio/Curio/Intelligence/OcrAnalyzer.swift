@@ -44,22 +44,6 @@ final class OcrAnalyzer: Sendable {
     #endif
 
     private func analyze(cgImage: CGImage) async -> String {
-        if #available(iOS 26, macOS 26, *) {
-            return await recognizeModern(cgImage)
-        } else {
-            return await recognizeLegacy(cgImage)
-        }
-    }
-
-    private static func cgImage(from data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-
-    // MARK: - iOS 26+ / macOS 26+ async RecognizeTextRequest
-
-    @available(iOS 26, macOS 26, *)
-    private func recognizeModern(_ cgImage: CGImage) async -> String {
         do {
             var request = RecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -80,35 +64,8 @@ final class OcrAnalyzer: Sendable {
         }
     }
 
-    // MARK: - Pre-iOS-26 fallback (VNRecognizeTextRequest)
-
-    private func recognizeLegacy(_ cgImage: CGImage) async -> String {
-        await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    continuation.resume(returning: "OCR failed to process: \(error.localizedDescription)")
-                    return
-                }
-                let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
-                let text = observations
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined(separator: "\n")
-                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    continuation.resume(returning: "No text detected in selected image.")
-                } else {
-                    continuation.resume(returning: text)
-                }
-            }
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["en"]
-            request.usesLanguageCorrection = true
-
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: "OCR failed to process: \(error.localizedDescription)")
-            }
-        }
+    private static func cgImage(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }

@@ -46,6 +46,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check Apple OS Availability Floor
+        run: python3 tools/check_availability_floor.py
+
       - name: Install XcodeGen and Generate Project
         run: |
           xcodebuild -version
@@ -79,6 +82,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check Apple OS Availability Floor
+        run: python3 tools/check_availability_floor.py
 
       - name: Install XcodeGen and Generate Project
         run: |
