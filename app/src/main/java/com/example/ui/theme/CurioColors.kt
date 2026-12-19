@@ -18,13 +18,35 @@ import com.example.domain.model.SourceType
  * for every screen.
  */
 object CurioColors {
-    /** Favorite / like accent — a warm red-pink that stays legible on both light and dark. */
-    val Favorite = Color(0xFFFF5A6E)
+    // Light-surface compliant semantic & brand accents (all >= 4.5:1 on #FFFFFF).
+    internal val FavoriteLight = Color(0xFFC2184B)
+    internal val ArxivRedLight = Color(0xFFC62828)
+    internal val GithubGreenLight = Color(0xFF1B7A34)
+    internal val HuggingAmberLight = Color(0xFF9A5B00)
 
-    // Per-source brand accents (card covers, source pills, reader headers).
-    private val ArxivRed = Color(0xFFE53935)
-    private val GithubGreen = Color(0xFF66BB6A)
-    private val HuggingAmber = Color(0xFFFFB300)
+    // Dark-surface compliant semantic & brand accents (all >= 4.5:1 on #14131A).
+    internal val FavoriteDark = Color(0xFFFF5A6E)
+    internal val ArxivRedDark = Color(0xFFFF6E6A)
+    internal val GithubGreenDark = Color(0xFF66BB6A)
+    internal val HuggingAmberDark = Color(0xFFFFB300)
+
+    /** Favorite / like accent — adapts per surface so it stays WCAG AA legible in light and dark modes. */
+    val Favorite: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = favorite(isDark = LocalCurioDarkTheme.current)
+
+    /** Non-composable resolver for [Favorite], useful in unit tests and non-Compose contexts. */
+    fun favorite(isDark: Boolean): Color = if (isDark) FavoriteDark else FavoriteLight
+
+    /** Non-composable resolver for arXiv brand red. */
+    fun arxivRed(isDark: Boolean): Color = if (isDark) ArxivRedDark else ArxivRedLight
+
+    /** Non-composable resolver for GitHub brand green. */
+    fun githubGreen(isDark: Boolean): Color = if (isDark) GithubGreenDark else GithubGreenLight
+
+    /** Non-composable resolver for Hugging Face brand amber. */
+    fun huggingAmber(isDark: Boolean): Color = if (isDark) HuggingAmberDark else HuggingAmberLight
 
     /**
      * Brand accent for a bookmark's [source], falling back to [fallback] (the theme primary
@@ -35,17 +57,25 @@ object CurioColors {
     fun sourceAccent(
         source: SourceType?,
         fallback: Color = MaterialTheme.colorScheme.primary
+    ): Color = sourceAccent(source = source, isDark = LocalCurioDarkTheme.current, fallback = fallback)
+
+    /** Non-composable resolver for [sourceAccent]. */
+    fun sourceAccent(
+        source: SourceType?,
+        isDark: Boolean,
+        fallback: Color
     ): Color = when (source) {
-        SourceType.ARXIV -> ArxivRed
-        SourceType.GITHUB -> GithubGreen
-        SourceType.HUGGING_FACE -> HuggingAmber
+        SourceType.ARXIV -> arxivRed(isDark)
+        SourceType.GITHUB -> githubGreen(isDark)
+        SourceType.HUGGING_FACE -> huggingAmber(isDark)
         else -> fallback
     }
 
     /**
-     * Black or white — whichever stays legible on top of [background]. Used for icons/labels drawn
-     * on user-chosen Space colors, where a fixed `Color.White` disappears on light picks.
+     * Opaque black or white — whichever achieves higher WCAG 2.2 contrast (>= 4.5:1) on top of
+     * [background]. Uses the WCAG relative luminance crossover threshold `0.179f`
+     * (`sqrt(1.05 * 0.05) - 0.05`).
      */
     fun onColor(background: Color): Color =
-        if (background.luminance() > 0.5f) Color.Black.copy(alpha = 0.85f) else Color.White
+        if (background.luminance() > 0.179f) Color.Black else Color.White
 }

@@ -112,7 +112,7 @@ struct CurioChatView: View {
                         .fill(curioAccentBrush(primary: colors.primary, tertiary: colors.tertiary))
                     Image(systemName: "sparkles")
                         .font(.system(size: 18))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(colors.onPrimary)
                 }
                 .frame(width: 34, height: 34)
 
@@ -397,7 +397,7 @@ struct CurioChatView: View {
             Circle().fill(curioAccentBrush(primary: colors.primary, tertiary: colors.tertiary))
             Image(systemName: "sparkles")
                 .font(.system(size: glyph))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(colors.onPrimary)
         }
         .frame(width: size, height: size)
     }
@@ -437,7 +437,7 @@ struct CurioChatView: View {
                         .overlay {
                             Image(systemName: "paperplane.fill")
                                 .font(.system(size: 20))
-                                .foregroundStyle(textInput.isBlankChatScreen ? colors.onSurface.opacity(0.4) : Color.white)
+                                .foregroundStyle(textInput.isBlankChatScreen ? colors.onSurface.opacity(0.4) : colors.onPrimary)
                                 .accessibilityLabel("Send")
                         }
                 }

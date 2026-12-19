@@ -230,7 +230,7 @@ internal fun CurioChatScreen(
                 Box(
                     modifier = Modifier.size(34.dp).clip(CircleShape).background(curioAccentBrush(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)),
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+                ) { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp)) }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Curio AI", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black))
                     Text("Grounded in your saved research", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -316,7 +316,7 @@ internal fun CurioChatScreen(
                                     Icon(
                                         if (isError) Icons.Default.ErrorOutline else Icons.Default.AutoAwesome,
                                         contentDescription = null,
-                                        tint = if (isError) MaterialTheme.colorScheme.error else Color.White,
+                                        tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -388,7 +388,7 @@ internal fun CurioChatScreen(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(modifier = Modifier.size(28.dp).clip(CircleShape).background(curioAccentBrush(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(15.dp))
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Box(modifier = Modifier.glassSurface(tier = tier, shape = RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -447,7 +447,7 @@ internal fun CurioChatScreen(
                             .testTag("chatbot_send_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = if (textInput.isBlank()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else Color.White, modifier = Modifier.size(20.dp))
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = if (textInput.isBlank()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
             }

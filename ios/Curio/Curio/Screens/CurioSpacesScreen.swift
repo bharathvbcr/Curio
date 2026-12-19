@@ -281,7 +281,7 @@ private struct SpaceCard: View {
                             )
                         Image(systemName: spaceIcon(space.icon))
                             .font(.system(size: 24))
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(CurioColors.onColor(packedARGB: space.color))
                     }
                     .frame(width: 48, height: 48)
 
@@ -571,7 +571,7 @@ struct SpaceEditorDialog: View {
                         if selected {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 18))
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(CurioColors.onColor(packedARGB: swatch))
                         }
                     }
                     .frame(width: 34, height: 34)
@@ -638,7 +638,7 @@ struct SpaceEditorDialog: View {
                 } label: {
                     Text(existing == nil ? "CREATE" : "SAVE")
                         .font(.system(size: 14, weight: .black))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(canSave ? CurioColors.onColor(packedARGB: color) : colors.onSurface.opacity(0.5))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background(
@@ -967,7 +967,7 @@ struct AssignToSpaceDialog: View {
                             Circle().fill(color.opacity(0.9))
                             Image(systemName: spaceIcon(space.icon))
                                 .font(.system(size: 18))
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(CurioColors.onColor(packedARGB: space.color))
                         }
                         .frame(width: 34, height: 34)
 

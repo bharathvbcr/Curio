@@ -393,16 +393,16 @@ internal fun BookmarkFeedScreen(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(13.dp),
                                         strokeWidth = 2.dp,
-                                        color = if (searchMode == SearchMode.SEMANTIC) Color.White else MaterialTheme.colorScheme.primary
+                                        color = if (searchMode == SearchMode.SEMANTIC) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                                     )
                                 } else {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(12.dp), tint = if (searchMode == SearchMode.SEMANTIC) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(12.dp), tint = if (searchMode == SearchMode.SEMANTIC) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                                         Text(
                                             text = "AI",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.Black,
-                                                color = if (searchMode == SearchMode.SEMANTIC) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                color = if (searchMode == SearchMode.SEMANTIC) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                                             )
                                         )
                                     }

@@ -252,16 +252,16 @@ struct BookmarkFeedView: View {
                 if isSemanticLoading {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(isSemantic ? .white : colors.primary)
+                        .tint(isSemantic ? colors.onPrimary : colors.primary)
                         .frame(width: 13, height: 13)
                 } else {
                     HStack(spacing: 3) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isSemantic ? .white : colors.onSurface.opacity(0.6))
+                            .foregroundStyle(isSemantic ? colors.onPrimary : colors.onSurface.opacity(0.6))
                         Text("AI")
                             .font(.system(size: 11, weight: .black))
-                            .foregroundStyle(isSemantic ? .white : colors.onSurface.opacity(0.6))
+                            .foregroundStyle(isSemantic ? colors.onPrimary : colors.onSurface.opacity(0.6))
                     }
                 }
             }
@@ -401,7 +401,7 @@ struct BookmarkFeedView: View {
                 systemImage: "heart.fill",
                 count: stats.favoriteCount,
                 active: quickFilter == .favorites,
-                color: Color(argb: 0xFFFF5A6E)
+                color: CurioColors.favorite(isDark: colors.isDark)
             ) { viewModel.setQuickFilter(.favorites) }
 
             // The Kotlin `READ_LATER` pill maps to the Swift enum's `.saved`.

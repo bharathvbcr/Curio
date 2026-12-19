@@ -30,6 +30,10 @@ enum class GlassTier { Full, Blur, Solid }
 object GlassTokens {
     val containerShape = RoundedCornerShape(24.dp)
     val cardShape = RoundedCornerShape(22.dp)
+
+    /** Default hairline glass border meeting WCAG 2.2 SC 1.4.11 (>= 3.0:1 against adjacent surface). */
+    fun defaultBorder(isDark: Boolean): Color =
+        if (isDark) Color.White.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.45f)
 }
 
 /**
@@ -82,7 +86,7 @@ fun Modifier.glassSurface(
         GlassTier.Solid -> if (isDark) 0.42f else 0.26f
     }
     val resolvedTint = tint ?: (if (isDark) Color(0xFF1D1B20).copy(alpha = opacity) else Color.White.copy(alpha = opacity))
-    val resolvedBorder = borderColor ?: (if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.07f))
+    val resolvedBorder = borderColor ?: GlassTokens.defaultBorder(isDark)
     val resolvedSheen = edgeSheenColor ?: (if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.5f))
 
     // Specular highlight intensity scales with tier so Solid devices stay cheap.

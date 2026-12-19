@@ -114,14 +114,14 @@ struct CurioInsightsView: View {
             Text("YOUR RESEARCH INDEX")
                 .font(.system(size: 11, weight: .black))
                 .tracking(1.5)
-                .foregroundStyle(Color.white.opacity(0.85))
+                .foregroundStyle(colors.onPrimary.opacity(0.85))
             if stats.totalCount == 0 {
                 Text("Start building your index")
                     .font(.system(size: 22, weight: .black))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(colors.onPrimary)
                 Text("Sync bookmarks from X to unlock insights, digests, and AI chat.")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.85))
+                    .foregroundStyle(colors.onPrimary.opacity(0.85))
                 Spacer().frame(height: 8)
                 Button(action: onNavigateToFeed) {
                     HStack(spacing: 8) {
@@ -130,27 +130,27 @@ struct CurioInsightsView: View {
                         Text("GO TO BOOKMARKS")
                             .font(.system(size: 12, weight: .black))
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(colors.onPrimary)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(colors.onPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.curioPressBounce)
             } else {
             Text("\(stats.totalCount)")
                 .font(.system(size: 72, weight: .black))
                 .tracking(-3)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(colors.onPrimary)
             Text("\(stats.curatedCount) AI-curated · \(Int(pct * 100))% complete")
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(colors.onPrimary.opacity(0.9))
             Spacer().frame(height: 6)
             // Progress track + animated fill (rounded-50 capsule).
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.25))
+                    Capsule().fill(colors.onPrimary.opacity(0.25))
                     Capsule()
-                        .fill(Color.white)
+                        .fill(colors.onPrimary)
                         .frame(width: geo.size.width * animPct)
                 }
             }
@@ -174,7 +174,7 @@ struct CurioInsightsView: View {
                 viewModel.setLibraryFilter(.hasOCR)
                 onNavigateToFeed()
             }
-            StatTile(label: "Sources", value: "\(stats.sourceCount)", systemImage: "point.3.connected.trianglepath.dotted", color: Color(argb: 0xFFE53935), tier: tier) {
+            StatTile(label: "Sources", value: "\(stats.sourceCount)", systemImage: "point.3.connected.trianglepath.dotted", color: CurioColors.arxivRed(isDark: colors.isDark), tier: tier) {
                 viewModel.clearAllFilters()
                 viewModel.setLibraryFilter(.hasSource)
                 onNavigateToFeed()

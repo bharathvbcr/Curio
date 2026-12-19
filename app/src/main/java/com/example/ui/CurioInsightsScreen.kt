@@ -185,6 +185,7 @@ internal fun CurioInsightsScreen(
 
         // HERO
         item {
+            val heroInk = MaterialTheme.colorScheme.onPrimary
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -193,35 +194,35 @@ internal fun CurioInsightsScreen(
                     .padding(22.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("YOUR RESEARCH INDEX", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, letterSpacing = 1.5.sp), color = Color.White.copy(alpha = 0.85f))
+                    Text("YOUR RESEARCH INDEX", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, letterSpacing = 1.5.sp), color = heroInk.copy(alpha = 0.85f))
                     if (stats.totalCount == 0) {
-                        Text("Start building your index", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = Color.White)
-                        Text("Sync bookmarks from X to unlock insights, digests, and AI chat.", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = Color.White.copy(alpha = 0.85f))
+                        Text("Start building your index", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = heroInk)
+                        Text("Sync bookmarks from X to unlock insights, digests, and AI chat.", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = heroInk.copy(alpha = 0.85f))
                         Spacer(Modifier.height(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.2f))
+                                .background(heroInk.copy(alpha = 0.14f))
                                 .pressBounce(onClick = onNavigateToFeed)
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.Sync, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Text("GO TO BOOKMARKS", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black), color = Color.White)
+                                Icon(Icons.Default.Sync, contentDescription = null, tint = heroInk, modifier = Modifier.size(16.dp))
+                                Text("GO TO BOOKMARKS", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black), color = heroInk)
                             }
                         }
                     } else {
-                    Text("${stats.totalCount}", style = MaterialTheme.typography.displayLarge.copy(fontSize = 72.sp, fontWeight = FontWeight.Black, lineHeight = 74.sp, letterSpacing = (-3).sp), color = Color.White)
+                    Text("${stats.totalCount}", style = MaterialTheme.typography.displayLarge.copy(fontSize = 72.sp, fontWeight = FontWeight.Black, lineHeight = 74.sp, letterSpacing = (-3).sp), color = heroInk)
                     val pct = stats.curatedCount.toFloat() / stats.totalCount
                     val animPct by animateFloatAsState(if (play) pct else 0f, motionSpec(CurioMotion.liquid()), label = "heroPct")
-                    Text("${stats.curatedCount} AI-curated · ${(pct * 100).toInt()}% complete", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color.White.copy(alpha = 0.9f))
+                    Text("${stats.curatedCount} AI-curated · ${(pct * 100).toInt()}% complete", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = heroInk.copy(alpha = 0.9f))
                     Spacer(Modifier.height(6.dp))
                     Box(modifier = Modifier
                         .fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.25f))
+                        .background(heroInk.copy(alpha = 0.25f))
                         .semantics { stateDescription = "${(pct * 100).toInt()} percent curated" }
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth(animPct).fillMaxHeight().clip(RoundedCornerShape(50)).background(Color.White))
+                        Box(modifier = Modifier.fillMaxWidth(animPct).fillMaxHeight().clip(RoundedCornerShape(50)).background(heroInk))
                     }
                     }
                 }

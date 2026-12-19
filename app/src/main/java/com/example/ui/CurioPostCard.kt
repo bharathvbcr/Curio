@@ -950,7 +950,7 @@ private fun CardOptionsSheet(
         }
         if (bookmark.sourceType == SourceType.ARXIV) {
             bibtexText?.let { bib ->
-                add(CardAction("Copy BibTeX", Icons.Outlined.ContentCopy, Color(0xFFE53935)) { copyToClipboard(context, bib, "BibTeX") })
+                add(CardAction("Copy BibTeX", Icons.Outlined.ContentCopy, CurioColors.sourceAccent(SourceType.ARXIV)) { copyToClipboard(context, bib, "BibTeX") })
             }
         }
         if (tweetLink != null) {
