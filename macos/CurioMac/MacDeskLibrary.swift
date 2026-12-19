@@ -201,6 +201,30 @@ enum MacDeskLibrary {
         }
     }
 
+    /// Counts all fixed sidebar scopes and every populated Space in a single pass over `bookmarks`.
+    static func scopeCounts(_ bookmarks: [Bookmark]) -> [DeskScope: Int] {
+        var counts: [DeskScope: Int] = [
+            .library: bookmarks.count,
+            .favorites: 0,
+            .later: 0,
+            .unfiled: 0,
+            .annotated: 0
+        ]
+        for bookmark in bookmarks {
+            if bookmark.isFavorite { counts[.favorites, default: 0] += 1 }
+            if bookmark.isSavedForLater { counts[.later, default: 0] += 1 }
+            if let spaceId = bookmark.spaceId {
+                counts[.space(spaceId), default: 0] += 1
+            } else {
+                counts[.unfiled, default: 0] += 1
+            }
+            if nonempty(bookmark.notes) != nil {
+                counts[.annotated, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
     /// Pinned spaces float, then manual order, then name. Equal names break ties by id
     /// so the sidebar does not reorder itself between reloads.
     static func orderedSpaces(_ spaces: [Space]) -> [Space] {
@@ -225,10 +249,29 @@ enum MacDeskLibrary {
         }
     }
 
+    static func scopeTitle(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "All Bookmarks"
+        case .favorites: return "Favorites"
+        case .later: return "Read Later"
+        case .unfiled: return "Unfiled"
+        case .annotated: return "With Notes"
+        case .space(let id):
+            return spacesById[id]?.name ?? "Space"
+        }
+    }
+
     static func scopePhrase(_ scope: DeskScope, spaces: [Space]) -> String {
         switch scope {
         case .library: return "the library"
         default: return scopeTitle(scope, spaces: spaces)
+        }
+    }
+
+    static func scopePhrase(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "the library"
+        default: return scopeTitle(scope, spacesById: spacesById)
         }
     }
 
@@ -241,6 +284,18 @@ enum MacDeskLibrary {
         case .annotated: return "note.text"
         case .space(let id):
             return spaceIcon(spaces.first { $0.id == id }?.icon)
+        }
+    }
+
+    static func scopeSymbol(_ scope: DeskScope, spacesById: [String: Space]) -> String {
+        switch scope {
+        case .library: return "books.vertical.fill"
+        case .favorites: return "star.fill"
+        case .later: return "bookmark.fill"
+        case .unfiled: return "tray"
+        case .annotated: return "note.text"
+        case .space(let id):
+            return spaceIcon(spacesById[id]?.icon)
         }
     }
 
@@ -353,6 +408,14 @@ enum MacDeskLibrary {
         let starred = bookmarks.filter(\.isFavorite).count
         let later = bookmarks.filter(\.isSavedForLater).count
         return "\(saved) \(noun) · \(starred) starred · \(later) to read · \(spaces.count) spaces"
+    }
+
+    static func librarySummary(scopeCounts: [DeskScope: Int], spaceCount: Int) -> String {
+        let saved = scopeCounts[.library] ?? 0
+        let noun = saved == 1 ? "bookmark" : "bookmarks"
+        let starred = scopeCounts[.favorites] ?? 0
+        let later = scopeCounts[.later] ?? 0
+        return "\(saved) \(noun) · \(starred) starred · \(later) to read · \(spaceCount) spaces"
     }
 
     static func nonempty(_ raw: String?) -> String? {

@@ -13,8 +13,7 @@ struct MacDeskView: View {
     @AppStorage(MacAgentPreferences.tokenKey) private var agentToken = ""
     @AppStorage("mac_desk_sort") private var sortRaw = DeskSort.newest.rawValue
 
-    @State private var bookmarks: [Bookmark] = []
-    @State private var spaces: [Space] = []
+    @State private var deskStore = MacDeskStore()
     @State private var selection: Set<String> = []
     @State private var scope: DeskScope = .library
     @State private var query = ""
@@ -50,11 +49,10 @@ struct MacDeskView: View {
         return "Account"
     }
 
-    private var orderedSpaces: [Space] { MacDeskLibrary.orderedSpaces(spaces) }
-
-    private var visible: [Bookmark] {
-        MacDeskLibrary.visible(bookmarks, scope: scope, query: query, sort: sort)
-    }
+    private var bookmarks: [Bookmark] { deskStore.rawBookmarks }
+    private var spaces: [Space] { deskStore.rawSpaces }
+    private var orderedSpaces: [Space] { deskStore.orderedSpaces }
+    private var visible: [Bookmark] { deskStore.visible }
 
     /// Selected bookmarks in list order.
     private var selectedBookmarks: [Bookmark] {
@@ -75,7 +73,7 @@ struct MacDeskView: View {
         if isResearching { return "Researching…" }
         if let statusNote { return statusNote }
         if selection.count > 1 { return "\(selection.count) selected" }
-        let total = MacDeskLibrary.count(bookmarks, scope: scope)
+        let total = deskStore.count(for: scope)
         if hasQuery { return "\(visible.count) of \(total)" }
         return MacDeskLibrary.counted(total, "bookmark")
     }
@@ -97,17 +95,23 @@ struct MacDeskView: View {
             startAgentListener()
         }
         .task(id: signedInId) {
+            deskStore.cancelAll()
             guard !signedInId.isEmpty else { return }
+            deskStore.updateFilter(scope: scope, query: query, sort: sort)
+            defer { deskStore.cancelAll() }
             await reload()
             for await newBookmarks in environment.bookmarkRepository.getBookmarksFlow(userId: signedInId).values {
-                bookmarks = newBookmarks
+                deskStore.updateBookmarks(newBookmarks)
             }
         }
         .task(id: signedInId) {
             guard !signedInId.isEmpty else { return }
             for await newSpaces in environment.bookmarkRepository.getSpacesFlow(userId: signedInId).values {
-                spaces = newSpaces
+                deskStore.updateSpaces(newSpaces)
             }
+        }
+        .onDisappear {
+            deskStore.cancelAll()
         }
         .task(id: statusNote) {
             // Confirmations fade; errors stay until dismissed.
@@ -208,6 +212,15 @@ struct MacDeskView: View {
             if enabled { agentToken = MacAgentPreferences.enableAccess() }
             startAgentListener()
         }
+        .onChange(of: scope) { _, nextScope in
+            deskStore.updateScope(nextScope)
+        }
+        .onChange(of: query) { _, nextQuery in
+            deskStore.updateQuery(nextQuery)
+        }
+        .onChange(of: sortRaw) { _, _ in
+            deskStore.updateSort(sort)
+        }
         .onChange(of: visible.map(\.id)) { _, ids in
             let kept = MacDeskLibrary.reconciledSelection(selection, visibleIds: ids)
             if kept != selection { selection = kept }
@@ -290,7 +303,7 @@ struct MacDeskView: View {
                 }
                 .pickerStyle(.inline)
                 Divider()
-                Menu("Export \(selection.count > 1 ? "Selection" : MacDeskLibrary.scopeTitle(scope, spaces: spaces))") {
+                Menu("Export \(selection.count > 1 ? "Selection" : MacDeskLibrary.scopeTitle(scope, spacesById: deskStore.spacesById))") {
                     ForEach(DeskExportFormat.allCases) { format in
                         Button(format.label + "…") { export(format) }
                     }
@@ -340,8 +353,8 @@ struct MacDeskView: View {
             }
             Section("Library") {
                 ForEach(DeskScope.sidebar, id: \.self) { item in
-                    Label(MacDeskLibrary.scopeTitle(item, spaces: spaces), systemImage: MacDeskLibrary.scopeSymbol(item, spaces: spaces))
-                        .badge(MacDeskLibrary.count(bookmarks, scope: item))
+                    Label(MacDeskLibrary.scopeTitle(item, spacesById: deskStore.spacesById), systemImage: MacDeskLibrary.scopeSymbol(item, spacesById: deskStore.spacesById))
+                        .badge(deskStore.count(for: item))
                         .tag(item)
                         .dropDestination(for: String.self) { ids, _ in
                             return dropped(ids, on: item)
@@ -422,7 +435,7 @@ struct MacDeskView: View {
             Image(systemName: spaceIcon(space.icon))
                 .foregroundStyle(spaceColor(space))
         }
-        .badge(MacDeskLibrary.count(bookmarks, scope: .space(space.id)))
+        .badge(deskStore.count(for: .space(space.id)))
     }
 
     @ViewBuilder
@@ -486,7 +499,7 @@ struct MacDeskView: View {
                 .onDeleteCommand { pendingDeletion = selectedBookmarks }
             }
         }
-        .navigationTitle(MacDeskLibrary.scopeTitle(scope, spaces: spaces))
+        .navigationTitle(MacDeskLibrary.scopeTitle(scope, spacesById: deskStore.spacesById))
         .navigationSubtitle(subtitle)
         .navigationSplitViewColumnWidth(min: 300, ideal: 380, max: 520)
     }
@@ -500,11 +513,11 @@ struct MacDeskView: View {
     private var emptySymbol: String {
         if bookmarks.isEmpty { return "books.vertical" }
         if hasQuery { return "magnifyingglass" }
-        return MacDeskLibrary.scopeSymbol(scope, spaces: spaces)
+        return MacDeskLibrary.scopeSymbol(scope, spacesById: deskStore.spacesById)
     }
 
     private var emptyMessage: String {
-        let phrase = MacDeskLibrary.scopePhrase(scope, spaces: spaces)
+        let phrase = MacDeskLibrary.scopePhrase(scope, spacesById: deskStore.spacesById)
         if bookmarks.isEmpty {
             return "Sync from X to fill this Mac, or save a link yourself. Notes and stars on your iPhone stay on the phone."
         }
@@ -619,9 +632,9 @@ struct MacDeskView: View {
                 )
             } else {
                 DeskWelcome(
-                    title: MacDeskLibrary.scopeTitle(scope, spaces: spaces),
+                    title: MacDeskLibrary.scopeTitle(scope, spacesById: deskStore.spacesById),
                     message: welcomeMessage,
-                    summary: MacDeskLibrary.librarySummary(bookmarks: bookmarks, spaces: spaces),
+                    summary: MacDeskLibrary.librarySummary(scopeCounts: deskStore.scopeCounts, spaceCount: spaces.count),
                     question: $researchQuestion,
                     research: researchResult,
                     isResearching: isResearching,
@@ -649,7 +662,7 @@ struct MacDeskView: View {
 
     private func spaceName(_ id: String?) -> String? {
         guard let id else { return nil }
-        return spaces.first { $0.id == id }?.name
+        return deskStore.spacesById[id]?.name
     }
 
     private func spaceColor(_ space: Space) -> Color {
@@ -657,7 +670,7 @@ struct MacDeskView: View {
     }
 
     private func spaceTint(_ bookmark: Bookmark) -> Color {
-        guard let id = bookmark.spaceId, let space = spaces.first(where: { $0.id == id }) else {
+        guard let id = bookmark.spaceId, let space = deskStore.spacesById[id] else {
             return colors.primary
         }
         return spaceColor(space)
@@ -680,8 +693,8 @@ struct MacDeskView: View {
         if let ticket, ticket != epoch { return false }
         guard let userId = await environment.tokenStore.getUserId() else {
             guard ticket == nil || ticket == epoch else { return false }
-            bookmarks = []
-            spaces = []
+            deskStore.updateBookmarks([])
+            deskStore.updateSpaces([])
             setStatus("Sign in with X before syncing. This Mac does not see the phone's library.", error: true)
             return false
         }
@@ -689,8 +702,8 @@ struct MacDeskView: View {
         let loadedSpaces = await environment.spaceStore.getSpaces(userId: userId)
         guard !Task.isCancelled else { return false }
         guard ticket == nil || ticket == epoch else { return false }
-        bookmarks = loadedBookmarks
-        spaces = loadedSpaces
+        deskStore.updateBookmarks(loadedBookmarks)
+        deskStore.updateSpaces(loadedSpaces)
         return true
     }
 
@@ -819,7 +832,7 @@ struct MacDeskView: View {
         if selection.count > 0 {
             export(selectedBookmarks, format: format, title: selection.count == 1 ? MacDeskLibrary.title(selectedBookmarks[0]) : "Selection")
         } else {
-            export(visible, format: format, title: MacDeskLibrary.scopeTitle(scope, spaces: spaces))
+            export(visible, format: format, title: MacDeskLibrary.scopeTitle(scope, spacesById: deskStore.spacesById))
         }
     }
 
@@ -880,7 +893,7 @@ struct MacDeskView: View {
 
     private func file(_ targets: [Bookmark], into spaceId: String?) async {
         guard !targets.isEmpty else { return }
-        if let spaceId, !spaces.contains(where: { $0.id == spaceId }) {
+        if let spaceId, deskStore.spacesById[spaceId] == nil, !spaces.contains(where: { $0.id == spaceId }) {
             setStatus("That space no longer exists.", error: true)
             return
         }
@@ -1031,8 +1044,7 @@ struct MacDeskView: View {
         isSyncing = false
         isResearching = false
         authModel?.onLogout()
-        bookmarks = []
-        spaces = []
+        deskStore.reset()
         selection = []
         scope = .library
         query = ""
