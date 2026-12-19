@@ -84,9 +84,7 @@ struct MarkdownText: View {
         case let .heading(content, multiplier):
             // Headings are FontWeight.Black with the role size scaled by the multiplier.
             Text(content)
-                .font(.system(size: style.size * multiplier, weight: .black))
-                .tracking(style.tracking)
-                .lineSpacing(style.lineSpacing)
+                .curioText(style.with(weight: .black), scale: multiplier)
                 .foregroundStyle(resolvedColor)
 
         case let .quote(content):
@@ -247,7 +245,7 @@ extension MarkdownText {
             } else if chars[i] == "`" {
                 if let end = indexOfChar(chars, "`", from: i + 1) {
                     var run = AttributedString(String(chars[(i + 1)..<end]))
-                    run.font = .system(size: 13, weight: .regular, design: .monospaced)
+                    run.font = .system(.footnote, design: .monospaced)
                     run.foregroundColor = codeColor
                     result.append(run)
                     i = end + 1
@@ -364,10 +362,9 @@ private struct NumberRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(number).")
-                .font(.system(size: style.size, weight: .black))
-                .tracking(style.tracking)
+                .curioText(style.with(weight: .black))
                 .foregroundStyle(accent)
-                .frame(width: 18, alignment: .leading)
+                .frame(minWidth: 18, alignment: .leading)
             Text(content)
                 .curioText(style)
                 .foregroundStyle(color)
@@ -389,9 +386,8 @@ private struct BlockQuote: View {
                 .frame(width: 3, height: 18)
                 .padding(.vertical, 2)
             Text(content)
-                .font(.system(size: style.size, weight: style.weight).italic())
-                .tracking(style.tracking)
-                .lineSpacing(style.lineSpacing)
+                .curioText(style)
+                .italic()
                 .foregroundStyle(color.opacity(0.85))
         }
     }
@@ -409,7 +405,7 @@ private struct CodeBlock: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Text(code)
-                .font(.system(size: 13, weight: baseStyle.weight, design: .monospaced))
+                .curioText(CurioFont.codeBlock.with(weight: baseStyle.weight))
                 .foregroundStyle(codeColor)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)

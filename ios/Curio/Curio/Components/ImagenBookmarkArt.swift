@@ -80,7 +80,7 @@ struct ImagenBookmarkArt: View {
             .accessibilityLabel("Grok-generated cover for \(category ?? "bookmark")")
 
             Text("GROK IMAGINE")
-                .font(.system(size: 8, weight: .black))
+                .curioText(CurioFont.microBlack.with(size: 8))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -96,15 +96,14 @@ struct ImagenBookmarkArt: View {
         Button(action: onGenerateClick) {
             VStack(spacing: 8) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 28, weight: .semibold))
+                    .curioSymbol(size: 28, weight: .semibold, relativeTo: .title)
                     .foregroundStyle(colors.primary)
                 Text("GENERATE IMAGEN VISUAL REPRESENTATION")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall.with(weight: .bold))
                     .foregroundStyle(colors.primary)
                     .multilineTextAlignment(.center)
                 Text("Distinguish categories or content types elegantly")
-                    .font(.system(size: 10, weight: .regular))
+                    .curioText(CurioFont.micro)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
                     .multilineTextAlignment(.center)
             }
@@ -128,7 +127,7 @@ struct ImagenBookmarkArt: View {
 
             // "IMAGEN ACTIVE" badge, top-end.
             Text("IMAGEN ACTIVE")
-                .font(.system(size: 8, weight: .black))
+                .curioText(CurioFont.microBlack.with(size: 8))
                 .foregroundStyle(.white)
                 .accessibilityIdentifier("imagen_active_badge")
                 .padding(.horizontal, 8)
@@ -140,12 +139,10 @@ struct ImagenBookmarkArt: View {
             // Centered category title.
             VStack(spacing: 0) {
                 Text((category ?? "CURATED CONTENT").uppercased())
-                    .font(.system(size: 18, weight: .black))
-                    .tracking(2.0)
+                    .curioText(CurioFont.titleMedium.with(tracking: 2.0))
                     .foregroundStyle(.white)
                 Text("REPRESENTATIVE GENERATIVE GRAPHIC")
-                    .font(.system(size: 8, weight: .bold))
-                    .tracking(1.0)
+                    .curioText(CurioFont.microBold.with(size: 8, tracking: 1.0))
                     .foregroundStyle(Color.white.opacity(0.7))
             }
             .padding(16)

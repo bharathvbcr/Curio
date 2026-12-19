@@ -171,7 +171,7 @@ struct BookmarkFeedView: View {
                 onOpenMenu()
             } label: {
                 Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 20, weight: .semibold))
+                    .curioSymbol(size: 20, weight: .semibold, relativeTo: .title3)
                     .foregroundStyle(colors.onSurface)
                     .frame(width: 44, height: 44)
                     .glassSurface(tier: tier, shape: Circle())
@@ -182,7 +182,7 @@ struct BookmarkFeedView: View {
             // Merged search pill (search field + clear + AI toggle).
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .semibold))
+                    .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
                     .accessibilityHidden(true)
 
@@ -193,7 +193,7 @@ struct BookmarkFeedView: View {
                         set: { viewModel.updateSearchQuery($0) }
                     )
                 )
-                .font(.system(size: 14, weight: .medium))
+                .curioText(CurioFont.bodyMedium.with(tracking: 0))
                 .foregroundStyle(colors.onSurface)
                 .submitLabel(.search)
                 #if os(iOS)
@@ -203,7 +203,7 @@ struct BookmarkFeedView: View {
                 .overlay(alignment: .leading) {
                     if searchQuery.isEmpty {
                         Text("Search your index…")
-                            .font(.system(size: 14, weight: .medium))
+                            .curioText(CurioFont.bodyMedium.with(tracking: 0))
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                             .allowsHitTesting(false)
                     }
@@ -216,7 +216,7 @@ struct BookmarkFeedView: View {
                         viewModel.updateSearchQuery("")
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 18, weight: .semibold))
+                            .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                             .foregroundStyle(colors.onSurface.opacity(0.5))
                             .frame(width: 18, height: 18)
                     }
@@ -257,10 +257,10 @@ struct BookmarkFeedView: View {
                 } else {
                     HStack(spacing: 3) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 12, weight: .semibold))
+                            .curioSymbol(size: 12, weight: .semibold, relativeTo: .caption)
                             .foregroundStyle(isSemantic ? .white : colors.onSurface.opacity(0.6))
                         Text("AI")
-                            .font(.system(size: 11, weight: .black))
+                            .curioText(CurioFont.captionBlack)
                             .foregroundStyle(isSemantic ? .white : colors.onSurface.opacity(0.6))
                     }
                 }
@@ -290,16 +290,15 @@ struct BookmarkFeedView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .bottom, spacing: 6) {
                     Text("\(bookmarks.count)")
-                        .font(.system(size: 28, weight: .black))
-                        .tracking(-1)
+                        .curioText(CurioFont.headlineMedium.with(weight: .black, tracking: -1))
                         .foregroundStyle(colors.onSurface)
                     Text("bookmarks")
-                        .font(.system(size: 12, weight: .bold))
+                        .curioText(CurioFont.bodySmallBold)
                         .foregroundStyle(colors.onSurface.opacity(0.55))
                         .padding(.bottom, 3)
                 }
                 Text("\(stats.curatedCount) curated · \(stats.sourceCount) sources")
-                    .font(.system(size: 11, weight: .regular))
+                    .curioText(CurioFont.caption)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
             }
 
@@ -330,11 +329,11 @@ struct BookmarkFeedView: View {
                         .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .semibold))
+                        .curioSymbol(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.primary)
                 }
                 Text(isSyncing ? "Syncing…" : "Sync")
-                    .font(.system(size: 12, weight: .black))
+                    .curioText(CurioFont.bodySmall.with(weight: .black))
                     .foregroundStyle(colors.primary)
             }
             .padding(.horizontal, 12)
@@ -376,7 +375,7 @@ struct BookmarkFeedView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 18, weight: .semibold))
+                .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                 .foregroundStyle(colors.onSurface.opacity(0.7))
                 .frame(width: 38, height: 38)
                 .background(colors.onSurface.opacity(0.06), in: Circle())
@@ -429,7 +428,7 @@ struct BookmarkFeedView: View {
                         viewModel.selectSpace(nil)
                     } label: {
                         Text("ALL")
-                            .font(.system(size: 11, weight: .bold))
+                            .curioText(CurioFont.captionBold)
                             .foregroundStyle(allActive ? colors.primary : colors.onSurface.opacity(0.7))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
@@ -462,14 +461,14 @@ struct BookmarkFeedView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: spaceIcon(space.icon))
-                    .font(.system(size: 13, weight: .semibold))
+                    .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(chipColor)
                 Text(space.name.uppercased())
-                    .font(.system(size: 11, weight: .bold))
+                    .curioText(CurioFont.captionBold)
                     .foregroundStyle(active ? chipColor : colors.onSurface.opacity(0.7))
                 if space.count > 0 {
                     Text("\(space.count)")
-                        .font(.system(size: 9, weight: .black))
+                        .curioText(CurioFont.microBlack.with(size: 9))
                         .foregroundStyle((active ? chipColor : colors.onSurface).opacity(0.45))
                 }
             }
@@ -498,7 +497,7 @@ struct BookmarkFeedView: View {
                 ZStack {
                     Circle().fill(spaceColor.opacity(0.9))
                     Image(systemName: spaceIcon(space.icon))
-                        .font(.system(size: 15, weight: .semibold))
+                        .curioSymbol(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(.white)
                 }
                 .frame(width: 28, height: 28)
@@ -506,24 +505,22 @@ struct BookmarkFeedView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 6) {
                         Text("SPACE")
-                            .font(.system(size: 9, weight: .black))
-                            .tracking(1.0)
+                            .curioText(CurioFont.microBlack.with(size: 9, tracking: 1))
                             .foregroundStyle(spaceColor)
                         if space.isSmart {
                             Text("· SMART")
-                                .font(.system(size: 9, weight: .black))
-                                .tracking(0.5)
+                                .curioText(CurioFont.microBlack.with(size: 9, tracking: 0.5))
                                 .foregroundStyle(spaceColor.opacity(0.7))
                         }
                     }
                     Text(space.name)
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if !space.description.isBlank {
                         Text(space.description)
-                            .font(.system(size: 11, weight: .regular))
+                            .curioText(CurioFont.caption)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -535,7 +532,7 @@ struct BookmarkFeedView: View {
                     viewModel.selectSpace(nil)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 18, weight: .semibold))
+                        .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                         .foregroundStyle(spaceColor)
                         .frame(width: 24, height: 24)
                 }
@@ -561,14 +558,14 @@ struct BookmarkFeedView: View {
         if selectedTag != nil || !searchQuery.isBlank {
             HStack {
                 Text(filterBannerText)
-                    .font(.system(size: 11, weight: .regular))
+                    .curioText(CurioFont.caption)
                     .foregroundStyle(colors.primary.opacity(0.8))
                 Spacer(minLength: 0)
                 Button {
                     viewModel.clearAllFilters()
                 } label: {
                     Text("CLEAR ALL")
-                        .font(.system(size: 11, weight: .black))
+                        .curioText(CurioFont.captionBlack)
                         .foregroundStyle(colors.error)
                 }
                 .buttonStyle(.plain)
@@ -604,18 +601,18 @@ struct BookmarkFeedView: View {
             // own tap (opens the browser); everywhere else bubbles to the gesture → Settings.
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                    .curioSymbol(size: 20, weight: .semibold, relativeTo: .title3)
                     .foregroundStyle(colors.tertiary)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Add your xAI API key to enable AI features")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
                         .multilineTextAlignment(.leading)
                     Text(.init(
                         "Auto-tagging, chat, and weekly digests need a key from " +
                         "[console.x.ai](https://console.x.ai). Tap to set up in Settings."
                     ))
-                    .font(.system(size: 11, weight: .regular))
+                    .curioText(CurioFont.caption)
                     .foregroundStyle(colors.onSurface.opacity(0.65))
                     .tint(colors.primary)
                     .multilineTextAlignment(.leading)
@@ -640,15 +637,15 @@ struct BookmarkFeedView: View {
         if let loginSuccessMessage, !loginSuccessMessage.isEmpty {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(colors.primary)
                 Text(loginSuccessMessage)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onDismissLoginSuccess) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
@@ -679,7 +676,7 @@ struct BookmarkFeedView: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(message ?? "Synchronizing bookmarks feed from X.com...")
-                    .font(.system(size: 14, weight: .bold))
+                    .curioText(CurioFont.titleSmall)
                     .foregroundStyle(colors.onSurface)
             }
             .padding(12)
@@ -689,17 +686,17 @@ struct BookmarkFeedView: View {
         case let .success(message):
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16))
+                    .curioSymbol(size: 16, relativeTo: .body)
                     .foregroundStyle(colors.primary)
                 Text(message)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     viewModel.dismissSyncBanner()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
@@ -711,11 +708,11 @@ struct BookmarkFeedView: View {
         case let .rateLimited(secondsLeft):
             HStack(spacing: 10) {
                 Image(systemName: "timer")
-                    .font(.system(size: 18, weight: .semibold))
+                    .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(colors.error)
                     .accessibilityLabel("Rate limited lockout")
                 Text("X Rate Limited. Resume syncing in \(secondsLeft)s")
-                    .font(.system(size: 14, weight: .black))
+                    .curioText(CurioFont.titleSmall.with(weight: .black))
                     .foregroundStyle(colors.error)
             }
             .padding(12)
@@ -725,17 +722,17 @@ struct BookmarkFeedView: View {
         case let .error(message):
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 16))
+                    .curioSymbol(size: 16, relativeTo: .body)
                     .foregroundStyle(colors.error)
                 Text(message)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.error)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     viewModel.syncBookmarks(fetchNextPage: false)
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(colors.primary)
                 }
                 .buttonStyle(.plain)
@@ -744,7 +741,7 @@ struct BookmarkFeedView: View {
                     viewModel.dismissSyncBanner()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
@@ -766,17 +763,17 @@ struct BookmarkFeedView: View {
             if showGlobal {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 16))
+                    .curioSymbol(size: 16, relativeTo: .body)
                     .foregroundStyle(colors.error)
                 Text("AI analysis failed: \(message)")
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.error)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     viewModel.clearAnalysisError()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
@@ -813,20 +810,20 @@ struct BookmarkFeedView: View {
         if isFiltering && stats.totalCount > 0 {
             VStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 40, weight: .regular))
+                    .curioSymbol(size: 40, relativeTo: .largeTitle)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
                 Text("No matches")
-                    .font(.system(size: 16, weight: .bold))
+                    .curioText(CurioFont.bodyLarge.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
                 Text("Nothing in your index matches the current search and filters.")
-                    .font(.system(size: 14, weight: .regular))
+                    .curioText(CurioFont.titleSmall.with(weight: .regular))
                     .foregroundStyle(colors.onSurface.opacity(0.65))
                     .multilineTextAlignment(.center)
                 Button {
                     viewModel.clearAllFilters()
                 } label: {
                     Text("Clear filters")
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioText(CurioFont.titleSmall.with(weight: .semibold))
                         .foregroundStyle(colors.primary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
@@ -955,7 +952,7 @@ struct BookmarkFeedView: View {
             ZStack {
                 Circle().fill(colors.primary)
                 Text("\(selectedIds.count)")
-                    .font(.system(size: 14, weight: .black))
+                    .curioText(CurioFont.titleSmall.with(weight: .black))
                     .foregroundStyle(colors.onPrimary)
             }
             .frame(width: 36, height: 36)
@@ -963,10 +960,10 @@ struct BookmarkFeedView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(selectedIds.count == 1 ? "1 selected" : "\(selectedIds.count) selected")
-                    .font(.system(size: 16, weight: .black))
+                    .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
                     .foregroundStyle(colors.onSurface)
                 Text("Bulk index operations")
-                    .font(.system(size: 11, weight: .regular))
+                    .curioText(CurioFont.caption)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -976,8 +973,7 @@ struct BookmarkFeedView: View {
                 selectedIds = allSelected ? [] : allIds
             } label: {
                 Text(allSelected ? "CLEAR" : "ALL")
-                    .font(.system(size: 12, weight: .black))
-                    .tracking(0.5)
+                    .curioText(CurioFont.bodySmall.with(weight: .black, tracking: 0.5))
                     .foregroundStyle(colors.primary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
@@ -990,7 +986,7 @@ struct BookmarkFeedView: View {
                 selectedIds = []
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 18, weight: .semibold))
+                    .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(colors.onSurface.opacity(0.7))
                     .frame(width: 36, height: 36)
                     .background(colors.onSurface.opacity(0.06), in: Circle())
@@ -1036,17 +1032,17 @@ struct BookmarkFeedView: View {
     private var bulkDeleteConfirm: some View {
         HStack(spacing: 8) {
             Image(systemName: "trash")
-                .font(.system(size: 18, weight: .semibold))
+                .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                 .foregroundStyle(colors.error)
             Text("Delete \(selectedIds.count)?")
-                .font(.system(size: 14, weight: .bold))
+                .curioText(CurioFont.titleSmall)
                 .foregroundStyle(colors.onSurface)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 confirmingBulkDelete = false
             } label: {
                 Text("CANCEL")
-                    .font(.system(size: 14, weight: .black))
+                    .curioText(CurioFont.titleSmall.with(weight: .black))
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -1057,7 +1053,7 @@ struct BookmarkFeedView: View {
                 selectedIds = []
             } label: {
                 Text("DELETE")
-                    .font(.system(size: 14, weight: .black))
+                    .curioText(CurioFont.titleSmall.with(weight: .black))
                     .foregroundStyle(colors.error)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -1186,12 +1182,11 @@ private struct ExportArchiveContent: View {
 
     var body: some View {
         Text("EXPORT ARCHIVE")
-            .font(.system(size: 16, weight: .heavy))
-            .tracking(1.0)
+            .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
             .foregroundStyle(colors.secondary)
 
         Text("Export \(selectedCount) bookmarks to JSON, CSV, or BibTeX citation format.")
-            .font(.system(size: 12, weight: .regular))
+            .curioText(CurioFont.bodySmall)
             .foregroundStyle(colors.onSurface.opacity(0.6))
             .multilineTextAlignment(.center)
 
@@ -1228,10 +1223,12 @@ private struct ExportArchiveContent: View {
             dismissCard()
         } label: {
             Text("CANCEL")
-                .font(.system(size: 14, weight: .bold))
+                .curioText(CurioFont.titleSmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .background(colors.onSurface.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.curioPressBounce)
@@ -1247,10 +1244,13 @@ private struct ExportArchiveContent: View {
     ) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: small ? 11 : 12, weight: .black))
+                .curioText(small ? CurioFont.captionBlack : CurioFont.bodySmall.with(weight: .black))
                 .foregroundStyle(foreground)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
-                .frame(height: height)
+                .frame(minHeight: height)
                 .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.curioPressBounce)
@@ -1286,12 +1286,11 @@ private struct ModelDownloadContent: View {
 
     var body: some View {
         Text("AI SEMANTIC SEARCH")
-            .font(.system(size: 16, weight: .heavy))
-            .tracking(1.0)
+            .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
             .foregroundStyle(colors.secondary)
 
         Text("Searches your index by meaning, not just keywords. Runs fully on-device with EmbeddingGemma — a one-time \(EmbeddingModelManager.APPROX_SIZE_LABEL) download, and nothing leaves your phone.")
-            .font(.system(size: 12, weight: .regular))
+            .curioText(CurioFont.bodySmall)
             .foregroundStyle(colors.onSurface.opacity(0.6))
             .multilineTextAlignment(.center)
 
@@ -1300,13 +1299,13 @@ private struct ModelDownloadContent: View {
             ProgressView(value: min(max(fraction, 0), 1))
                 .frame(maxWidth: .infinity)
             Text(label)
-                .font(.system(size: 11, weight: .regular))
+                .curioText(CurioFont.caption)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
 
         default:
             if case let .failed(message) = modelState {
                 Text(message)
-                    .font(.system(size: 11, weight: .regular))
+                    .curioText(CurioFont.caption)
                     .foregroundStyle(colors.error)
                     .multilineTextAlignment(.center)
             }
@@ -1314,7 +1313,7 @@ private struct ModelDownloadContent: View {
             // stored encrypted and reused); tappable markdown link mirrors the Android
             // `ClickableText` annotation.
             Text(.init("Hugging Face token — get one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)"))
-                .font(.system(size: 11, weight: .regular))
+                .curioText(CurioFont.caption)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .tint(colors.primary)
                 .multilineTextAlignment(.center)
@@ -1328,10 +1327,13 @@ private struct ModelDownloadContent: View {
                 Text(isFailed
                     ? "RETRY DOWNLOAD"
                     : "DOWNLOAD (\(EmbeddingModelManager.APPROX_SIZE_LABEL))")
-                    .font(.system(size: 12, weight: .black))
+                    .curioText(CurioFont.bodySmall.with(weight: .black))
                     .foregroundStyle(colors.onPrimary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
+                    .frame(minHeight: 48)
                     .background(colors.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.curioPressBounce)
@@ -1342,10 +1344,13 @@ private struct ModelDownloadContent: View {
             dismissCard()
         } label: {
             Text(isDownloading ? "CONTINUE IN BACKGROUND" : "CANCEL")
-                .font(.system(size: 14, weight: .bold))
+                .curioText(CurioFont.titleSmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .background(colors.onSurface.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.curioPressBounce)
@@ -1374,10 +1379,10 @@ private struct BulkActionTile: View {
         Button(action: onClick) {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .semibold))
+                    .curioSymbol(size: 19, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(tint)
                 Text(label)
-                    .font(.system(size: 12, weight: .heavy))
+                    .curioText(CurioFont.bodySmall.with(weight: .heavy))
                     .foregroundStyle(tint)
                     .lineLimit(1)
                     .truncationMode(.tail)

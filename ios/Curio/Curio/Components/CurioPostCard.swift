@@ -278,7 +278,7 @@ struct CurioPostCard: View {
                         .frame(width: 20, height: 20)
                     if isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
+                            .curioSymbol(size: 11, weight: .bold, relativeTo: .caption2)
                             .foregroundStyle(colors.onPrimary)
                     }
                 }
@@ -293,13 +293,13 @@ struct CurioPostCard: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
                     Text(CurioFormat.displayAuthor(bookmark))
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.titleSmall.with(weight: .black))
                         .foregroundStyle(colors.onSurface)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if bookmark.isAnalyzed {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 13, weight: .semibold))
+                            .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
                             .foregroundStyle(colors.primary)
                             .accessibilityLabel("AI curated")
                     } else if isProcessing {
@@ -309,14 +309,13 @@ struct CurioPostCard: View {
                                 .scaleEffect(0.55)
                                 .tint(colors.primary)
                             Text("Curating…")
-                                .font(.system(size: 11, weight: .bold))
+                                .curioText(CurioFont.captionBold)
                                 .foregroundStyle(colors.primary)
                         }
                     }
                     Spacer(minLength: 0)
                     Text(CurioFormat.relativeTime(bookmark.createdAt))
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.onSurface.opacity(0.5))
                     if isReorderMode {
                         reorderButtons
@@ -325,7 +324,7 @@ struct CurioPostCard: View {
                             withAnimation(CurioMotion.liquid) { isExpanded.toggle() }
                         } label: {
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 20, weight: .semibold))
+                                .curioSymbol(size: 20, weight: .semibold, relativeTo: .title3)
                                 .foregroundStyle(colors.primary)
                                 .rotationEffect(.degrees(isExpanded ? 180 : 0))
                                 .animation(CurioMotion.liquid, value: isExpanded)
@@ -337,8 +336,7 @@ struct CurioPostCard: View {
                     }
                 }
                 Text(handleLine)
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(colors.onSurface.opacity(0.5))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -353,11 +351,11 @@ struct CurioPostCard: View {
                 .frame(width: 44, height: 44)
             if let initial = CurioFormat.authorInitial(bookmark) {
                 Text(String(initial))
-                    .font(.system(size: 18, weight: .black))
+                    .curioText(CurioFont.titleMedium.with(tracking: 0))
                     .foregroundStyle(.white)
             } else {
                 Image(systemName: sourceGlyph(bookmark.sourceType))
-                    .font(.system(size: 22, weight: .semibold))
+                    .curioSymbol(size: 22, weight: .semibold, relativeTo: .title2)
                     .foregroundStyle(.white)
             }
         }
@@ -367,7 +365,7 @@ struct CurioPostCard: View {
         Group {
             Button(action: onMoveUp) {
                 Image(systemName: "chevron.up")
-                    .font(.system(size: 18, weight: .semibold))
+                    .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(colors.primary)
                     .frame(width: 26, height: 26)
             }
@@ -377,7 +375,7 @@ struct CurioPostCard: View {
 
             Button(action: onMoveDown) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 18, weight: .semibold))
+                    .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(colors.primary)
                     .frame(width: 26, height: 26)
             }
@@ -413,8 +411,7 @@ struct CurioPostCard: View {
     private var titleBlock: some View {
         if let title = bookmark.title, !title.isBlank {
             Text(title)
-                .font(.system(size: 18, weight: .black))
-                .lineSpacing(24 - 18)
+                .curioText(CurioFont.titleMedium.with(tracking: 0))
                 .foregroundStyle(colors.onSurface)
                 .lineLimit(isExpanded ? 6 : 2)
                 .truncationMode(.tail)
@@ -427,8 +424,7 @@ struct CurioPostCard: View {
         let snippet = CurioFormat.cleanSnippet(bookmark.text)
         if !snippet.isBlank {
             Text(snippet)
-                .font(.system(size: 14, weight: .medium))
-                .lineSpacing(21 - 14)
+                .curioText(CurioFont.bodyMedium.with(tracking: 0, lineHeight: 21))
                 .foregroundStyle(colors.onSurface.opacity(0.82))
                 .lineLimit(isExpanded ? nil : 3)
                 .truncationMode(.tail)
@@ -462,12 +458,12 @@ struct CurioPostCard: View {
                 if isExpanded, let alt = bookmark.imageAltText, !alt.isBlank {
                     HStack(alignment: .top, spacing: 5) {
                         Text("ALT")
-                            .font(.system(size: 9, weight: .black))
+                            .curioText(CurioFont.microBlack.with(size: 9))
                             .foregroundStyle(colors.primary)
                             .padding(.top, 1)
                         Text(alt)
-                            .font(.system(size: 11, weight: .heavy).italic())
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
+                            .italic()
                             .foregroundStyle(colors.onSurface.opacity(0.55))
                             .lineLimit(3)
                             .truncationMode(.tail)
@@ -501,7 +497,7 @@ struct CurioPostCard: View {
                             withAnimation(CurioMotion.liquid) { isExpanded = true }
                         } label: {
                             Text("+\(overflow)")
-                                .font(.system(size: 11, weight: .black))
+                                .curioText(CurioFont.captionBlack)
                                 .foregroundStyle(colors.onSurface.opacity(0.6))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -520,15 +516,15 @@ struct CurioPostCard: View {
     private func analysisErrorStrip(message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
+                .curioSymbol(size: 14, relativeTo: .subheadline)
                 .foregroundStyle(colors.error)
             Text(message)
-                .font(.system(size: 11, weight: .bold))
+                .curioText(CurioFont.captionBold)
                 .foregroundStyle(colors.error)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { actions.onRunAiAnalysis() } label: {
                 Text("Retry")
-                    .font(.system(size: 11, weight: .black))
+                    .curioText(CurioFont.captionBlack)
                     .foregroundStyle(colors.error)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -551,10 +547,10 @@ struct CurioPostCard: View {
                     Button { openUrlWithFeedback(tweetLink) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.forward.square")
-                                .font(.system(size: 13, weight: .semibold))
+                                .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
                                 .foregroundStyle(colors.primary)
                             Text("View on X")
-                                .font(.system(size: 10, weight: .black))
+                                .curioText(CurioFont.microBlack)
                                 .foregroundStyle(colors.primary)
                         }
                         .padding(.horizontal, 10)
@@ -570,10 +566,10 @@ struct CurioPostCard: View {
                     Button { actions.onSelectSpace(currentSpace.id) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: spaceIcon(currentSpace.icon))
-                                .font(.system(size: 11, weight: .semibold))
+                                .curioSymbol(size: 11, weight: .semibold, relativeTo: .caption2)
                                 .foregroundStyle(spColor)
                             Text(currentSpace.name)
-                                .font(.system(size: 10, weight: .bold))
+                                .curioText(CurioFont.microBold)
                                 .foregroundStyle(spColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -588,10 +584,10 @@ struct CurioPostCard: View {
                     Button { actions.onAssignToSpace(suggestedSpace.id) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 11, weight: .semibold))
+                                .curioSymbol(size: 11, weight: .semibold, relativeTo: .caption2)
                                 .foregroundStyle(sugColor)
                             Text(suggestedSpace.name)
-                                .font(.system(size: 10, weight: .bold))
+                                .curioText(CurioFont.microBold)
                                 .foregroundStyle(sugColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -606,10 +602,10 @@ struct CurioPostCard: View {
                     Button { actions.onRunAiAnalysis() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 11, weight: .semibold))
+                                .curioSymbol(size: 11, weight: .semibold, relativeTo: .caption2)
                                 .foregroundStyle(colors.primary)
                             Text("Curate")
-                                .font(.system(size: 10, weight: .black))
+                                .curioText(CurioFont.microBlack)
                                 .foregroundStyle(colors.primary)
                         }
                         .padding(.horizontal, 8)
@@ -625,10 +621,10 @@ struct CurioPostCard: View {
                     Button { actions.onAcceptCategory() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
+                                .curioSymbol(size: 11, weight: .semibold, relativeTo: .caption2)
                                 .foregroundStyle(sugColor)
                             Text(meta.name)
-                                .font(.system(size: 10, weight: .bold))
+                                .curioText(CurioFont.microBold)
                                 .foregroundStyle(sugColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -644,11 +640,11 @@ struct CurioPostCard: View {
                 if bookmark.sourceType != nil {
                     HStack(spacing: 4) {
                         Text(CurioFormat.sourceDisplayName(bookmark))
-                            .font(.system(size: 10, weight: .bold))
+                            .curioText(CurioFont.microBold)
                             .foregroundStyle(srcColor)
                         if bookmark.referenceCount > 1 {
                             Text("×\(bookmark.referenceCount)")
-                                .font(.system(size: 10, weight: .black))
+                                .curioText(CurioFont.microBlack)
                                 .foregroundStyle(srcColor)
                         }
                     }
@@ -659,7 +655,7 @@ struct CurioPostCard: View {
 
                 if let summary = bookmark.summary, !summary.isBlank {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
+                        .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
                         .foregroundStyle(colors.secondary)
                         .accessibilityLabel("Has summary")
                 }
@@ -670,7 +666,7 @@ struct CurioPostCard: View {
             HStack(spacing: 2) {
                 Button { actions.onToggleFavorite() } label: {
                     Image(systemName: bookmark.isFavorite ? "heart.fill" : "heart")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(bookmark.isFavorite ? Color(argb: 0xFFFF5A6E) : colors.onSurface.opacity(0.55))
                         .bounceScale(active: bookmark.isFavorite)
                         .frame(width: 48, height: 48)
@@ -681,7 +677,7 @@ struct CurioPostCard: View {
 
                 Button { actions.onToggleSavedForLater() } label: {
                     Image(systemName: "clock.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(bookmark.isSavedForLater ? colors.secondary : colors.onSurface.opacity(0.4))
                         .bounceScale(active: bookmark.isSavedForLater)
                         .frame(width: 48, height: 48)
@@ -692,7 +688,7 @@ struct CurioPostCard: View {
 
                 Button { showOptions = true } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .semibold))
+                        .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                         .foregroundStyle(colors.onSurface.opacity(0.55))
                         .frame(width: 30, height: 30)
                 }
@@ -717,17 +713,17 @@ struct CurioPostCard: View {
                 Button { openUrlWithFeedback(url) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "link")
-                            .font(.system(size: 16, weight: .semibold))
+                            .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                             .foregroundStyle(colors.primary)
                         Text(url)
-                            .font(.system(size: 12, weight: .regular, design: .monospaced))
+                            .curioText(CurioFont.codeSmall)
                             .underline()
                             .foregroundStyle(colors.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text("OPEN")
-                            .font(.system(size: 11, weight: .black))
+                            .curioText(CurioFont.captionBlack)
                             .foregroundStyle(colors.primary)
                     }
                     .padding(.horizontal, 10)
@@ -744,8 +740,7 @@ struct CurioPostCard: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(colors.primary)
                     Text("EXTRACTING TEXT…")
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(1.0)
+                        .curioText(CurioFont.captionBold.with(tracking: 1))
                         .foregroundStyle(colors.primary)
                 }
             } else if let ocr = bookmark.ocrText, !ocr.isBlank {
@@ -773,11 +768,10 @@ struct CurioPostCard: View {
                 Button { showNotesEditor = true } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "pencil")
-                            .font(.system(size: 16, weight: .semibold))
+                            .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                             .foregroundStyle(colors.tertiary)
                         Text("ADD A NOTE")
-                            .font(.system(size: 11, weight: .black))
-                            .tracking(0.6)
+                            .curioText(CurioFont.captionBlack.with(tracking: 0.6))
                             .foregroundStyle(colors.tertiary)
                     }
                     .padding(.horizontal, 10)
@@ -799,11 +793,10 @@ struct CurioPostCard: View {
             Button { showOptions = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(colors.primary)
                     Text("CURATE, SHARE & MORE")
-                        .font(.system(size: 11, weight: .black))
-                        .tracking(0.6)
+                        .curioText(CurioFont.captionBlack.with(tracking: 0.6))
                         .foregroundStyle(colors.primary)
                     Spacer(minLength: 0)
                     if isProcessing {
@@ -1026,7 +1019,7 @@ private struct CardOptionsSheet: View {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(colors.primary)
                             Text("Curating…")
-                                .font(.system(size: 13, weight: .bold))
+                                .curioText(CurioFont.footnote.with(weight: .bold))
                                 .foregroundStyle(colors.onSurface.opacity(0.7))
                         }
                         .padding(.leading, 4)
@@ -1060,15 +1053,15 @@ private struct CardOptionsSheet: View {
                 if confirmingDelete {
                     HStack(spacing: 8) {
                         Image(systemName: "trash")
-                            .font(.system(size: 18, weight: .semibold))
+                            .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                             .foregroundStyle(colors.error)
                         Text("Delete this card?")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button { confirmingDelete = false } label: {
                             Text("CANCEL")
-                                .font(.system(size: 14, weight: .black))
+                                .curioText(CurioFont.titleSmall.with(weight: .black))
                                 .foregroundStyle(colors.onSurface.opacity(0.6))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
@@ -1077,7 +1070,7 @@ private struct CardOptionsSheet: View {
                         .buttonStyle(.plain)
                         Button { act { actions.onDelete() } } label: {
                             Text("DELETE")
-                                .font(.system(size: 14, weight: .black))
+                                .curioText(CurioFont.titleSmall.with(weight: .black))
                                 .foregroundStyle(colors.error)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
@@ -1124,8 +1117,7 @@ private struct ChronosFlowActions: View {
 
     var body: some View {
         Text("CHRONOSFLOW")
-            .font(.system(size: 11, weight: .black))
-            .tracking(0.6)
+            .curioText(CurioFont.captionBlack.with(tracking: 0.6))
             .foregroundStyle(colors.primary)
         ChronosRow(systemImage: "alarm", label: "Remind me to read later", tint: colors.secondary) {
             remindExpanded.toggle()
@@ -1134,7 +1126,7 @@ private struct ChronosFlowActions: View {
             ForEach(Array(ChronosReminderChoice.allCases.enumerated()), id: \.offset) { _, choice in
                 Button { onRemind(choice) } label: {
                     Text(choice.label)
-                        .font(.system(size: 14, weight: .semibold))
+                        .curioText(CurioFont.titleSmall.with(weight: .semibold))
                         .foregroundStyle(colors.onSurface)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.init(top: 10, leading: 38, bottom: 10, trailing: 12))
@@ -1162,11 +1154,11 @@ private struct ChronosRow: View {
         Button(action: onClick) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .semibold))
+                    .curioSymbol(size: 17, weight: .semibold, relativeTo: .headline)
                     .foregroundStyle(tint)
                     .frame(width: 20)
                 Text(label)
-                    .font(.system(size: 14, weight: .semibold))
+                    .curioText(CurioFont.titleSmall.with(weight: .semibold))
                     .foregroundStyle(colors.onSurface)
                 Spacer()
             }
@@ -1213,12 +1205,10 @@ private struct SheetHeader: View {
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(CurioFormat.sourceDisplayName(bookmark)) · \(CurioFormat.relativeTime(bookmark.createdAt))")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.6)
+                    .curioText(CurioFont.captionBold.with(tracking: 0.6))
                     .foregroundStyle(colors.primary)
                 Text((bookmark.title?.nonEmptyOrNil) ?? CurioFormat.cleanSnippet(bookmark.text))
-                    .font(.system(size: 18, weight: .black))
-                    .lineSpacing(22 - 18)
+                    .curioText(CurioFont.titleMedium.with(tracking: 0, lineHeight: 22))
                     .foregroundStyle(colors.onSurface)
                     .lineLimit(2)
                     .truncationMode(.tail)
@@ -1236,8 +1226,7 @@ private struct SheetSectionLabel: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .black))
-            .tracking(0.8)
+            .curioText(CurioFont.captionBlack.with(tracking: 0.8))
             .foregroundStyle(colors.onSurface.opacity(0.45))
             .padding(.leading, 4)
             .padding(.bottom, 2)
@@ -1306,7 +1295,7 @@ private struct SheetIconButton: View {
     var body: some View {
         Button(action: onClick) {
             Image(systemName: systemImage)
-                .font(.system(size: 22, weight: .regular))
+                .curioSymbol(size: 22, relativeTo: .title2)
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(tint.opacity(active ? 0.18 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1335,15 +1324,15 @@ private struct SheetListRow: View {
         Button(action: onClick) {
             HStack(spacing: 14) {
                 Image(systemName: action.systemImage)
-                    .font(.system(size: 18, weight: .regular))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(action.tint)
                     .frame(width: 20)
                 Text(action.label)
-                    .font(.system(size: 14, weight: .semibold))
+                    .curioText(CurioFont.titleSmall.with(weight: .semibold))
                     .foregroundStyle(colors.onSurface)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .curioSymbol(size: 12, weight: .semibold, relativeTo: .caption)
                     .foregroundStyle(colors.onSurface.opacity(0.25))
             }
             .padding(.vertical, 11)
@@ -1367,9 +1356,9 @@ private struct SheetFooterRow: View {
             Button(action: onSelect) {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                     Text("Select")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                 }
                 .foregroundStyle(colors.onSurface.opacity(0.7))
                 .frame(maxWidth: .infinity)
@@ -1381,9 +1370,9 @@ private struct SheetFooterRow: View {
             Button(action: onDelete) {
                 HStack(spacing: 8) {
                     Image(systemName: "trash")
-                        .font(.system(size: 16, weight: .semibold))
+                        .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                     Text("Delete")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                 }
                 .foregroundStyle(colors.error)
                 .frame(maxWidth: .infinity)

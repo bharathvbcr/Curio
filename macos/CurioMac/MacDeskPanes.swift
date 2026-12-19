@@ -16,7 +16,7 @@ struct DeskBookmarkRow: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(tint.opacity(0.16))
                 Image(systemName: MacDeskLibrary.symbol(for: bookmark))
-                    .font(.system(size: 13, weight: .semibold))
+                    .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(tint)
             }
             .frame(width: 32, height: 32)
@@ -27,7 +27,7 @@ struct DeskBookmarkRow: View {
                     Text(MacDeskLibrary.title(bookmark))
                         .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Spacer(minLength: 8)
                     Text(CurioFormat.relativeTime(bookmark.createdAt))
                         .font(.caption)
@@ -36,7 +36,7 @@ struct DeskBookmarkRow: View {
                 let excerpt = MacDeskLibrary.excerpt(bookmark)
                 if !excerpt.isEmpty {
                     Text(excerpt)
-                        .font(.system(size: 13))
+                        .curioText(CurioFont.footnote)
                         .foregroundStyle(colors.onSurfaceVariant)
                         .lineLimit(2)
                 }
@@ -745,8 +745,8 @@ struct DeskSpaceSheet: View {
                             selectedIcon = key
                         } label: {
                             Image(systemName: spaceIcon(key))
-                                .font(.system(size: 15))
-                                .frame(width: 30, height: 30)
+                                .curioSymbol(size: 15, relativeTo: .subheadline)
+                                .frame(minWidth: 30, minHeight: 30)
                                 .background(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(selectedIcon == key ? colors.primaryContainer : Color.clear)

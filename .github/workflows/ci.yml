@@ -46,6 +46,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Dynamic Type Font Usage (No Raw Fixed-Size Fonts)
+        run: |
+          set -euo pipefail
+          if grep -rnE '\.font\(\.system\(size:' ios/Curio/Curio macos/CurioMac; then
+            echo "ERROR: Found raw unscaled .font(.system(size:)) call(s). Use .curioText(_:), .curioSymbol(size:weight:relativeTo:), or native Font.system(_:design:weight:) instead."
+            exit 1
+          fi
+          if ! grep -q '@ScaledMetric' ios/Curio/Curio/Theme/CurioTypography.swift; then
+            echo "ERROR: Expected @ScaledMetric Dynamic Type scaling in ios/Curio/Curio/Theme/CurioTypography.swift."
+            exit 1
+          fi
+
       - name: Install XcodeGen and Generate Project
         run: |
           xcodebuild -version
@@ -79,6 +91,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify Dynamic Type Font Usage (No Raw Fixed-Size Fonts)
+        run: |
+          set -euo pipefail
+          if grep -rnE '\.font\(\.system\(size:' ios/Curio/Curio macos/CurioMac; then
+            echo "ERROR: Found raw unscaled .font(.system(size:)) call(s). Use .curioText(_:), .curioSymbol(size:weight:relativeTo:), or native Font.system(_:design:weight:) instead."
+            exit 1
+          fi
 
       - name: Install XcodeGen and Generate Project
         run: |

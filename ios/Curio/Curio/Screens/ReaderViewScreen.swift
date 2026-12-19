@@ -131,7 +131,7 @@ struct ReaderView: View {
         HStack {
             Button(action: onClose) {
                 Image(systemName: "arrow.left")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(colors.onSurface)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -143,8 +143,7 @@ struct ReaderView: View {
             Spacer()
 
             Text("READER VIEW")
-                .font(.system(size: 14, weight: .heavy))
-                .tracking(1.5)
+                .curioText(CurioFont.labelLarge.with(weight: .heavy, tracking: 1.5))
                 .foregroundStyle(colors.primary)
 
             Spacer()
@@ -193,7 +192,7 @@ struct ReaderView: View {
     ) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: size, weight: weight))
+                .curioText(CurioFont.bodyMedium.with(size: size, weight: weight, tracking: 0))
                 .foregroundStyle(selected ? colors.primary : colors.onSurface)
                 .padding(8)
                 .frame(minWidth: 48, minHeight: 48)
@@ -216,18 +215,18 @@ struct ReaderView: View {
             // Faithful to the Android reader: the AI category IS shown here in the reader metadata
             // chip (the "no category in UI" rule governs the feed cards).
             Text((bookmark.category ?? "Uncategorized").uppercased())
-                .font(.system(size: 11, weight: .black))
+                .curioText(CurioFont.captionBlack)
                 .foregroundStyle(colors.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(colors.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             Text("•")
-                .font(.system(size: 14))
+                .curioText(CurioFont.bodyMedium.with(weight: .regular, tracking: 0))
                 .foregroundStyle(colors.onSurface.opacity(0.4))
 
             Text(formattedTime)
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.5))
         }
     }
@@ -242,8 +241,7 @@ struct ReaderView: View {
             return "Untitled Curio"
         }()
         Text(title)
-            .font(.system(size: 32, weight: .black))
-            .lineSpacing(38 - 32)
+            .curioText(CurioFont.headlineLarge.with(tracking: 0, lineHeight: 38))
             .foregroundStyle(colors.onSurface)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("reader_title")
@@ -256,7 +254,7 @@ struct ReaderView: View {
         // `bookmark.url?.ifBlank { null }?.let { … }`.
         if let raw = bookmark.url, !raw.isBlank {
             Text(raw)
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .underline()
                 .foregroundStyle(colors.secondary)
                 .onTapGesture {
@@ -286,30 +284,27 @@ struct ReaderView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let sourceTitle = bookmark.sourceTitle, !sourceTitle.isBlank {
                     Text(sourceTitle)
-                        .font(.system(size: 18 * fontScale, weight: .bold))
-                        .lineSpacing(28 - 18)
+                        .curioText(CurioFont.readerHeadline.with(lineHeight: 28), scale: fontScale)
                         .foregroundStyle(srcColor)
                 }
                 if let sourceAuthors = bookmark.sourceAuthors, !sourceAuthors.isBlank {
                     Text(sourceAuthors)
-                        .font(.system(size: 12, weight: .regular))
+                        .curioText(CurioFont.bodySmall)
                         .italic()
                         .foregroundStyle(colors.onSurface.opacity(0.65))
                 }
                 if bookmark.referenceCount > 1 {
                     Text("Mentioned in \(bookmark.referenceCount) bookmarks")
-                        .font(.system(size: 11, weight: .regular))
+                        .curioText(CurioFont.caption)
                         .foregroundStyle(srcColor.opacity(0.7))
                 }
                 if let sourceAbstract = bookmark.sourceAbstract, !sourceAbstract.isBlank {
                     Divider().overlay(srcColor.opacity(0.15))
                     Text("ABSTRACT")
-                        .font(.system(size: 11, weight: .black))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall.with(weight: .black))
                         .foregroundStyle(srcColor)
                     Text(sourceAbstract)
-                        .font(.system(size: 14 * fontScale, weight: .regular, design: .serif))
-                        .lineSpacing((22 - 14) * fontScale)
+                        .curioText(CurioFont.readerAbstract, scale: fontScale)
                         .foregroundStyle(colors.onSurface.opacity(0.85))
                 }
             }
@@ -327,12 +322,10 @@ struct ReaderView: View {
             Divider().overlay(colors.tertiary.opacity(0.2))
             Spacer().frame(height: 8)
             Text("DEEP ANALYSIS")
-                .font(.system(size: 11, weight: .black))
-                .tracking(1.0)
+                .curioText(CurioFont.labelSmall.with(weight: .black))
                 .foregroundStyle(colors.tertiary)
             Text(deep)
-                .font(.system(size: 14 * fontScale, weight: .regular))
-                .lineSpacing((22 - 14) * fontScale)
+                .curioText(CurioFont.readerDeepAnalysis, scale: fontScale)
                 .foregroundStyle(colors.onSurface.opacity(0.85))
             Spacer().frame(height: 8)
         }
@@ -345,8 +338,7 @@ struct ReaderView: View {
         // `bookmark.summary ?: "No Summary available. …"`.
         let summary = bookmark.summary ?? "No Summary available. Execute AI analysis to generate a cognitive outline."
         Text(summary)
-            .font(.system(size: 16 * fontScale, weight: .regular, design: .serif))
-            .lineSpacing((26 - 16) * fontScale)
+            .curioText(CurioFont.readerBody, scale: fontScale)
             .foregroundStyle(colors.onSurface.opacity(0.85))
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("reader_summary_content")
@@ -359,13 +351,12 @@ struct ReaderView: View {
         if !bookmark.tags.isEmpty {
             Spacer().frame(height: 16)
             Text("TAGS")
-                .font(.system(size: 11, weight: .bold))
-                .tracking(1.0)
+                .curioText(CurioFont.labelSmall.with(weight: .bold))
                 .foregroundStyle(colors.onSurface.opacity(0.4))
             FlowLayout(spacing: 8) {
                 ForEach(bookmark.tags, id: \.self) { tag in
                     Text("#\(tag)")
-                        .font(.system(size: 12, weight: .bold))
+                        .curioText(CurioFont.bodySmallBold)
                         .foregroundStyle(colors.onSurface.opacity(0.7))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -386,13 +377,11 @@ struct ReaderView: View {
             Spacer().frame(height: 16)
 
             Text("RAW TEXT TRANSCRIPTION")
-                .font(.system(size: 11, weight: .black))
-                .tracking(1.0)
+                .curioText(CurioFont.labelSmall.with(weight: .black))
                 .foregroundStyle(colors.primary)
 
             Text(ocr)
-                .font(.system(size: 14 * fontScale, weight: .regular))
-                .lineSpacing((22 - 14) * fontScale)
+                .curioText(CurioFont.readerDeepAnalysis, scale: fontScale)
                 .foregroundStyle(colors.onSurface.opacity(0.7))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("reader_raw_text")

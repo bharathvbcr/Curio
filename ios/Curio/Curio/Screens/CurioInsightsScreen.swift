@@ -112,23 +112,22 @@ struct CurioInsightsView: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             Text("YOUR RESEARCH INDEX")
-                .font(.system(size: 11, weight: .black))
-                .tracking(1.5)
+                .curioText(CurioFont.captionBlack.with(tracking: 1.5))
                 .foregroundStyle(Color.white.opacity(0.85))
             if stats.totalCount == 0 {
                 Text("Start building your index")
-                    .font(.system(size: 22, weight: .black))
+                    .curioText(CurioFont.titleLarge.with(tracking: 0))
                     .foregroundStyle(Color.white)
                 Text("Sync bookmarks from X to unlock insights, digests, and AI chat.")
-                    .font(.system(size: 13, weight: .bold))
+                    .curioText(CurioFont.footnote.with(weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.85))
                 Spacer().frame(height: 8)
                 Button(action: onNavigateToFeed) {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 14, weight: .semibold))
+                            .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         Text("GO TO BOOKMARKS")
-                            .font(.system(size: 12, weight: .black))
+                            .curioText(CurioFont.bodySmall.with(weight: .black))
                     }
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 16)
@@ -138,11 +137,10 @@ struct CurioInsightsView: View {
                 .buttonStyle(.curioPressBounce)
             } else {
             Text("\(stats.totalCount)")
-                .font(.system(size: 72, weight: .black))
-                .tracking(-3)
+                .curioText(CurioFont.displayLarge.with(size: 72, tracking: -3))
                 .foregroundStyle(Color.white)
             Text("\(stats.curatedCount) AI-curated · \(Int(pct * 100))% complete")
-                .font(.system(size: 14, weight: .bold))
+                .curioText(CurioFont.titleSmall)
                 .foregroundStyle(Color.white.opacity(0.9))
             Spacer().frame(height: 6)
             // Progress track + animated fill (rounded-50 capsule).
@@ -196,10 +194,10 @@ struct CurioInsightsView: View {
             HStack(spacing: 8) {
                 // Workspaces → "square.grid.2x2.fill".
                 Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(colors.primary)
                 Text("SPACE DISTRIBUTION")
-                    .font(.system(size: 11, weight: .black))
+                    .curioText(CurioFont.captionBlack)
                     .foregroundStyle(colors.primary)
             }
 
@@ -207,11 +205,11 @@ struct CurioInsightsView: View {
             let populated = spaces.filter { $0.count > 0 }.sorted { $0.count > $1.count }
             if populated.isEmpty {
                 Text("No filed bookmarks yet. Curate a bookmark or add it to a Space to populate this view.")
-                    .font(.system(size: 12))
+                    .curioText(CurioFont.bodySmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                 Button(action: onNavigateToFeed) {
                     Text("GO TO BOOKMARKS")
-                        .font(.system(size: 11, weight: .black))
+                        .curioText(CurioFont.captionBlack)
                         .foregroundStyle(colors.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -246,10 +244,10 @@ struct CurioInsightsView: View {
                 HStack {
                     HStack(spacing: 7) {
                         Image(systemName: spaceIcon(space.icon))
-                            .font(.system(size: 13))
+                            .curioSymbol(size: 13, relativeTo: .footnote)
                             .foregroundStyle(color)
                         Text(space.name.uppercased())
-                            .font(.system(size: 12, weight: .bold))
+                            .curioText(CurioFont.bodySmallBold)
                             .foregroundStyle(colors.onSurface)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -257,10 +255,10 @@ struct CurioInsightsView: View {
                     Spacer()
                     HStack(spacing: 4) {
                         Text("\(space.count) · \(Int(pct * 100))%")
-                            .font(.system(size: 12, weight: .bold))
+                            .curioText(CurioFont.bodySmallBold)
                             .foregroundStyle(colors.onSurface.opacity(0.65))
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
+                            .curioSymbol(size: 12, weight: .semibold, relativeTo: .caption)
                             .foregroundStyle(colors.onSurface.opacity(0.4))
                     }
                 }
@@ -289,20 +287,20 @@ struct CurioInsightsView: View {
             HStack(spacing: 8) {
                 // LocalFireDepartment → "flame.fill".
                 Image(systemName: "flame.fill")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(colors.tertiary)
                 Text("HOT TOPICS")
-                    .font(.system(size: 11, weight: .black))
+                    .curioText(CurioFont.captionBlack)
                     .foregroundStyle(colors.tertiary)
             }
 
             if stats.topTags.isEmpty {
                 Text("No tags yet. Curate bookmarks to surface trending topics.")
-                    .font(.system(size: 12))
+                    .curioText(CurioFont.bodySmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                 Button(action: onNavigateToFeed) {
                     Text("GO TO BOOKMARKS")
-                        .font(.system(size: 11, weight: .black))
+                        .curioText(CurioFont.captionBlack)
                         .foregroundStyle(colors.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -324,10 +322,10 @@ struct CurioInsightsView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Text("#\(tag)")
-                                    .font(.system(size: 12, weight: .black))
+                                    .curioText(CurioFont.bodySmall.with(weight: .black))
                                     .foregroundStyle(colors.primary)
                                 Text("\(count)")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .curioText(CurioFont.captionBold)
                                     .foregroundStyle(colors.onSurface.opacity(0.5))
                             }
                             .padding(.horizontal, 12)
@@ -370,17 +368,16 @@ private struct WeeklyDigestCard: View {
             HStack(spacing: 8) {
                 // AutoAwesome → "sparkles".
                 Image(systemName: "sparkles")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(accent)
                 Text("WEEKLY DIGEST")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(0.8)
+                    .curioText(CurioFont.captionBlack.with(tracking: 0.8))
                     .foregroundStyle(accent)
                 Spacer()
                 // `if (state is Ready) Text("${state.itemCount} saves")` — the count is the `.ready` payload.
                 if case let .ready(_, count) = state {
                     Text("\(count) saves")
-                        .font(.system(size: 11, weight: .bold))
+                        .curioText(CurioFont.captionBold)
                         .foregroundStyle(colors.onSurface.opacity(0.5))
                 }
             }
@@ -397,7 +394,7 @@ private struct WeeklyDigestCard: View {
         switch state {
         case .idle:
             Text("Get a themed AI summary of what you saved this week — grouped by theme, with what's worth a closer look.")
-                .font(.system(size: 12))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.65))
             DigestActionButton(label: "GENERATE DIGEST", accent: accent, onClick: onGenerate)
 
@@ -408,7 +405,7 @@ private struct WeeklyDigestCard: View {
                     .tint(accent)
                     .frame(width: 18, height: 18)
                 Text("Reading your week…")
-                    .font(.system(size: 14, weight: .bold))
+                    .curioText(CurioFont.titleSmall)
                     .foregroundStyle(colors.onSurface)
             }
 
@@ -444,7 +441,7 @@ private struct WeeklyDigestCard: View {
 
         case let .empty(reason):
             Text(reason)
-                .font(.system(size: 12))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.65))
             HStack(spacing: 8) {
                 DigestActionButton(label: "GO TO BOOKMARKS", accent: accent, onClick: onNavigateToFeed)
@@ -455,7 +452,7 @@ private struct WeeklyDigestCard: View {
 
         case let .error(message):
             Text(message)
-                .font(.system(size: 12))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.error)
             HStack(spacing: 8) {
                 DigestActionButton(label: "TRY AGAIN", accent: accent, onClick: onGenerate)
@@ -491,16 +488,15 @@ private struct RediscoverCard: View {
             HStack(spacing: 8) {
                 // Refresh → "arrow.clockwise".
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(accent)
                 Text("REDISCOVER")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(0.8)
+                    .curioText(CurioFont.captionBlack.with(tracking: 0.8))
                     .foregroundStyle(accent)
                 Spacer()
                 Button(action: onShuffle) {
                     Text("SHUFFLE")
-                        .font(.system(size: 11, weight: .black))
+                        .curioText(CurioFont.captionBlack)
                         .foregroundStyle(accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -510,7 +506,7 @@ private struct RediscoverCard: View {
             }
 
             Text("Saves you haven't starred — worth a second look.")
-                .font(.system(size: 12))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
 
             ForEach(picks) { b in
@@ -535,13 +531,13 @@ private struct RediscoverCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     // `sourceTitle?.takeIf { isNotBlank } ?: title?.takeIf { isNotBlank } ?: text.take(80).trim()`.
                     Text(rediscoverTitle(b))
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(CurioFormat.sourceDisplayName(b)) · saved \(CurioFormat.relativeTime(b.createdAt))")
-                        .font(.system(size: 11))
+                        .curioText(CurioFont.caption)
                         .foregroundStyle(colors.onSurface.opacity(0.5))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -549,10 +545,10 @@ private struct RediscoverCard: View {
                 // Link → "link" + chevron affordance.
                 HStack(spacing: 4) {
                     Image(systemName: "link")
-                        .font(.system(size: 16))
+                        .curioSymbol(size: 16, relativeTo: .body)
                         .foregroundStyle(accent)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .curioSymbol(size: 12, weight: .semibold, relativeTo: .caption)
                         .foregroundStyle(colors.onSurface.opacity(0.4))
                 }
                 .accessibilityLabel("Open link")
@@ -592,13 +588,14 @@ private struct DigestActionButton: View {
     var body: some View {
         Button(action: onClick) {
             Text(label)
-                .font(.system(size: 12, weight: .black))
-                .tracking(0.5)
+                .curioText(CurioFont.bodySmall.with(weight: .black, tracking: 0.5))
                 // `if (filled) onTertiary else accent`.
                 .foregroundStyle(filled ? colors.onTertiary : accent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
                 .background(
                     (filled ? accent : accent.opacity(0.12)),
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)

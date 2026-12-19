@@ -122,7 +122,7 @@ struct SettingsView: View {
                                     }
                                 } label: {
                                     Text(chip.label)
-                                        .font(.system(size: 13, weight: .bold))
+                                        .curioText(CurioFont.footnote.with(weight: .bold))
                                         .foregroundStyle(colors.primary)
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 8)
@@ -167,18 +167,17 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Aesthetics & Colors")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 Spacer().frame(height: 8)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Cosmic Slate Palette")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
                     Text("Curio uses a fixed premium color scheme on iOS")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,7 +187,7 @@ struct SettingsView: View {
                 Spacer().frame(height: 12)
 
                 Text("OS Dark Style Preference")
-                    .font(.system(size: 14, weight: .bold))
+                    .curioText(CurioFont.titleSmall)
                     .foregroundStyle(colors.onSurface)
 
                 Spacer().frame(height: 6)
@@ -227,14 +226,13 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
                 Text("xAI API Key")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 Text(.init(viewModel.xaiKeyConfigured
                      ? "Key configured — AI analysis, chat, and image generation are active. Rotate it anytime at [console.x.ai](https://console.x.ai) → API Keys. Stored encrypted on this device only."
                      : "Required. Get a free key at [console.x.ai](https://console.x.ai) → API Keys. Stored encrypted on this device only."))
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(viewModel.xaiKeyConfigured
                         ? colors.onSurface.opacity(0.6)
                         : colors.error.opacity(0.8))
@@ -254,7 +252,7 @@ struct SettingsView: View {
                     keyInput = ""
                 } label: {
                     Text("Save key")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onPrimary)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -284,11 +282,10 @@ struct SettingsView: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Allow assistants to modify my bookmarks")
-                        .font(.system(size: 18, weight: .bold))
+                        .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                         .foregroundStyle(colors.onSurface)
                     Text("When off, AI agents and system assistants can still search and read your library, but can't add bookmarks, edit notes, or change favourites.")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -313,26 +310,24 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
                 Text("X Live Session Control")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 // Authenticated row + LOG OUT pill.
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Authenticated with PKCE")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                         Text("Locally encrypted security token handles active")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button(action: onLogout) {
                         Text("LOG OUT")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.error)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
@@ -352,8 +347,7 @@ struct SettingsView: View {
                     .frame(height: 1)
                 Spacer().frame(height: 8)
                 Text("DANGER ZONE")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(1.0)
+                    .curioText(CurioFont.captionBlack.with(tracking: 1))
                     .foregroundStyle(colors.error.opacity(0.85))
                 Spacer().frame(height: 4)
 
@@ -361,11 +355,10 @@ struct SettingsView: View {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Purge Local Database")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                         Text("Clears cached bookmark lists and OCR records safely")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -375,11 +368,10 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "trash.slash")    // Icons.Default.DeleteSweep
-                                .font(.system(size: 16))
+                                .curioSymbol(size: 16, relativeTo: .body)
                                 .accessibilityLabel("Purge DB icon")
                             Text("PURGE CACHE")
-                                .font(.system(size: 11, weight: .heavy))
-                                .tracking(1.0)
+                                .curioText(CurioFont.labelSmall)
                         }
                         .foregroundStyle(colors.error)
                         .padding(.horizontal, 16)
@@ -402,17 +394,16 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Data Portability & Porting")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Backup & Export JSON")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                         Text("Extracts all offline stored bookmarks, screen extractions and AI curation tags securely")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -422,12 +413,11 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "icloud.and.arrow.up")    // Icons.Default.CloudSync
-                                .font(.system(size: 16))
+                                .curioSymbol(size: 16, relativeTo: .body)
                                 .foregroundStyle(colors.primary)
                                 .accessibilityLabel("Export JSON backup icon")
                             Text("BACKUP JSON")
-                                .font(.system(size: 11, weight: .heavy))
-                                .tracking(1.0)
+                                .curioText(CurioFont.labelSmall)
                                 .foregroundStyle(colors.primary)
                         }
                         .padding(.horizontal, 16)
@@ -466,17 +456,16 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Research Intelligence")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Semantic acceleration")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                         Text(semanticAccelerationSubtitle)
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -550,18 +539,18 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(message ?? "Working…")
-                    .font(.system(size: 12, weight: .medium))
+                    .curioText(CurioFont.bodySmall.with(weight: .medium))
                     .foregroundStyle(colors.onSurface.opacity(0.8))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         case let .success(message):
             Text("✓ \(message)")
-                .font(.system(size: 12, weight: .medium))
+                .curioText(CurioFont.bodySmall.with(weight: .medium))
                 .foregroundStyle(colors.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .error(message):
             Text(message)
-                .font(.system(size: 12, weight: .medium))
+                .curioText(CurioFont.bodySmall.with(weight: .medium))
                 .foregroundStyle(colors.error)
                 .frame(maxWidth: .infinity, alignment: .leading)
         default:
@@ -573,7 +562,7 @@ struct SettingsView: View {
     private var embeddingEngineSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Embedding engine")
-                .font(.system(size: 14, weight: .bold))
+                .curioText(CurioFont.titleSmall)
                 .foregroundStyle(colors.onSurface)
 
             HStack(spacing: 8) {
@@ -584,7 +573,7 @@ struct SettingsView: View {
                         EmbeddingPreference.set(backend)
                     } label: {
                         Text(backend.settingsLabel)
-                            .font(.system(size: 12, weight: selected ? .heavy : .medium))
+                            .curioText(CurioFont.bodySmall.with(weight: selected ? .heavy : .medium))
                             .foregroundStyle(selected ? colors.primary : colors.onSurface.opacity(0.7))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -598,8 +587,7 @@ struct SettingsView: View {
             }
 
             Text(embeddingBackend.settingsDescription)
-                .font(.system(size: 11, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.labelSmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
         }
     }
@@ -628,16 +616,15 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "brain.head.profile")    // Icons.Default.Psychology
-                        .font(.system(size: 20))
+                        .curioSymbol(size: 20, relativeTo: .title3)
                         .foregroundStyle(colors.primary)
                     Text("On-Device Embedding")
-                        .font(.system(size: 18, weight: .bold))
+                        .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                         .foregroundStyle(colors.onSurface)
                 }
 
                 Text("Private semantic indexing with EmbeddingGemma — vectors are computed entirely on your device, no cloud. \(EmbeddingModelManager.APPROX_SIZE_LABEL) download.")
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
 
                 // EmbeddingGemma is Gemma-license-gated on Hugging Face, so the first download
@@ -646,8 +633,7 @@ struct SettingsView: View {
                 // to the feed sheet. A blank field reuses the token already saved in TokenStore.
                 if viewModel.embeddingModelState != .ready {
                     Text(.init("First download needs a free Hugging Face token — get one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), then accept the Gemma license on the model page. Stored encrypted on this device."))
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .tint(colors.primary)
 
@@ -670,11 +656,10 @@ struct SettingsView: View {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Index while charging")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
                         Text("Backfill embeddings on-device only when plugged in & battery isn't low")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
+                            .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -703,7 +688,7 @@ struct SettingsView: View {
         case .absent:
             HStack(alignment: .center) {
                 Text("Model not downloaded")
-                    .font(.system(size: 14, weight: .bold))
+                    .curioText(CurioFont.titleSmall)
                     .foregroundStyle(colors.onSurface)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
@@ -719,7 +704,7 @@ struct SettingsView: View {
         case let .downloading(fraction, label):
             VStack(alignment: .leading, spacing: 6) {
                 Text(label)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.primary)
                 if fraction > 0 {
                     ProgressView(value: fraction)
@@ -737,10 +722,10 @@ struct SettingsView: View {
                 HStack(alignment: .center) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark")    // Icons.Default.Check
-                            .font(.system(size: 16))
+                            .curioSymbol(size: 16, relativeTo: .body)
                             .foregroundStyle(Color(argb: 0xFF4CAF50))
                         Text("Model ready · on-device")
-                            .font(.system(size: 14, weight: .bold))
+                            .curioText(CurioFont.titleSmall)
                             .foregroundStyle(Color(argb: 0xFF4CAF50))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -760,8 +745,7 @@ struct SettingsView: View {
                     CurioNotifier.notify("Building on-device index…")
                 } label: {
                     Text("BUILD INDEX NOW")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, 14)
@@ -777,7 +761,7 @@ struct SettingsView: View {
         case let .failed(message):
             VStack(alignment: .leading, spacing: 6) {
                 Text(message)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                     .foregroundStyle(colors.error)
                 Button {
                     viewModel.downloadEmbeddingModel(token: embedHfToken)
@@ -795,14 +779,13 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Liquid-Glass Render Engine")
-                    .font(.system(size: 18, weight: .bold))
+                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
                     .foregroundStyle(colors.onSurface)
 
                 Spacer().frame(height: 6)
 
                 Text("Currently resolved: \(tierName(resolvedTier).uppercased())")
-                    .font(.system(size: 14, weight: .bold))
-                    .tracking(0.1)
+                    .curioText(CurioFont.titleSmall.with(tracking: 0.1))
                     .foregroundStyle(colors.primary)
 
                 Spacer().frame(height: 12)
@@ -861,11 +844,10 @@ struct SettingsView: View {
         Button(action: onSelect) {
             HStack(spacing: 8) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 20))
+                    .curioSymbol(size: 20, relativeTo: .title3)
                     .foregroundStyle(selected ? colors.primary : colors.onSurfaceVariant)
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
-                    .tracking(0.25)
+                    .curioText(CurioFont.bodyMedium)
                     .foregroundStyle(colors.onSurface)
                 Spacer(minLength: 0)
             }
@@ -888,19 +870,17 @@ struct SettingsView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
-                    .font(.system(size: 14, weight: .bold))
+                    .curioText(CurioFont.titleSmall)
                     .foregroundStyle(colors.onSurface)
                 Text(subtitle)
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: onTap) {
                 Text(actionLabel)
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(accent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -914,8 +894,7 @@ struct SettingsView: View {
     /// A standalone accent pill label (DOWNLOAD / DELETE / RETRY).
     private func accentPill(_ label: String, accent: Color, background: Color) -> some View {
         Text(label)
-            .font(.system(size: 11, weight: .heavy))
-            .tracking(1.0)
+            .curioText(CurioFont.labelSmall)
             .foregroundStyle(accent)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
