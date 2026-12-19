@@ -67,15 +67,11 @@ struct GlassScaffold<TopBar: View, BottomBar: View, FAB: View, Content: View>: V
     }
 
     /// The content area with the FAB overlaid bottom-trailing (the Compose `floatingActionButton`
-    /// slot). Combine adjacent glass shapes — the bars + FAB — in a `GlassEffectContainer` on
-    /// iOS 26 so their specular highlights merge correctly (CONVENTIONS §8).
+    /// slot). Combine adjacent glass shapes — the bars + FAB — in a `GlassEffectContainer` so
+    /// their specular highlights merge correctly (CONVENTIONS §8).
     @ViewBuilder
     private func contentLayer(tier: GlassTier) -> some View {
-        if #available(iOS 26, macOS 26, *) {
-            GlassEffectContainer {
-                contentWithFab(tier: tier)
-            }
-        } else {
+        GlassEffectContainer {
             contentWithFab(tier: tier)
         }
     }

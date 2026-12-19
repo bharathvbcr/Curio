@@ -10,8 +10,7 @@
 //  machinery is dropped). Solid (and Reduce Transparency) uses an opaque manual recipe
 //  (translucent fill, no specular/blur). The `glassSurface(...)` ViewModifier carries the
 //  EXACT per-mode alphas/hex (tint, specular, top light line, hairline border) VERBATIM.
-//  Every native-glass API is behind `#available(iOS 26, *)` with a `.ultraThinMaterial`
-//  fallback. Honor `accessibilityReduceTransparency` (→ Solid/opaque).
+//  Honor `accessibilityReduceTransparency` (→ Solid/opaque).
 //
 //  The manual recipe below replicates the Android layering bottom→top:
 //    1. translucent tint fill (the "frost") — a vertical gradient tint → tint·0.65α
@@ -63,20 +62,15 @@ enum GlassTokens {
 
 /// Picks the safest glass rendering tier.
 ///
-/// Android `rememberGlassTier` keyed off low-RAM + SDK level. On iOS, the load-bearing
+/// Android `rememberGlassTier` keyed off low-RAM + SDK level. On iOS and macOS, the load-bearing
 /// gate is accessibility: **Reduce Transparency forces `.solid`** (opaque, no specular/blur).
-/// Otherwise native iOS 26 glass is available → `.full`; pre-26 devices degrade to `.blur`
-/// (which falls back to `.ultraThinMaterial` in the modifier). An explicit `override` always
-/// wins, exactly like the Android signature.
+/// Otherwise native Liquid Glass is used (`.full`). An explicit `override` always wins, exactly
+/// like the Android signature.
 @MainActor
 func resolveGlassTier(override: GlassTier? = nil, reduceTransparency: Bool) -> GlassTier {
     if let override { return override }
     if reduceTransparency { return .solid }
-    if #available(iOS 26, macOS 26, *) {
-        return .full
-    } else {
-        return .blur
-    }
+    return .full
 }
 
 // MARK: - glassSurface modifier
@@ -139,25 +133,15 @@ private struct GlassSurfaceModifier<S: Shape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        // Native iOS 26 glass for Full/Blur when transparency is allowed; else the manual
-        // recipe (also the Reduce-Transparency / Solid path).
-        if tier != .solid, !reduceTransparency, #available(iOS 26, macOS 26, *) {
+        // Native Liquid Glass for Full/Blur when transparency is allowed; else the manual
+        // recipe (the Reduce-Transparency / Solid path).
+        if tier != .solid, !reduceTransparency {
             // Native Liquid Glass. `Glass.tint(_:)` takes an optional `Color?`, so passing a
             // `nil` tint yields plain `.regular` (the native effect samples the backdrop itself
             // — no manual frost needed); a non-nil tint colors the glass.
             let glass: Glass = Glass.regular.tint(tint)
             content
                 .glassEffect(glass, in: shape)
-        } else if tier != .solid, !reduceTransparency {
-            // Pre-iOS-26 fallback: a real material backdrop + the manual sheen/border.
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .modifier(ManualGlassDecorations(
-                    shape: shape,
-                    resolvedSheen: resolvedSheen,
-                    resolvedBorder: resolvedBorder,
-                    specularTop: specularTop
-                ))
         } else {
             // Solid / Reduce-Transparency: opaque manual recipe, no blur, no specular.
             content
@@ -188,9 +172,9 @@ private struct GlassSurfaceModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// Shared specular sheen + top light line + hairline border, drawn over whatever base
-/// (native glass fallback or solid fill) sits beneath. Replicates the Android linear-gradient
-/// specular, the `drawBehind` top line (1.5× a 1pt stroke), and the 1pt clipped border.
+/// Shared specular sheen + top light line + hairline border, drawn over the solid fill
+/// beneath. Replicates the Android linear-gradient specular, the `drawBehind` top line
+/// (1.5× a 1pt stroke), and the 1pt clipped border.
 private struct ManualGlassDecorations<S: Shape>: ViewModifier {
     let shape: S
     let resolvedSheen: Color

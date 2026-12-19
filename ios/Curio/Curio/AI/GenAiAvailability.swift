@@ -26,9 +26,9 @@ enum FeatureStatus: String, Sendable {
 ///
 /// Direct port of the Android `GenAiAvailability`. The reflective AICore class-probe + low-RAM
 /// check is replaced by `SystemLanguageModel.default.availability` (DESIGN tech-mapping table:
-/// "ML Kit GenAI FeatureStatus → SystemLanguageModel.availability"). On OS versions that predate
-/// Foundation Models — or builds without the framework — the gate reports ``FeatureStatus/UNAVAILABLE``
-/// so the pipeline degrades to the cloud / offline-keyword backend exactly like an AICore-less Android device.
+/// "ML Kit GenAI FeatureStatus → SystemLanguageModel.availability"). On builds without the
+/// FoundationModels framework, the gate reports ``FeatureStatus/UNAVAILABLE`` so the pipeline
+/// degrades to the cloud / offline-keyword backend exactly like an AICore-less Android device.
 struct GenAiAvailability: Sendable {
 
     private let probe: @Sendable () -> FeatureStatus
@@ -54,31 +54,29 @@ struct GenAiAvailability: Sendable {
         probe()
     }
 
-    /// Live device gate. `#available(iOS 26, *)` alone is false on a native Mac target, which would
-    /// report Apple Intelligence as missing on macOS 26.
+    /// Live device gate querying `SystemLanguageModel.default.availability`.
     static func systemProbe() -> FeatureStatus {
         #if canImport(FoundationModels)
-        if #available(iOS 26, macOS 26, *) {
-            switch SystemLanguageModel.default.availability {
-            case .available:
-                return .AVAILABLE
-            case .unavailable(let reason):
-                switch reason {
-                case .deviceNotEligible:
-                    return .UNAVAILABLE
-                case .appleIntelligenceNotEnabled:
-                    return .DOWNLOADABLE
-                case .modelNotReady:
-                    return .DOWNLOADING
-                @unknown default:
-                    return .UNAVAILABLE
-                }
+        switch SystemLanguageModel.default.availability {
+        case .available:
+            return .AVAILABLE
+        case .unavailable(let reason):
+            switch reason {
+            case .deviceNotEligible:
+                return .UNAVAILABLE
+            case .appleIntelligenceNotEnabled:
+                return .DOWNLOADABLE
+            case .modelNotReady:
+                return .DOWNLOADING
             @unknown default:
                 return .UNAVAILABLE
             }
+        @unknown default:
+            return .UNAVAILABLE
         }
-        #endif
+        #else
         return .UNAVAILABLE
+        #endif
     }
 
     /// True only when the on-device model is ready to run inference right now.

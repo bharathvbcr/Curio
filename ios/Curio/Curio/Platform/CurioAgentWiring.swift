@@ -80,7 +80,7 @@ struct CurioResearchSynthesizer: ResearchSynthesizer {
 
     private func privateBrief(question: String, bookmarks: [Bookmark]) async -> AgentToolResult {
         #if canImport(FoundationModels)
-        if #available(iOS 26, macOS 26, *), availability.isNanoUsable() {
+        if availability.isNanoUsable() {
             let lines = bookmarks.map { bookmark in
                 "- \(bookmark.id): \(bookmark.title ?? bookmark.sourceTitle ?? "Untitled") — \(bookmark.summary ?? String(bookmark.text.prefix(180)))"
             }.joined(separator: "\n")
