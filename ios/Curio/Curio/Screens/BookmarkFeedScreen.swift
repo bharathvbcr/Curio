@@ -43,8 +43,7 @@ struct BookmarkFeedView: View {
     @Bindable var viewModel: BookmarkViewModel
     let tier: GlassTier
     let onBookmarkClick: (Bookmark) -> Void
-    var onOpenMenu: () -> Void = {}
-    /// Opens the Settings screen (the BYOK setup banner's tap target). Port of `onNavigateToSettings`.
+    /// Opens the Settings screen (top-bar gear + BYOK setup banner tap target). Port of `onNavigateToSettings`.
     var onNavigateToSettings: () -> Void = {}
     var loginSuccessMessage: String? = nil
     var onDismissLoginSuccess: () -> Void = {}
@@ -58,10 +57,17 @@ struct BookmarkFeedView: View {
     @State private var showBulkSpaceDialog = false
     @State private var showBulkNewSpace = false
     @State private var isReorderMode = false
+    @State private var showFilterSheet = false
     @State private var showExportDialog = false
     @State private var showModelDialog = false
     /// Two-step bulk-delete arming. Port of `var confirmingBulkDelete by remember { … false }`.
     @State private var confirmingBulkDelete = false
+
+    private var activeFilterCount: Int {
+        (quickFilter != .all ? 1 : 0) +
+        (selectedSpaceId != nil ? 1 : 0) +
+        (selectedTag != nil ? 1 : 0)
+    }
 
     // MARK: - Derived reads (mirror the Kotlin `collectAsState` snapshots)
 
@@ -97,13 +103,10 @@ struct BookmarkFeedView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     headerItem
-                    loginSuccessBanner
-                    byokSetupBanner
-                    syncStatusBanner
-                    analysisErrorBanner
+                    priorityBannerSlot
                     listSection
-                    // `item { Spacer(modifier = Modifier.height(80.dp)) }`.
-                    Spacer().frame(height: 80)
+                    // Extra bottom clearance so the last card stays clear of LiquidGlassFab.
+                    Spacer().frame(height: 120)
                 }
                 .padding(.horizontal, 16)
             }
@@ -124,6 +127,13 @@ struct BookmarkFeedView: View {
                 CurioNotifier.notify(message)
             }
         }
+        .task(id: loginSuccessMessage) {
+            guard let msg = loginSuccessMessage, !msg.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if loginSuccessMessage == msg {
+                onDismissLoginSuccess()
+            }
+        }
         .task(id: viewModel.syncState) {
             if case .success = viewModel.syncState {
                 try? await Task.sleep(for: .seconds(5))
@@ -138,6 +148,10 @@ struct BookmarkFeedView: View {
         .onChange(of: selectedIds) { _, _ in
             confirmingBulkDelete = false
         }
+        .sheet(isPresented: $showFilterSheet) {
+            filterSheet
+                .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showExportDialog) { exportDialog }
         .sheet(isPresented: $showModelDialog) { modelDialog }
         .sheet(isPresented: $showBulkSpaceDialog) { bulkSpaceDialog }
@@ -145,40 +159,23 @@ struct BookmarkFeedView: View {
     }
 
     // ========================================================================
-    // 0. MERGED HEADER — brand · search · controls · filters
+    // 0. COMPACT TWO-ROW HEADER — search row + single control row
     // ========================================================================
 
     private var headerItem: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             searchRow          // Row 1
             statControlStrip   // Row 2
-            quickFilterRow     // Row 3
-            spaceChipsRow      // Row 4
-            activeSpaceBanner
-            activeFilterBanner
         }
         // `Modifier.statusBarsPadding().padding(top = 6.dp)` — the status-bar inset is provided by
         // the scroll view's safe area; the explicit top padding is carried.
         .padding(.top, 6)
     }
 
-    // ── Row 1: hamburger · merged search pill (with AI toggle) · live count ──
+    // ── Row 1: merged search pill (with AI toggle) · Settings gear ──
 
     private var searchRow: some View {
         HStack(spacing: 8) {
-            // Menu button (opens the workspace drawer).
-            Button {
-                onOpenMenu()
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(colors.onSurface)
-                    .frame(width: 44, height: 44)
-                    .glassSurface(tier: tier, shape: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open menu")
-
             // Merged search pill (search field + clear + AI toggle).
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -230,6 +227,20 @@ struct BookmarkFeedView: View {
             .padding(.trailing, 6)
             .frame(maxWidth: .infinity)
             .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 26, style: .continuous))
+
+            // Settings gear button (one-tap access to Settings).
+            Button {
+                onNavigateToSettings()
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(colors.onSurface)
+                    .frame(width: 44, height: 44)
+                    .glassSurface(tier: tier, shape: Circle())
+            }
+            .buttonStyle(.curioPressBounce)
+            .accessibilityLabel("Open settings")
+            .accessibilityIdentifier("feed_settings_button")
         }
         .frame(maxWidth: .infinity)
     }
@@ -282,39 +293,71 @@ struct BookmarkFeedView: View {
         .accessibilityLabel(isSemantic ? "Disable AI semantic search" : "Enable AI semantic search")
     }
 
-    // ── Row 2: compact stat + control strip ──
+    // ── Row 2: single compact action row (count · Filter pill · Sync · overflow) ──
 
     private var statControlStrip: some View {
-        HStack(alignment: .center) {
-            // Stats.
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .bottom, spacing: 6) {
-                    Text("\(bookmarks.count)")
-                        .font(.system(size: 28, weight: .black))
-                        .tracking(-1)
-                        .foregroundStyle(colors.onSurface)
-                    Text("bookmarks")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(colors.onSurface.opacity(0.55))
-                        .padding(.bottom, 3)
-                }
-                Text("\(stats.curatedCount) curated · \(stats.sourceCount) sources")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(colors.onSurface.opacity(0.5))
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("\(bookmarks.count)")
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundStyle(colors.onSurface)
+                Text(bookmarks.count == 1 ? "bookmark" : "bookmarks")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.onSurface.opacity(0.6))
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 0)
 
-            // Controls.
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                filterPill
                 syncPill
                 overflowMenu
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
-        .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// Compact Filter pill with active-filter count badge — opens the modal filter sheet.
+    private var filterPill: some View {
+        let hasActive = activeFilterCount > 0
+        return Button {
+            showFilterSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(hasActive ? colors.primary : colors.onSurface.opacity(0.75))
+                Text("Filter")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(hasActive ? colors.primary : colors.onSurface.opacity(0.8))
+                if hasActive {
+                    Text("\(activeFilterCount)")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(colors.onPrimary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(colors.primary, in: Capsule())
+                        .accessibilityIdentifier("active_filter_badge")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                hasActive ? colors.primary.opacity(0.16) : colors.onSurface.opacity(0.06),
+                in: Capsule()
+            )
+            .overlay {
+                if hasActive {
+                    Capsule().stroke(colors.primary.opacity(0.45), lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(.curioPressBounce)
+        .accessibilityIdentifier("feed_filter_button")
     }
 
     /// Primary "Sync" labeled pill.
@@ -384,74 +427,165 @@ struct BookmarkFeedView: View {
         .accessibilityLabel("More actions")
     }
 
-    // ── Row 3: quick filters (All · Favorites · Read later) ──
+    // ========================================================================
+    // MODAL FILTER SHEET — Quick filters · Spaces · Active tag · Clear all
+    // ========================================================================
 
-    private var quickFilterRow: some View {
-        HStack(spacing: 8) {
-            QuickFilterPill(
-                label: "All",
-                systemImage: "bookmark.fill",
-                count: quickFilter == .all ? bookmarks.count : nil,
-                active: quickFilter == .all,
-                color: colors.primary
-            ) { viewModel.setQuickFilter(.all) }
-
-            QuickFilterPill(
-                label: "Favorites",
-                systemImage: "heart.fill",
-                count: stats.favoriteCount,
-                active: quickFilter == .favorites,
-                color: Color(argb: 0xFFFF5A6E)
-            ) { viewModel.setQuickFilter(.favorites) }
-
-            // The Kotlin `READ_LATER` pill maps to the Swift enum's `.saved`.
-            QuickFilterPill(
-                label: "Read later",
-                systemImage: "clock.fill",
-                count: stats.readLaterCount,
-                active: quickFilter == .saved,
-                color: colors.secondary
-            ) { viewModel.setQuickFilter(.saved) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // ── Row 4: Space chips — quick-switch the feed between collections ──
-
-    @ViewBuilder
-    private var spaceChipsRow: some View {
-        if !spaces.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    // "All" — clears the Space scope.
-                    let allActive = selectedSpaceId == nil
-                    Button {
-                        viewModel.selectSpace(nil)
-                    } label: {
-                        Text("ALL")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(allActive ? colors.primary : colors.onSurface.opacity(0.7))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(
-                                (allActive ? colors.primary.opacity(0.2) : colors.onSurface.opacity(0.05)),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(allActive ? colors.primary : .clear, lineWidth: 1)
+    private var filterSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Header: title · Clear all · Done
+                HStack {
+                    Text("Filters")
+                        .font(.system(size: 20, weight: .black))
+                        .foregroundStyle(colors.onSurface)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        if activeFilterCount > 0 || !searchQuery.isBlank {
+                            Button {
+                                viewModel.clearAllFilters()
+                            } label: {
+                                Text("Clear all")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(colors.error)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(colors.error.opacity(0.12), in: Capsule())
                             }
+                            .buttonStyle(.curioPressBounce)
+                            .accessibilityIdentifier("filter_sheet_clear_all")
+                        }
+                        Button {
+                            showFilterSheet = false
+                        } label: {
+                            Text("Done")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(colors.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(colors.primary.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.curioPressBounce)
+                        .accessibilityIdentifier("filter_sheet_done")
                     }
-                    .buttonStyle(.plain)
-                    .bounceScale(active: allActive)
+                }
 
-                    ForEach(spaces) { space in
-                        spaceChip(space)
+                // Quick filters (All · Favorites · Read later)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("QUICK FILTERS")
+                        .font(.system(size: 11, weight: .heavy))
+                        .tracking(1.0)
+                        .foregroundStyle(colors.onSurface.opacity(0.55))
+
+                    FlowLayout(spacing: 8) {
+                        QuickFilterPill(
+                            label: "All",
+                            systemImage: "bookmark.fill",
+                            count: stats.totalCount > 0 ? stats.totalCount : nil,
+                            active: quickFilter == .all,
+                            color: colors.primary
+                        ) { viewModel.setQuickFilter(.all) }
+
+                        QuickFilterPill(
+                            label: "Favorites",
+                            systemImage: "heart.fill",
+                            count: stats.favoriteCount,
+                            active: quickFilter == .favorites,
+                            color: Color(argb: 0xFFFF5A6E)
+                        ) { viewModel.setQuickFilter(.favorites) }
+
+                        // The Kotlin `READ_LATER` pill maps to the Swift enum's `.saved`.
+                        QuickFilterPill(
+                            label: "Read later",
+                            systemImage: "clock.fill",
+                            count: stats.readLaterCount,
+                            active: quickFilter == .saved,
+                            color: colors.secondary
+                        ) { viewModel.setQuickFilter(.saved) }
+                    }
+                }
+
+                // Spaces
+                if !spaces.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("SPACES")
+                            .font(.system(size: 11, weight: .heavy))
+                            .tracking(1.0)
+                            .foregroundStyle(colors.onSurface.opacity(0.55))
+
+                        FlowLayout(spacing: 8) {
+                            let allActive = selectedSpaceId == nil
+                            Button {
+                                viewModel.selectSpace(nil)
+                            } label: {
+                                Text("ALL SPACES")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(allActive ? colors.primary : colors.onSurface.opacity(0.7))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        (allActive ? colors.primary.opacity(0.2) : colors.onSurface.opacity(0.06)),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(allActive ? colors.primary : .clear, lineWidth: 1)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .bounceScale(active: allActive)
+
+                            ForEach(spaces) { space in
+                                spaceChip(space)
+                            }
+                        }
+
+                        if let desc = activeSpace?.description, !desc.isBlank {
+                            Text(desc)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(colors.onSurface.opacity(0.6))
+                        }
+                    }
+                }
+
+                // Active tag chip with clear action
+                if let tag = selectedTag {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("ACTIVE TAG")
+                            .font(.system(size: 11, weight: .heavy))
+                            .tracking(1.0)
+                            .foregroundStyle(colors.onSurface.opacity(0.55))
+
+                        Button {
+                            viewModel.selectTag(nil)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "tag.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("#\(tag)")
+                                    .font(.system(size: 12, weight: .bold))
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundStyle(colors.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(colors.primary.opacity(0.14), in: Capsule())
+                            .overlay {
+                                Capsule().stroke(colors.primary.opacity(0.4), lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.curioPressBounce)
+                        .accessibilityLabel("Clear tag filter \(tag)")
+                        .accessibilityIdentifier("filter_sheet_clear_tag")
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background(colors.surface.ignoresSafeArea())
+        .accessibilityIdentifier("feed_filter_sheet")
     }
 
     private func spaceChip(_ space: Space) -> some View {
@@ -464,19 +598,19 @@ struct BookmarkFeedView: View {
                 Image(systemName: spaceIcon(space.icon))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(chipColor)
-                Text(space.name.uppercased())
+                Text(space.name)
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(active ? chipColor : colors.onSurface.opacity(0.7))
+                    .foregroundStyle(active ? chipColor : colors.onSurface.opacity(0.8))
                 if space.count > 0 {
                     Text("\(space.count)")
-                        .font(.system(size: 9, weight: .black))
-                        .foregroundStyle((active ? chipColor : colors.onSurface).opacity(0.45))
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle((active ? chipColor : colors.onSurface).opacity(0.5))
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
             .background(
-                (active ? chipColor.opacity(0.2) : colors.onSurface.opacity(0.05)),
+                (active ? chipColor.opacity(0.2) : colors.onSurface.opacity(0.06)),
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay {
@@ -488,107 +622,36 @@ struct BookmarkFeedView: View {
         .bounceScale(active: active)
     }
 
-    // ── Active Space banner — shown when the feed is scoped to a Space ──
+    // ========================================================================
+    // UNIFIED PRIORITY STATUS SLOT
+    // ========================================================================
 
-    @ViewBuilder
-    private var activeSpaceBanner: some View {
-        if let space = activeSpace {
-            let spaceColor = Color(packedARGB: space.color)
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle().fill(spaceColor.opacity(0.9))
-                    Image(systemName: spaceIcon(space.icon))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 28, height: 28)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text("SPACE")
-                            .font(.system(size: 9, weight: .black))
-                            .tracking(1.0)
-                            .foregroundStyle(spaceColor)
-                        if space.isSmart {
-                            Text("· SMART")
-                                .font(.system(size: 9, weight: .black))
-                                .tracking(0.5)
-                                .foregroundStyle(spaceColor.opacity(0.7))
-                        }
-                    }
-                    Text(space.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if !space.description.isBlank {
-                        Text(space.description)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
-                    viewModel.selectSpace(nil)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(spaceColor)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Exit space")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(spaceColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(spaceColor.opacity(0.4), lineWidth: 1)
-            }
-            .accessibilityIdentifier("active_space_banner")
-        }
+    /// Global analysis error when the failed bookmark is not currently visible in the feed.
+    private var globalAnalysisErrorMessage: String? {
+        guard case let .error(message, bookmarkId) = viewModel.analysisState else { return nil }
+        let showGlobal = bookmarkId == nil || !bookmarks.contains(where: { $0.id == bookmarkId })
+        return showGlobal ? message : nil
     }
 
-    // ── Active query / tag filter banner ──
-
+    /// Renders at most one banner above the bookmark list, matching Android's priority order:
+    /// sync error → AI analysis error → rate limited → sync loading → sync success → login success → BYOK setup.
     @ViewBuilder
-    private var activeFilterBanner: some View {
-        if selectedTag != nil || !searchQuery.isBlank {
-            HStack {
-                Text(filterBannerText)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(colors.primary.opacity(0.8))
-                Spacer(minLength: 0)
-                Button {
-                    viewModel.clearAllFilters()
-                } label: {
-                    Text("CLEAR ALL")
-                        .font(.system(size: 11, weight: .black))
-                        .foregroundStyle(colors.error)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity)
+    private var priorityBannerSlot: some View {
+        if case .error = viewModel.syncState {
+            syncStatusBanner
+        } else if globalAnalysisErrorMessage != nil {
+            analysisErrorBanner
+        } else if case .rateLimited = viewModel.syncState {
+            syncStatusBanner
+        } else if case .loading = viewModel.syncState {
+            syncStatusBanner
+        } else if case .success = viewModel.syncState {
+            syncStatusBanner
+        } else if let msg = loginSuccessMessage, !msg.isEmpty {
+            loginSuccessBanner
+        } else if !viewModel.xaiKeyConfigured {
+            byokSetupBanner
         }
-    }
-
-    /// `buildString { append("Filtering: "); if (query) "Query '$q' • "; if (tag) "Tag '#$t' " }
-    /// .trimEnd(' ', '•')`.
-    private var filterBannerText: String {
-        var s = "Filtering: "
-        if !searchQuery.isBlank { s += "Query '\(searchQuery)' • " }
-        if let tag = selectedTag { s += "Tag '#\(tag)' " }
-        // `trimEnd(' ', '•')` strips trailing spaces and bullets (NOT a both-ends trim).
-        while let last = s.last, last == " " || last == "•" {
-            s.removeLast()
-        }
-        return s
     }
 
     // ========================================================================
@@ -656,15 +719,6 @@ struct BookmarkFeedView: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.25))
-            .task(id: loginSuccessMessage) {
-                // `loginSuccessMessage` is already the non-optional, non-empty value unwrapped by the
-                // enclosing `if let` shorthand at the top of this banner.
-                let msg = loginSuccessMessage
-                try? await Task.sleep(for: .seconds(5))
-                if loginSuccessMessage == msg {
-                    onDismissLoginSuccess()
-                }
-            }
         }
     }
 

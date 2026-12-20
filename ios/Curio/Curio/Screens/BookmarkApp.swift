@@ -51,6 +51,8 @@ struct BookmarkApp: View {
 
     /// The selected top-level destination. Port of `var currentRoute by remember { … Bookmarks }`.
     @State private var currentRoute: CurioDestination = .bookmarks
+    /// Prior tab before opening Settings so Back returns to where the user came from.
+    @State private var previousTab: CurioDestination = .bookmarks
     /// Manual `GlassTier` override from Settings (`nil` = auto). Port of `glassTierOverride`.
     @State private var glassTierOverride: GlassTier? = nil
     /// Whether the manual "add bookmark" dialog is showing. Port of `showInputForm`.
@@ -58,8 +60,6 @@ struct BookmarkApp: View {
     /// The bookmark opened in the full-screen reader, or `nil` when closed. Port of
     /// `activeReaderBookmark`. Drives `.fullScreenCover(item:)`.
     @State private var activeReaderBookmark: Bookmark? = nil
-    /// Whether the workspace side drawer is open. Replaces the Compose `DrawerState`.
-    @State private var isDrawerOpen: Bool = false
     /// Global transient feedback (ports Android `CurioNotifier` + `SnackbarHost`).
     @State private var globalToast: String?
 
@@ -138,7 +138,7 @@ struct BookmarkApp: View {
         .modifier(ReaderCover(bookmark: $activeReaderBookmark, tier: resolvedTier, darkTheme: isDark))
     }
 
-    // MARK: - Signed-in shell (scaffold + drawer)
+    // MARK: - Signed-in shell
 
     @ViewBuilder
     private func signedInShell(userId: String, username: String?, name: String?) -> some View {
@@ -149,11 +149,6 @@ struct BookmarkApp: View {
                 .ignoresSafeArea()
 
             scaffold(userId: userId, username: username, name: name)
-
-            // Side drawer overlay (the `ModalNavigationDrawer` analogue): a dimming scrim + the
-            // sliding 310pt sheet. Kept inside the shell so it floats above the scaffold but below
-            // the reader cover.
-            drawerOverlay(userId: userId, username: username, name: name)
         }
         // The manual-add dialog is presented as a slide-up sheet (CONVENTIONS §8 dialogs). Port of
         // the Compose `if (showInputForm) ManualAddBookmarkDialog(...)`.
@@ -222,31 +217,51 @@ struct BookmarkApp: View {
     private func scaffold(userId: String, username: String?, name: String?) -> some View {
         GlassScaffold(
             topBar: { _ in
-                // The bookmarks feed embeds its own merged search header (menu + search), so the
-                // separate title bar is skipped there to reclaim vertical space. Port of the Kotlin
-                // `if (currentRoute != Bookmarks) GlassTopBar(...)`.
+                // The bookmarks feed embeds its own merged search header (search + Settings gear),
+                // so the separate title bar is skipped there to reclaim vertical space.
                 if currentRoute != .bookmarks {
-                    GlassTopBar(
-                        title: currentRoute.title,
-                        tier: resolvedTier,
-                        navigationIcon: {
-                            Button {
-                                openDrawer()
-                            } label: {
-                                Image(systemName: "line.3.horizontal")
-                                    .accessibilityLabel("Open side workspace menu")
+                    if currentRoute == .settings {
+                        GlassTopBar(
+                            title: currentRoute.title,
+                            tier: resolvedTier,
+                            navigationIcon: {
+                                Button {
+                                    currentRoute = previousTab
+                                } label: {
+                                    Image(systemName: "chevron.backward")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .frame(width: 36, height: 36)
+                                        .accessibilityLabel("Back")
+                                }
+                                .buttonStyle(.curioPressBounce)
+                                .tint(.primary)
+                                .accessibilityIdentifier("settings_back_button")
                             }
-                            .buttonStyle(.curioPressBounce)
-                            .tint(.primary)
-                        }
-                    )
+                        )
+                    } else {
+                        GlassTopBar(
+                            title: currentRoute.title,
+                            tier: resolvedTier,
+                            actions: {
+                                Button {
+                                    openSettings()
+                                } label: {
+                                    Image(systemName: "gearshape.fill")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .frame(width: 36, height: 36)
+                                        .accessibilityLabel("Open settings")
+                                }
+                                .buttonStyle(.curioPressBounce)
+                                .tint(.primary)
+                                .accessibilityIdentifier("topbar_settings_button")
+                            }
+                        )
+                    }
                 }
             },
             bottomBar: { _ in
-                // The bottom bar hides while the keyboard is up. SwiftUI's `.keyboardLayoutGuide`
-                // is implicit; we gate on a keyboard-visibility observer to mirror the Kotlin
-                // `if (!isKeyboardOpen) GlassBottomBar(...)`.
-                if !isKeyboardVisible {
+                // Hide the bottom bar while the keyboard is up or while on Settings.
+                if !isKeyboardVisible && currentRoute != .settings {
                     GlassBottomBar(
                         items: Self.navItems,
                         currentRoute: currentRoute.id,
@@ -272,22 +287,21 @@ struct BookmarkApp: View {
                 }
             },
             content: { _, _ in
-                routedContent
+                routedContent(userId: userId, username: username, name: name)
             }
         )
     }
 
     /// The routed screen for the current destination. Each screen receives the shared VM + tier.
     @ViewBuilder
-    private var routedContent: some View {
+    private func routedContent(userId: String, username: String?, name: String?) -> some View {
         switch currentRoute {
         case .bookmarks:
             BookmarkFeedView(
                 viewModel: bookmarkViewModel,
                 tier: resolvedTier,
                 onBookmarkClick: { activeReaderBookmark = $0 },
-                onOpenMenu: { openDrawer() },
-                onNavigateToSettings: { currentRoute = .settings },
+                onNavigateToSettings: { openSettings() },
                 loginSuccessMessage: authViewModel.loginSuccessMessage,
                 onDismissLoginSuccess: { authViewModel.clearLoginSuccess() }
             )
@@ -305,71 +319,33 @@ struct BookmarkApp: View {
                 viewModel: bookmarkViewModel,
                 tier: resolvedTier,
                 onNavigateToFeed: { currentRoute = .bookmarks },
-                onNavigateToSettings: { currentRoute = .settings }
+                onNavigateToSettings: { openSettings() }
             )
         case .chat:
             CurioChatView(
                 viewModel: bookmarkViewModel,
                 tier: resolvedTier,
                 onNavigateToBookmarks: { currentRoute = .bookmarks },
-                onNavigateToSettings: { currentRoute = .settings }
+                onNavigateToSettings: { openSettings() }
             )
         case .settings:
             SettingsView(
                 glassTierOverride: $glassTierOverride,
                 resolvedTier: resolvedTier,
                 onLogout: { authViewModel.onLogout() },
-                viewModel: bookmarkViewModel
+                viewModel: bookmarkViewModel,
+                accountName: name,
+                accountUsername: username,
+                accountUserId: userId
             )
         }
     }
 
-    // MARK: - Drawer overlay (ModalNavigationDrawer analogue)
-
-    @ViewBuilder
-    private func drawerOverlay(userId: String, username: String?, name: String?) -> some View {
-        // Dimming scrim — tap to close. Only hit-testable while open.
-        Color.black
-            .opacity(isDrawerOpen ? 0.4 : 0.0)
-            .ignoresSafeArea()
-            .allowsHitTesting(isDrawerOpen)
-            .onTapGesture { closeDrawer() }
-            .animation(CurioMotion.fade, value: isDrawerOpen)
-
-        // The sliding 310pt sheet.
-        DrawerContent(
-            currentRoute: $currentRoute,
-            tier: resolvedTier,
-            userId: userId,
-            username: username,
-            name: name,
-            onNavigate: { dest in
-                currentRoute = dest
-                closeDrawer()
-            }
-        )
-        .frame(width: 310)
-        .frame(maxHeight: .infinity)
-        // Slide in from the leading edge.
-        .offset(x: isDrawerOpen ? 0 : -340)
-        .animation(CurioMotion.liquid, value: isDrawerOpen)
-        // Edge drag-to-close gesture (a lightweight `DrawerState.close()` analogue).
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onEnded { value in
-                    if value.translation.width < -40 { closeDrawer() }
-                }
-        )
-    }
-
-    // MARK: - Drawer open/close
-
-    private func openDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = true }
-    }
-
-    private func closeDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = false }
+    private func openSettings() {
+        if currentRoute != .settings {
+            previousTab = currentRoute
+            currentRoute = .settings
+        }
     }
 
     // MARK: - Keyboard visibility
@@ -380,11 +356,7 @@ struct BookmarkApp: View {
 
     // MARK: - Bottom-nav items (Compose `navItems`)
 
-    /// The three primary tabs shown in the glass bottom bar. Carries the exact route ids + labels
-    /// from the Kotlin `navItems`; Compose `ImageVector`s map to SF Symbols (CONVENTIONS §8 icons:
-    /// Bookmarks→`bookmark.fill`/`bookmark`, Workspaces→`square.grid.2x2.fill`/`square.grid.2x2`,
-    /// Psychology→`brain.head.profile` for "Curio AI"). Insights + Settings are reachable from the
-    /// workspace drawer only.
+    /// The four primary workspace tabs shown in the glass bottom bar.
     private static let navItems: [GlassNavigationItem] = [
         GlassNavigationItem(
             selectedIcon: "bookmark.fill",
@@ -397,6 +369,12 @@ struct BookmarkApp: View {
             unselectedIcon: "square.grid.2x2",
             label: "Spaces",
             route: "spaces"
+        ),
+        GlassNavigationItem(
+            selectedIcon: "chart.bar.fill",
+            unselectedIcon: "chart.bar",
+            label: "Insights",
+            route: "insights"
         ),
         GlassNavigationItem(
             selectedIcon: "brain.head.profile.fill",
@@ -416,235 +394,6 @@ private struct ThemeColorsReader<Content: View>: View {
     @Environment(\.curioColors) private var colors
     @ViewBuilder let content: (CurioColorScheme) -> Content
     var body: some View { content(colors) }
-}
-
-// MARK: - DrawerContent (the ModalDrawerSheet body)
-
-/// The workspace side-drawer content. Direct port of the Compose `ModalDrawerSheet { Column { … } }`
-/// body: brand + signed-in identity header, a divider, the "WORKSPACE" label, the four primary nav
-/// rows, a flexible spacer, a divider, and the connected-X-account card. Every
-/// user-facing string is carried verbatim (CONVENTIONS §4).
-private struct DrawerContent: View {
-    @Binding var currentRoute: CurioDestination
-    let tier: GlassTier
-    let userId: String
-    let username: String?
-    let name: String?
-    let onNavigate: (CurioDestination) -> Void
-
-    @Environment(\.curioColors) private var colors
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Brand + signed-in identity header.
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(colors.primary.opacity(0.15))
-                    Image(systemName: "bookmark.fill")
-                        .foregroundStyle(colors.primary)
-                        .font(.system(size: 24))
-                }
-                .frame(width: 44, height: 44)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Curio")
-                        .font(.system(size: 16, weight: .black))
-                        .foregroundStyle(colors.onSurface)
-                    Text("Your research index")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(colors.onSurface.opacity(0.5))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            // Divider line (onSurface@0.08).
-            colors.onSurface.opacity(0.08)
-                .frame(height: 1)
-                .frame(maxWidth: .infinity)
-
-            Text("WORKSPACE")
-                .font(.system(size: 11, weight: .heavy))
-                .tracking(1.2)
-                .foregroundStyle(colors.primary)
-
-            DrawerNavRow(
-                icon: "bookmark.fill",
-                label: "My Bookmarks",
-                selected: currentRoute == .bookmarks,
-                onClick: { onNavigate(.bookmarks) }
-            )
-            DrawerNavRow(
-                icon: "square.grid.2x2.fill",
-                label: "Spaces",
-                selected: currentRoute == .spaces,
-                onClick: { onNavigate(.spaces) }
-            )
-            DrawerNavRow(
-                icon: "chart.bar.fill",
-                label: "Insights",
-                selected: currentRoute == .insights,
-                onClick: { onNavigate(.insights) }
-            )
-            DrawerNavRow(
-                icon: "brain.head.profile",
-                label: "Curio AI Chat",
-                selected: currentRoute == .chat,
-                onClick: { onNavigate(.chat) }
-            )
-
-            Spacer(minLength: 0)
-
-            // Divider line.
-            colors.onSurface.opacity(0.08)
-                .frame(height: 1)
-                .frame(maxWidth: .infinity)
-
-            // Connected X account — tap to manage the session (sign out lives in Settings).
-            XAccountCard(
-                name: name,
-                username: username,
-                userId: userId,
-                tier: tier,
-                onClick: { onNavigate(.settings) }
-            )
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(colors.background)
-    }
-}
-
-// MARK: - DrawerNavRow
-
-/// A single navigation row inside the workspace drawer. Highlights itself when `selected` and falls
-/// back to a neutral tint otherwise. Pass `tint` to force an accent colour (e.g. destructive
-/// actions such as Sign Out). Direct port of the private `@Composable DrawerNavRow(...)`.
-private struct DrawerNavRow: View {
-    let icon: String
-    let label: String
-    let selected: Bool
-    let onClick: () -> Void
-    /// Optional forced accent colour (Android `tint: Color? = null`).
-    var tint: Color? = nil
-
-    @Environment(\.curioColors) private var colors
-
-    /// Icon/label tint: explicit `tint` wins; else primary when selected, else onSurface@0.6.
-    private var contentTint: Color {
-        if let tint { return tint }
-        return selected ? colors.primary : colors.onSurface.opacity(0.6)
-    }
-
-    var body: some View {
-        Button(action: onClick) {
-            HStack(spacing: 12) {
-                if selected {
-                    RoundedRectangle(cornerRadius: 50, style: .continuous)
-                        .fill(colors.primary)
-                        .frame(width: 3, height: 26)
-                    Spacer().frame(width: 0)
-                }
-                Image(systemName: icon)
-                    .foregroundStyle(contentTint)
-                Text(label)
-                    .font(.system(size: 14, weight: selected ? .bold : .regular))
-                    .foregroundStyle(tint ?? colors.onSurface)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, selected ? 0 : 12)
-            .padding(.trailing, 12)
-            .frame(height: 48)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                (selected ? colors.primary.opacity(0.12) : Color.clear),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.curioPressBounce)
-    }
-}
-
-// MARK: - XAccountCard
-
-/// Compact card showing the connected X (Twitter) account at the bottom of the drawer. Falls back
-/// gracefully when only the numeric user id is known (e.g. a session restored from before the handle
-/// was persisted). Tapping it opens Settings, where the session can be signed out. Direct port of
-/// the private `@Composable XAccountCard(...)`.
-private struct XAccountCard: View {
-    let name: String?
-    let username: String?
-    let userId: String
-    let tier: GlassTier
-    let onClick: () -> Void
-
-    @Environment(\.curioColors) private var colors
-
-    /// `name?.takeIf { it.isNotBlank() } ?: "X Account"`.
-    private var displayName: String {
-        if let name = name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return name
-        }
-        return "X Account"
-    }
-
-    /// `username?.takeIf { isNotBlank }?.let { "@$it" } ?: "ID $userId"`.
-    private var handle: String {
-        if let username = username, !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "@\(username)"
-        }
-        return "ID \(userId)"
-    }
-
-    /// `(name ?: username ?: "X").trim().firstOrNull()?.uppercaseChar()?.toString() ?: "X"`.
-    private var initial: String {
-        let source = (name ?? username ?? "X").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = source.first else { return "X" }
-        return String(first).uppercased()
-    }
-
-    var body: some View {
-        Button(action: onClick) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(colors.primary.opacity(0.15))
-                    Text(initial)
-                        .font(.system(size: 16, weight: .black))
-                        .foregroundStyle(colors.primary)
-                }
-                .frame(width: 40, height: 40)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(displayName)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(handle)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(colors.onSurface.opacity(0.6))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // The bold "𝕏" mark (U+1D54F MATHEMATICAL DOUBLE-STRUCK CAPITAL X), carried verbatim.
-                Text("𝕏")
-                    .font(.system(size: 16, weight: .black))
-                    .foregroundStyle(colors.onSurface.opacity(0.45))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(.curioPressBounce)
-    }
 }
 
 /// Full-screen reader on iOS. macOS presents the same reader as a sheet.

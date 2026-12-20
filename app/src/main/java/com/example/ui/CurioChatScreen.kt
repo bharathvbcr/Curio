@@ -415,7 +415,14 @@ internal fun CurioChatScreen(
                 enabled = !isLoading
             )
             Box(modifier = Modifier.fillMaxWidth().glassSurface(tier = tier, shape = RoundedCornerShape(24.dp)).padding(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val sendEnabled = textInput.isNotBlank() && !isLoading
+                val submitMessage: () -> Unit = {
+                    if (sendEnabled) {
+                        viewModel.sendChatMessage(textInput)
+                        textInput = ""
+                    }
+                }
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.TextField(
                         value = textInput,
                         onValueChange = { textInput = it },
@@ -430,9 +437,14 @@ internal fun CurioChatScreen(
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent
                         ),
-                        singleLine = true
+                        maxLines = 4,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Send
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onSend = { submitMessage() }
+                        )
                     )
-                    val sendEnabled = textInput.isNotBlank() && !isLoading
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -442,7 +454,7 @@ internal fun CurioChatScreen(
                             // Tell TalkBack the button is unavailable when there's nothing to send / a reply is streaming.
                             .semantics { if (!sendEnabled) disabled() }
                             .pressBounce(enabled = sendEnabled) {
-                                if (sendEnabled) { viewModel.sendChatMessage(textInput); textInput = "" }
+                                submitMessage()
                             }
                             .testTag("chatbot_send_button"),
                         contentAlignment = Alignment.Center

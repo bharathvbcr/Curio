@@ -413,13 +413,15 @@ struct CurioChatView: View {
                 enabled: !viewModel.isChatLoading
             )
 
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 TextField(
                     "",
                     text: $textInput,
                     prompt: Text("Ask Curio anything…")
-                        .foregroundColor(colors.onSurface.opacity(0.4))
+                        .foregroundColor(colors.onSurface.opacity(0.4)),
+                    axis: .vertical
                 )
+                .lineLimit(1...4)
                 .font(.system(size: 14))
                 .foregroundStyle(colors.onSurface)
                 .textFieldStyle(.plain)
@@ -427,6 +429,8 @@ struct CurioChatView: View {
                 .onSubmit(sendIfPossible)
                 .disabled(viewModel.isChatLoading)
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .padding(.leading, 6)
                 .accessibilityIdentifier("chatbot_text_input")
 
                 Button {

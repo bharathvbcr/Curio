@@ -175,7 +175,10 @@ import java.util.Locale
 @Composable
 internal fun SettingsScreen(
     onLogout: () -> Unit,
-    viewModel: BookmarkViewModel
+    viewModel: BookmarkViewModel,
+    fallbackAccountName: String? = null,
+    fallbackAccountUsername: String? = null,
+    fallbackAccountUserId: String? = null
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
@@ -609,13 +612,19 @@ internal fun SettingsScreen(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        val displayName = accountName?.takeIf { it.isNotBlank() }
+                            ?: fallbackAccountName?.takeIf { it.isNotBlank() }
+                            ?: "Signed in with X"
+                        val displayHandle = accountUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                            ?: fallbackAccountUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                            ?: fallbackAccountUserId?.takeIf { it.isNotBlank() }?.let { "ID $it" }
+                            ?: "Locally encrypted security token handles active"
                         Text(
-                            text = accountName ?: "Signed in with X",
+                            text = displayName,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = accountUsername?.let { "@$it" }
-                                ?: "Locally encrypted security token handles active",
+                            text = displayHandle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )

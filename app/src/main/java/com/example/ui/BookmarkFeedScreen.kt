@@ -117,6 +117,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.WatchLater
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Workspaces
@@ -191,7 +192,6 @@ internal fun BookmarkFeedScreen(
     viewModel: BookmarkViewModel,
     tier: GlassTier,
     onBookmarkClick: (Bookmark) -> Unit,
-    onOpenMenu: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     loginSuccessMessage: String? = null,
     onDismissLoginSuccess: () -> Unit = {}
@@ -224,8 +224,12 @@ internal fun BookmarkFeedScreen(
     var showBulkNewSpace by remember { mutableStateOf(false) }
     var isReorderMode by remember { mutableStateOf(false) }
     var showActionsMenu by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showModelDialog by remember { mutableStateOf(false) }
+    val activeFilterCount = (if (quickFilter != QuickFilter.ALL) 1 else 0) +
+        (if (selectedSpaceId != null) 1 else 0) +
+        (if (selectedTag != null) 1 else 0)
     // Id of the card whose swipe Delete dock is currently open. Hoisted so only one card can
     // be revealed at a time, and so scrolling / mode changes can close it.
     var revealedCardId by remember { mutableStateOf<String?>(null) }
@@ -293,29 +297,18 @@ internal fun BookmarkFeedScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        // 0. MERGED HEADER — brand · search · controls · filters (space-efficient)
+        // 0. COMPACT TWO-ROW HEADER — search row + single control row
         item {
             Column(
-                verticalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.statusBarsPadding().padding(top = 6.dp)
             ) {
-                // ── Row 1: hamburger · merged search pill (with AI toggle) · live count ──
+                // ── Row 1: merged search pill (with AI toggle) · Settings gear ──
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .glassSurface(tier = tier, shape = CircleShape)
-                            .pressBounce(pressedScale = 0.9f) { onOpenMenu() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open menu", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
-                    }
-
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -410,287 +403,203 @@ internal fun BookmarkFeedScreen(
                             }
                         }
                     }
-                }
 
-                // ── Row 2: compact stat + control strip (replaces the giant hero card) ──
-                Box(modifier = Modifier.fillMaxWidth().glassSurface(tier = tier, shape = RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .glassSurface(tier = tier, shape = CircleShape)
+                            .pressBounce(pressedScale = 0.9f) { onNavigateToSettings() }
+                            .testTag("feed_settings_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "${bookmarks.size}",
-                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Black, letterSpacing = (-1).sp),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "bookmarks",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(bottom = 3.dp)
-                                )
-                            }
-                            Text(
-                                text = "${stats.curatedCount} curated · ${stats.sourceCount} sources",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            // Primary action — a labeled pill so its meaning is unambiguous.
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                                    .pressBounce(onClick = { if (!isSyncing) viewModel.syncBookmarks(fetchNextPage = false) })
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("sync_button"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (isSyncing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                                } else {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                Text(
-                                    text = if (isSyncing) "Syncing…" else "Sync",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            // Everything else lives behind a labeled overflow menu — no more guessing what an icon does.
-                            Box {
-                                FeedIconAction(
-                                    icon = Icons.Default.MoreVert,
-                                    contentDescription = "More actions",
-                                    onClick = { showActionsMenu = true }
-                                )
-                                DropdownMenu(
-                                    expanded = showActionsMenu,
-                                    onDismissRequest = { showActionsMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Load older bookmarks") },
-                                        leadingIcon = { Icon(Icons.Default.CloudSync, contentDescription = null) },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            viewModel.syncBookmarks(fetchNextPage = true)
-                                        }
-                                    )
-                                    if (xaiKeyConfigured) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (forceLocalNano) "AI engine: On-device" else "AI engine: Cloud") },
-                                            leadingIcon = { Icon(if (forceLocalNano) Icons.Default.Psychology else Icons.Default.AutoAwesome, contentDescription = null) },
-                                            trailingIcon = {
-                                                Text(
-                                                    text = "Tap to switch",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                                                )
-                                            },
-                                            onClick = {
-                                                showActionsMenu = false
-                                                viewModel.setForceLocalNano(!forceLocalNano)
-                                            }
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(if (isReorderMode) "Done reordering" else "Reorder bookmarks") },
-                                        leadingIcon = { Icon(if (isReorderMode) Icons.Default.Check else Icons.Default.Autorenew, contentDescription = null) },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            isReorderMode = !isReorderMode
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "Open settings",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 
-                // ── Row 3: quick filters (All · Favorites · Read later) ──
+                // ── Row 2: single compact action row (count · Filter pill · Sync · overflow) ──
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassSurface(tier = tier, shape = RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    QuickFilterPill("All", Icons.Default.Bookmarks, bookmarks.size.takeIf { quickFilter == QuickFilter.ALL }, quickFilter == QuickFilter.ALL, MaterialTheme.colorScheme.primary) { viewModel.setQuickFilter(QuickFilter.ALL) }
-                    QuickFilterPill("Favorites", Icons.Default.Favorite, stats.favoriteCount, quickFilter == QuickFilter.FAVORITES, CurioColors.Favorite) { viewModel.setQuickFilter(QuickFilter.FAVORITES) }
-                    QuickFilterPill("Read later", Icons.Default.WatchLater, stats.readLaterCount, quickFilter == QuickFilter.READ_LATER, MaterialTheme.colorScheme.secondary) { viewModel.setQuickFilter(QuickFilter.READ_LATER) }
-                }
-
-                // ── Row 4: Space chips — quick-switch the feed between collections ──
-                // Spaces have replaced the old "category" chips; AI categories now seed Spaces, so
-                // this single row is the unified way to scope the feed.
-                // rememberScrollState() is unconditional — calling it inside an if block would
-                // violate Compose's rules of hooks and crash when spaces transitions empty↔non-empty.
-                val spaceChipsScrollState = rememberScrollState()
-                if (spaces.isNotEmpty()) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(spaceChipsScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // "All" — clears the Space scope.
-                        val allActive = selectedSpaceId == null
-                        Box(
-                            modifier = Modifier
-                                .bounceScale(allActive)
-                                .background(
-                                    color = if (allActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .border(width = 1.dp, color = if (allActive) MaterialTheme.colorScheme.primary else Color.Transparent, shape = RoundedCornerShape(12.dp))
-                                .pressBounce(pressedScale = 0.93f) { viewModel.selectSpace(null) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "ALL",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (allActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                )
-                            )
-                        }
-
-                        spaces.forEach { space ->
-                            val active = selectedSpaceId == space.id
-                            val chipColor = Color(space.color)
-                            Row(
-                                modifier = Modifier
-                                    .bounceScale(active)
-                                    .background(
-                                        color = if (active) chipColor.copy(alpha = 0.2f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .border(width = 1.dp, color = if (active) chipColor else Color.Transparent, shape = RoundedCornerShape(12.dp))
-                                    .pressBounce(pressedScale = 0.93f) { viewModel.selectSpace(if (active) null else space.id) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    spaceIcon(space.icon),
-                                    contentDescription = null,
-                                    tint = chipColor,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = space.name.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (active) chipColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                    )
-                                )
-                                if (space.count > 0) {
-                                    Text(
-                                        text = "${space.count}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, fontSize = 9.sp),
-                                        color = (if (active) chipColor else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.45f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ── Active Space banner — shown when the feed is scoped to a Space ──
-                activeSpace?.let { space ->
-                    val spaceColor = Color(space.color)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(spaceColor.copy(alpha = 0.14f))
-                            .border(1.dp, spaceColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("active_space_banner"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier.size(28.dp).background(spaceColor.copy(alpha = 0.9f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(spaceIcon(space.icon), contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("SPACE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, letterSpacing = 1.sp), color = spaceColor)
-                                if (space.isSmart) {
-                                    Text(
-                                        "· SMART",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, letterSpacing = 0.5.sp),
-                                        color = spaceColor.copy(alpha = 0.8f)
-                                    )
-                                }
-                            }
-                            Text(space.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (space.description.isNotBlank()) {
-                                Text(space.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .minTouchTarget(40.dp)
-                                .clip(CircleShape)
-                                .pressBounce(pressedScale = 0.85f) { viewModel.selectSpace(null) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Exit space",
-                                tint = spaceColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Active query / tag filter banner (Spaces have their own chip + banner above)
-                if (selectedTag != null || searchQuery.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = buildString {
-                                append("Filtering: ")
-                                if (searchQuery.isNotBlank()) append("Query '$searchQuery' • ")
-                                if (selectedTag != null) append("Tag '#${selectedTag}' ")
-                            }.trimEnd(' ', '•'),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            text = "${bookmarks.size}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
                         )
                         Text(
-                            text = "CLEAR ALL",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.error),
+                            text = if (bookmarks.size == 1) "bookmark" else "bookmarks",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Filter pill with active-filter badge — opens the modal filter sheet.
+                        val hasActiveFilters = activeFilterCount > 0
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .pressBounce(pressedScale = 0.9f) { viewModel.clearAllFilters() }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                                .background(
+                                    if (hasActiveFilters) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasActiveFilters) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color.Transparent,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .pressBounce(pressedScale = 0.93f) { showFilterSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("feed_filter_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (hasActiveFilters) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                            )
+                            Text(
+                                text = "Filter",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (hasActiveFilters) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                            )
+                            if (hasActiveFilters) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        .testTag("active_filter_badge"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$activeFilterCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 10.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        // Primary action — a labeled pill so its meaning is unambiguous.
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .pressBounce(onClick = { if (!isSyncing) viewModel.syncBookmarks(fetchNextPage = false) })
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                .testTag("sync_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Text(
+                                text = if (isSyncing) "Syncing…" else "Sync",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        // Everything else lives behind a labeled overflow menu.
+                        Box {
+                            FeedIconAction(
+                                icon = Icons.Default.MoreVert,
+                                contentDescription = "More actions",
+                                onClick = { showActionsMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showActionsMenu,
+                                onDismissRequest = { showActionsMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Load older bookmarks") },
+                                    leadingIcon = { Icon(Icons.Default.CloudSync, contentDescription = null) },
+                                    onClick = {
+                                        showActionsMenu = false
+                                        viewModel.syncBookmarks(fetchNextPage = true)
+                                    }
+                                )
+                                if (xaiKeyConfigured) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (forceLocalNano) "AI engine: On-device" else "AI engine: Cloud") },
+                                        leadingIcon = { Icon(if (forceLocalNano) Icons.Default.Psychology else Icons.Default.AutoAwesome, contentDescription = null) },
+                                        trailingIcon = {
+                                            Text(
+                                                text = "Tap to switch",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                            )
+                                        },
+                                        onClick = {
+                                            showActionsMenu = false
+                                            viewModel.setForceLocalNano(!forceLocalNano)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (isReorderMode) "Done reordering" else "Reorder bookmarks") },
+                                    leadingIcon = { Icon(if (isReorderMode) Icons.Default.Check else Icons.Default.Autorenew, contentDescription = null) },
+                                    onClick = {
+                                        showActionsMenu = false
+                                        isReorderMode = !isReorderMode
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-        // 0b. BYOK SETUP BANNER — shown until the user saves an xAI key in Settings
-        if (!xaiKeyConfigured) {
+
+        // ── UNIFIED PRIORITY STATUS SLOT ──
+        // At most one banner renders above the bookmark list: hard failures first, then sync
+        // progress/confirmations, then login confirmation, then BYOK setup prompt.
+        val globalAnalysisError = (analysisState as? AnalysisUiState.Error)?.takeIf {
+            it.bookmarkId == null || bookmarks.none { b -> b.id == it.bookmarkId }
+        }
+        val statusSlot: Int = when {
+            syncState is SyncUiState.Error -> 0
+            globalAnalysisError != null -> 1
+            syncState is SyncUiState.RateLimited -> 2
+            syncState is SyncUiState.Loading -> 3
+            syncState is SyncUiState.Success -> 4
+            !loginSuccessMessage.isNullOrBlank() -> 5
+            !xaiKeyConfigured -> 6
+            else -> -1
+        }
+
+        // BYOK SETUP BANNER (lowest priority — yields to active sync/error/login banners)
+        if (statusSlot == 6) {
             item {
                 Box(
                     modifier = Modifier
@@ -701,6 +610,7 @@ internal fun BookmarkFeedScreen(
                         )
                         .pressBounce(pressedScale = 0.98f) { onNavigateToSettings() }
                         .padding(14.dp)
+                        .testTag("byok_setup_banner")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -747,25 +657,6 @@ internal fun BookmarkFeedScreen(
                     }
                 }
             }
-        }
-
-        // ── CONSOLIDATED STATUS SLOT ──
-        // The transient banners below (login / sync / AI error) used to be independent items
-        // that could stack three-deep between the header and the first card. A single priority
-        // now picks at most one: hard failures first, then progress, then confirmations.
-        // (BYOK setup, active Space and active filters are persistent/contextual, not
-        // transient status, so they keep their own slots.)
-        val globalAnalysisError = (analysisState as? AnalysisUiState.Error)?.takeIf {
-            it.bookmarkId == null || bookmarks.none { b -> b.id == it.bookmarkId }
-        }
-        val statusSlot: Int = when {
-            syncState is SyncUiState.Error -> 0
-            globalAnalysisError != null -> 1
-            syncState is SyncUiState.RateLimited -> 2
-            syncState is SyncUiState.Loading -> 3
-            syncState is SyncUiState.Success -> 4
-            !loginSuccessMessage.isNullOrBlank() -> 5
-            else -> -1
         }
 
         // 0.5 LOGIN SUCCESS BANNER (lowest priority — suppressed while any sync/AI status is live)
@@ -1105,7 +996,7 @@ internal fun BookmarkFeedScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(80.dp)) }
+        item { Spacer(modifier = Modifier.height(120.dp)) }
     }
 
     // Undo host for destructive deletes — floats just above the bottom bar.
@@ -1605,6 +1496,232 @@ internal fun BookmarkFeedScreen(
                 selectedIds = emptySet()
             }
         )
+    }
+
+    if (showFilterSheet) {
+        val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        androidx.compose.material3.ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("feed_filter_sheet"),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                // Header: title · Clear all · Done
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Filters",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (activeFilterCount > 0 || searchQuery.isNotBlank()) {
+                            Text(
+                                text = "Clear all",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                                    .pressBounce(pressedScale = 0.93f) { viewModel.clearAllFilters() }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("filter_sheet_clear_all")
+                            )
+                        }
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .pressBounce(pressedScale = 0.93f) { showFilterSheet = false }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                .testTag("filter_sheet_done")
+                        )
+                    }
+                }
+
+                // Quick filters (All · Favorites · Read later)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "QUICK FILTERS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickFilterPill(
+                            label = "All",
+                            icon = Icons.Default.Bookmarks,
+                            count = stats.totalCount.takeIf { it > 0 },
+                            active = quickFilter == QuickFilter.ALL,
+                            color = MaterialTheme.colorScheme.primary
+                        ) { viewModel.setQuickFilter(QuickFilter.ALL) }
+                        QuickFilterPill(
+                            label = "Favorites",
+                            icon = Icons.Default.Favorite,
+                            count = stats.favoriteCount,
+                            active = quickFilter == QuickFilter.FAVORITES,
+                            color = CurioColors.Favorite
+                        ) { viewModel.setQuickFilter(QuickFilter.FAVORITES) }
+                        QuickFilterPill(
+                            label = "Read later",
+                            icon = Icons.Default.WatchLater,
+                            count = stats.readLaterCount,
+                            active = quickFilter == QuickFilter.READ_LATER,
+                            color = MaterialTheme.colorScheme.secondary
+                        ) { viewModel.setQuickFilter(QuickFilter.READ_LATER) }
+                    }
+                }
+
+                // Spaces
+                if (spaces.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "SPACES",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val allActive = selectedSpaceId == null
+                            Box(
+                                modifier = Modifier
+                                    .bounceScale(allActive)
+                                    .background(
+                                        color = if (allActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (allActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .pressBounce(pressedScale = 0.93f) { viewModel.selectSpace(null) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "ALL SPACES",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (allActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                    )
+                                )
+                            }
+
+                            spaces.forEach { space ->
+                                val active = selectedSpaceId == space.id
+                                val chipColor = Color(space.color)
+                                Row(
+                                    modifier = Modifier
+                                        .bounceScale(active)
+                                        .background(
+                                            color = if (active) chipColor.copy(alpha = 0.2f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (active) chipColor else Color.Transparent,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .pressBounce(pressedScale = 0.93f) { viewModel.selectSpace(if (active) null else space.id) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        spaceIcon(space.icon),
+                                        contentDescription = null,
+                                        tint = chipColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = space.name,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (active) chipColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                        )
+                                    )
+                                    if (space.count > 0) {
+                                        Text(
+                                            text = "${space.count}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black, fontSize = 10.sp),
+                                            color = (if (active) chipColor else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.5f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        activeSpace?.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                }
+
+                // Active tag chip with clear action
+                selectedTag?.let { tag ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "ACTIVE TAG",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(50))
+                                .pressBounce(pressedScale = 0.93f) { viewModel.selectTag(null) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("filter_sheet_clear_tag"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Label,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Clear tag filter",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
     }
 }

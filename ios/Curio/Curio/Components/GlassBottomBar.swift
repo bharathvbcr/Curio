@@ -70,7 +70,8 @@ struct GlassBottomBar: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(height: 72)
+        .padding(.horizontal, 4)
+        .frame(height: 68)
         .frame(maxWidth: .infinity)
         .glassSurface(tier: tier, tint: tintColor, borderColor: borderColor)
         // Compose wrapped the glass box in `.padding(horizontal = 16.dp, vertical = 12.dp)`.
@@ -82,47 +83,39 @@ struct GlassBottomBar: View {
     private func tab(for item: GlassNavigationItem) -> some View {
         let isSelected = currentRoute == item.route
         let icon = isSelected ? item.selectedIcon : item.unselectedIcon
-        // Selected → primary; unselected → onSurface@0.5.
-        let contentColor: Color = isSelected ? colors.primary : colors.onSurface.opacity(0.5)
+        // Selected → primary; unselected → onSurface@0.6.
+        let contentColor: Color = isSelected ? colors.primary : colors.onSurface.opacity(0.6)
 
         Button {
             onNavigate(item.route)
         } label: {
-            // The animated pill: scales to 1.06 when selected, fills with primary@0.15, and
-            // pads wider (16) when selected vs 8 when not — matching the Compose inner Row.
-            HStack(spacing: 0) {
+            // Stacked icon-above-label layout so all four destinations keep persistent labels
+            // and fit comfortably on narrow (360pt) screens.
+            VStack(spacing: 2) {
                 Image(systemName: icon)
+                    .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(contentColor)
-                if isSelected {
-                    Text(item.label)
-                        // labelLarge overridden to fontSize 13 (Compose `.copy(fontSize = 13.sp)`).
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(contentColor)
-                        .padding(.leading, 6)
-                        // expandHorizontally + fadeIn / shrinkHorizontally + fadeOut (liquid spring).
-                        .transition(
-                            .asymmetric(
-                                insertion: .scale(scale: 0, anchor: .leading).combined(with: .opacity),
-                                removal: .scale(scale: 0, anchor: .leading).combined(with: .opacity)
-                            )
-                        )
-                }
+                Text(item.label)
+                    .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(contentColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, isSelected ? 16 : 8)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background {
                 if isSelected {
-                    colors.primary.opacity(0.15)
+                    colors.primary.opacity(0.14)
                 } else {
                     Color.clear
                 }
             }
-            .clipShape(Capsule())
-            .bounceScale(active: isSelected, activeScale: 1.06)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .bounceScale(active: isSelected, activeScale: 1.04)
             .animation(CurioMotion.liquid, value: isSelected)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.curioPressBounce(pressedScale: 0.88))
+        .buttonStyle(.curioPressBounce(pressedScale: 0.9))
         // Tab role + selected state for VoiceOver ("<label>, selected").
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
