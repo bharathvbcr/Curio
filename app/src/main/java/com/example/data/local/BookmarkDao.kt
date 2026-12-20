@@ -7,14 +7,26 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Explicit non-embedding column list for [BookmarkRecord] projections.
+ * Must stay synchronized with every non-embedding column of [BookmarkEntity] whenever
+ * future schema migrations add columns.
+ */
+internal const val BOOKMARK_RECORD_COLUMNS =
+    "id, text, createdAt, userId, title, url, summary, tags, category, imageUrl, " +
+    "ocrText, isOcrScheduled, isAnalyzed, sourceType, sourceId, sourceTitle, " +
+    "sourceAuthors, sourceAbstract, sourceExtra, referenceCount, entities, " +
+    "isDeepAnalyzed, deepSummary, isFavorite, isSavedForLater, authorName, " +
+    "authorUsername, imageAltText, spaceId, notes, updatedAt"
+
 @Dao
 interface BookmarkDao {
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
-    fun getBookmarks(userId: String): Flow<List<BookmarkEntity>>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    fun getBookmarks(userId: String): Flow<List<BookmarkRecord>>
 
     /** All bookmarks across users, newest first. */
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
-    fun observeAll(): Flow<List<BookmarkEntity>>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<BookmarkRecord>>
 
     /**
      * Full-text-ish search across raw text, OCR text, summary and title.
@@ -25,7 +37,7 @@ interface BookmarkDao {
      */
     @Query(
         """
-        SELECT * FROM bookmarks
+        SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks
         WHERE userId = :userId AND (
             text LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\' OR
             ocrText LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\' OR
@@ -35,19 +47,19 @@ interface BookmarkDao {
         ORDER BY createdAt DESC
         """
     )
-    fun search(userId: String, query: String): Flow<List<BookmarkEntity>>
+    fun search(userId: String, query: String): Flow<List<BookmarkRecord>>
 
     /** Bookmarks in a given category. */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND category = :category ORDER BY createdAt DESC")
-    fun byCategory(userId: String, category: String): Flow<List<BookmarkEntity>>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId AND category = :category ORDER BY createdAt DESC")
+    fun byCategory(userId: String, category: String): Flow<List<BookmarkRecord>>
 
     /** Distinct non-null categories present for a user. */
     @Query("SELECT DISTINCT category FROM bookmarks WHERE userId = :userId AND category IS NOT NULL ORDER BY category")
     fun categories(userId: String): Flow<List<String>>
 
     /** Bookmarks not yet enriched (no AI analysis or summary) — drives foreground enrichment. */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND (isAnalyzed = 0 OR summary IS NULL OR summary = '')")
-    suspend fun unenriched(userId: String): List<BookmarkEntity>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId AND (isAnalyzed = 0 OR summary IS NULL OR summary = '')")
+    suspend fun unenriched(userId: String): List<BookmarkRecord>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>)
@@ -55,14 +67,14 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE userId = :userId")
     suspend fun clearBookmarks(userId: String)
 
-    @Query("SELECT * FROM bookmarks WHERE id = :id")
-    suspend fun getBookmarkById(id: String): BookmarkEntity?
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE id = :id")
+    suspend fun getBookmarkById(id: String): BookmarkRecord?
 
-    @Query("SELECT * FROM bookmarks WHERE sourceId = :sourceId AND userId = :userId LIMIT 1")
-    suspend fun getBookmarkBySourceId(sourceId: String, userId: String): BookmarkEntity?
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE sourceId = :sourceId AND userId = :userId LIMIT 1")
+    suspend fun getBookmarkBySourceId(sourceId: String, userId: String): BookmarkRecord?
 
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND sourceId IS NOT NULL")
-    suspend fun getBookmarksWithSourceId(userId: String): List<BookmarkEntity>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId AND sourceId IS NOT NULL")
+    suspend fun getBookmarksWithSourceId(userId: String): List<BookmarkRecord>
 
     @Query("UPDATE bookmarks SET summary = :summary, tags = :tags, category = :category, isAnalyzed = :isAnalyzed, entities = :entities WHERE id = :id")
     suspend fun updateAnalysis(id: String, summary: String?, tags: String?, category: String?, isAnalyzed: Boolean, entities: String?)
@@ -99,13 +111,17 @@ interface BookmarkDao {
         updateCreatedAt(id2, ts1)
     }
 
-    /** Every bookmark on the device, across users — only for the device-wide background sweep. */
-    @Query("SELECT * FROM bookmarks")
-    suspend fun getAllBookmarksDirect(): List<BookmarkEntity>
+    /** Every bookmark on the device, across users (non-embedding projection). */
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks")
+    suspend fun getAllBookmarksDirect(): List<BookmarkRecord>
+
+    /** Narrow `(id, url)` projection bounded by [limit] for the background stale-link sweeper. */
+    @Query("SELECT id, url FROM bookmarks WHERE url IS NOT NULL AND url != '' LIMIT :limit")
+    suspend fun getBookmarkUrls(limit: Int): List<BookmarkUrlRow>
 
     /** One user's bookmarks (filter pushed into SQL instead of loading every row into memory). */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
-    suspend fun getBookmarksByUserDirect(userId: String): List<BookmarkEntity>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    suspend fun getBookmarksByUserDirect(userId: String): List<BookmarkRecord>
 
     @Query("""
         UPDATE bookmarks SET
@@ -176,8 +192,8 @@ interface BookmarkDao {
     suspend fun getSpaceEmbeddings(userId: String): List<SpaceEmbeddingRow>
 
     /** Analyzed bookmarks that still lack an embedding — the charging-time backfill work list. */
-    @Query("SELECT * FROM bookmarks WHERE isAnalyzed = 1 AND embedding IS NULL AND userId = :userId LIMIT 200")
-    suspend fun getUnembedded(userId: String): List<BookmarkEntity>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE isAnalyzed = 1 AND embedding IS NULL AND userId = :userId LIMIT 200")
+    suspend fun getUnembedded(userId: String): List<BookmarkRecord>
 
     /**
      * Every bookmark that still lacks an embedding, regardless of analysis state — the work list for
@@ -186,14 +202,19 @@ interface BookmarkDao {
      * the whole library rather than an arbitrary first-N window. Ordered newest-first for stable,
      * user-meaningful progress.
      */
-    @Query("SELECT * FROM bookmarks WHERE embedding IS NULL AND userId = :userId ORDER BY createdAt DESC")
-    suspend fun getAllUnembedded(userId: String): List<BookmarkEntity>
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE embedding IS NULL AND userId = :userId ORDER BY createdAt DESC")
+    suspend fun getAllUnembedded(userId: String): List<BookmarkRecord>
 
+    /** Full entity read including `embedding` — used only by sync merge paths to preserve embeddings across REPLACE upserts. */
     @Query("SELECT * FROM bookmarks WHERE id IN (:ids)")
     suspend fun getBookmarksByIds(ids: List<String>): List<BookmarkEntity>
 
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND (spaceId IS NULL OR spaceId = '')")
-    suspend fun getUnfiledBookmarks(userId: String): List<BookmarkEntity>
+    /** Non-embedding projection by IDs — used when callers only need metadata/content (e.g. cluster naming). */
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE id IN (:ids)")
+    suspend fun getBookmarkRecordsByIds(ids: List<String>): List<BookmarkRecord>
+
+    @Query("SELECT $BOOKMARK_RECORD_COLUMNS FROM bookmarks WHERE userId = :userId AND (spaceId IS NULL OR spaceId = '')")
+    suspend fun getUnfiledBookmarks(userId: String): List<BookmarkRecord>
 
     /** Drops every stored embedding — used when switching embedding model/dimensions. */
     @Query("UPDATE bookmarks SET embedding = NULL")
@@ -211,6 +232,47 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id")
     suspend fun updateNotes(id: String, notes: String?)
 }
+
+/**
+ * Non-embedding projection of [BookmarkEntity] used on all feed, search, dedup, and export
+ * read paths so SQLite / Android `CursorWindow` never copies unused binary `embedding` blobs.
+ * Keep in sync with [BOOKMARK_RECORD_COLUMNS] and [BookmarkEntity].
+ */
+data class BookmarkRecord(
+    val id: String,
+    val text: String,
+    val createdAt: Long,
+    val userId: String,
+    val title: String? = null,
+    val url: String? = null,
+    val summary: String? = null,
+    val tags: String? = null,
+    val category: String? = null,
+    val imageUrl: String? = null,
+    val ocrText: String? = null,
+    val isOcrScheduled: Boolean = false,
+    val isAnalyzed: Boolean = false,
+    val sourceType: String? = null,
+    val sourceId: String? = null,
+    val sourceTitle: String? = null,
+    val sourceAuthors: String? = null,
+    val sourceAbstract: String? = null,
+    val sourceExtra: String? = null,
+    val referenceCount: Int = 1,
+    val entities: String? = null,
+    val isDeepAnalyzed: Boolean = false,
+    val deepSummary: String? = null,
+    val isFavorite: Boolean = false,
+    val isSavedForLater: Boolean = false,
+    val authorName: String? = null,
+    val authorUsername: String? = null,
+    val imageAltText: String? = null,
+    val spaceId: String? = null,
+    val notes: String? = null,
+    val updatedAt: Long = 0
+)
+
+data class BookmarkUrlRow(val id: String, val url: String)
 
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)
 

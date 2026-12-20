@@ -7,6 +7,7 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.BuildConfig
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.BookmarkRecord
 import com.example.data.local.SpaceDao
 import com.example.data.local.SpaceEntity
 import com.example.domain.model.CategorySpaces
@@ -796,7 +797,7 @@ class BookmarkRepositoryImpl(
             val takenNames = spaceDao.getSpacesDirect(userId).map { it.name.lowercase() }.toMutableSet()
             plan.clusters.forEachIndexed { index, cluster ->
                 val members = cluster.bookmarkIds.chunked(SQLITE_IN_CHUNK)
-                    .flatMap { dao.getBookmarksByIds(it) }
+                    .flatMap { dao.getBookmarkRecordsByIds(it) }
                     .map { it.toDomain() }
                 val name = deriveClusterName(members, takenNames, index)
                 takenNames += name.lowercase()
@@ -990,6 +991,25 @@ class BookmarkRepositoryImpl(
     }
 
     private fun BookmarkEntity.toDomain(): Bookmark {
+        val tagList = com.example.data.local.TagCodec.decode(tags)
+        val srcType = sourceType?.let { runCatching { SourceType.valueOf(it) }.getOrNull() }
+        return Bookmark(
+            id = id, text = text, createdAt = createdAt, userId = userId,
+            title = title, url = url, summary = summary, tags = tagList,
+            category = category, imageUrl = imageUrl, ocrText = ocrText,
+            isOcrScheduled = isOcrScheduled, isAnalyzed = isAnalyzed,
+            sourceType = srcType, sourceId = sourceId,
+            sourceTitle = sourceTitle, sourceAuthors = sourceAuthors,
+            sourceAbstract = sourceAbstract, sourceExtra = sourceExtra,
+            referenceCount = referenceCount, entities = entities,
+            isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
+            isFavorite = isFavorite, isSavedForLater = isSavedForLater,
+            authorName = authorName, authorUsername = authorUsername,
+            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes
+        )
+    }
+
+    private fun BookmarkRecord.toDomain(): Bookmark {
         val tagList = com.example.data.local.TagCodec.decode(tags)
         val srcType = sourceType?.let { runCatching { SourceType.valueOf(it) }.getOrNull() }
         return Bookmark(

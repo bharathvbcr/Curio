@@ -106,4 +106,133 @@ class BookmarkDaoTest {
         assertEquals(setOf("2", "3"), ids)
         assertTrue("1" !in ids)
     }
+
+    @Test
+    fun `BookmarkRecord preserves every non-embedding column on round-trip`() = runTest {
+        val embedding = ByteArray(768 * 4) { (it % 127).toByte() }
+        val full = BookmarkEntity(
+            id = "full-1",
+            text = "Attention Is All You Need",
+            createdAt = 1_700_000_000_123L,
+            userId = uid,
+            title = "Transformers Paper",
+            url = "https://arxiv.org/abs/1706.03762",
+            summary = "Introduces the Transformer architecture.",
+            tags = "transformers,nlp,attention",
+            category = "architecture",
+            imageUrl = "https://example.com/img.png",
+            ocrText = "Scaled Dot-Product Attention",
+            isOcrScheduled = true,
+            isAnalyzed = true,
+            sourceType = "ARXIV",
+            sourceId = "1706.03762",
+            sourceTitle = "Attention Is All You Need",
+            sourceAuthors = "Vaswani et al.",
+            sourceAbstract = "The dominant sequence transduction models...",
+            sourceExtra = """{"year":2017}""",
+            referenceCount = 4,
+            entities = """{"models":["Transformer"]}""",
+            isDeepAnalyzed = true,
+            deepSummary = "Deep technical breakdown",
+            embedding = embedding,
+            isFavorite = true,
+            isSavedForLater = true,
+            authorName = "Research Author",
+            authorUsername = "research_author",
+            imageAltText = "Architecture diagram",
+            spaceId = "space_ml",
+            notes = "Re-read section 3.2",
+            updatedAt = 1_700_000_123_456L
+        )
+        dao.insertBookmarks(listOf(full))
+
+        fun assertMatchesFull(record: com.example.data.local.BookmarkRecord) {
+            assertEquals(full.id, record.id)
+            assertEquals(full.text, record.text)
+            assertEquals(full.createdAt, record.createdAt)
+            assertEquals(full.userId, record.userId)
+            assertEquals(full.title, record.title)
+            assertEquals(full.url, record.url)
+            assertEquals(full.summary, record.summary)
+            assertEquals(full.tags, record.tags)
+            assertEquals(full.category, record.category)
+            assertEquals(full.imageUrl, record.imageUrl)
+            assertEquals(full.ocrText, record.ocrText)
+            assertEquals(full.isOcrScheduled, record.isOcrScheduled)
+            assertEquals(full.isAnalyzed, record.isAnalyzed)
+            assertEquals(full.sourceType, record.sourceType)
+            assertEquals(full.sourceId, record.sourceId)
+            assertEquals(full.sourceTitle, record.sourceTitle)
+            assertEquals(full.sourceAuthors, record.sourceAuthors)
+            assertEquals(full.sourceAbstract, record.sourceAbstract)
+            assertEquals(full.sourceExtra, record.sourceExtra)
+            assertEquals(full.referenceCount, record.referenceCount)
+            assertEquals(full.entities, record.entities)
+            assertEquals(full.isDeepAnalyzed, record.isDeepAnalyzed)
+            assertEquals(full.deepSummary, record.deepSummary)
+            assertEquals(full.isFavorite, record.isFavorite)
+            assertEquals(full.isSavedForLater, record.isSavedForLater)
+            assertEquals(full.authorName, record.authorName)
+            assertEquals(full.authorUsername, record.authorUsername)
+            assertEquals(full.imageAltText, record.imageAltText)
+            assertEquals(full.spaceId, record.spaceId)
+            assertEquals(full.notes, record.notes)
+            assertEquals(full.updatedAt, record.updatedAt)
+        }
+
+        assertMatchesFull(dao.getBookmarkById("full-1")!!)
+        assertMatchesFull(dao.getBookmarks(uid).first().single())
+        assertMatchesFull(dao.observeAll().first().single())
+        assertMatchesFull(dao.search(uid, "Transformer").first().single())
+        assertMatchesFull(dao.byCategory(uid, "architecture").first().single())
+        assertMatchesFull(dao.getBookmarkBySourceId("1706.03762", uid)!!)
+        assertMatchesFull(dao.getBookmarksWithSourceId(uid).single())
+        assertMatchesFull(dao.getBookmarksByUserDirect(uid).single())
+        assertMatchesFull(dao.getAllBookmarksDirect().single())
+        assertMatchesFull(dao.getBookmarkRecordsByIds(listOf("full-1")).single())
+
+        // Also verify unembedded, allUnembedded, unenriched, and unfiled projections on an unfiled unembedded row.
+        val unfiledUnembedded = full.copy(
+            id = "full-2",
+            sourceId = "1706.03763",
+            embedding = null,
+            spaceId = null,
+            summary = null,
+            isAnalyzed = true
+        )
+        dao.insertBookmarks(listOf(unfiledUnembedded))
+        assertEquals("full-2", dao.getUnembedded(uid).single().id)
+        assertEquals("full-2", dao.getAllUnembedded(uid).single().id)
+        assertEquals("full-2", dao.unenriched(uid).single().id)
+        assertEquals("full-2", dao.getUnfiledBookmarks(uid).single().id)
+
+        // Full entity read still returns the stored embedding intact.
+        val storedEntity = dao.getBookmarksByIds(listOf("full-1")).single()
+        assertTrue(embedding.contentEquals(storedEntity.embedding))
+    }
+
+    @Test
+    fun `getBookmarkUrls filters null or empty URLs and enforces SQL limit`() = runTest {
+        val rows = buildList {
+            add(BookmarkEntity(id = "null-url", text = "no url", createdAt = 1L, userId = uid, url = null))
+            add(BookmarkEntity(id = "empty-url", text = "empty url", createdAt = 2L, userId = uid, url = ""))
+            for (i in 1..80) {
+                val user = if (i % 2 == 0) uid else "u2"
+                add(
+                    BookmarkEntity(
+                        id = "with-url-$i",
+                        text = "item $i",
+                        createdAt = 100L + i,
+                        userId = user,
+                        url = "https://example.com/$i"
+                    )
+                )
+            }
+        }
+        dao.insertBookmarks(rows)
+
+        val limited = dao.getBookmarkUrls(50)
+        assertEquals(50, limited.size)
+        assertTrue(limited.all { it.id.startsWith("with-url-") && it.url.startsWith("https://example.com/") })
+    }
 }

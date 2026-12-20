@@ -10,6 +10,7 @@ import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
 import com.example.data.repo.BookmarkRepositoryImpl
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -140,5 +141,156 @@ class RepositoryHardeningTest {
         assertTrue(repo.syncBookmarks(uid, fetchNextPage = false).isSuccess)
         val stored = db.bookmarkDao().getBookmarkById("badts")!!
         assertTrue("expected ~now, got ${stored.createdAt}", stored.createdAt >= before)
+    }
+
+    // ── BookmarkRecord -> Bookmark round-trip field fidelity ─────────────────
+
+    @Test
+    fun `BookmarkRecord toDomain preserves all non-embedding fields and null handling`() = runBlocking {
+        val embedding = ByteArray(768 * 4) { (it % 97).toByte() }
+        val entity = BookmarkEntity(
+            id = "fidelity-1",
+            text = "FlashAttention-2 IO-aware attention",
+            createdAt = 1_700_123_456_000L,
+            userId = uid,
+            title = "FlashAttention-2",
+            url = "https://arxiv.org/abs/2307.08691",
+            summary = "Faster attention with better work partitioning.",
+            tags = "cuda,attention,llm",
+            category = "inference-opt",
+            imageUrl = "https://example.com/fa2.png",
+            ocrText = "SRAM tiling diagram",
+            isOcrScheduled = true,
+            isAnalyzed = true,
+            sourceType = "ARXIV",
+            sourceId = "2307.08691",
+            sourceTitle = "FlashAttention-2: Faster Attention with Better Parallelism",
+            sourceAuthors = "Tri Dao",
+            sourceAbstract = "Scaling Transformers to longer sequence lengths...",
+            sourceExtra = """{"pages":17}""",
+            referenceCount = 3,
+            entities = """{"methods":["FlashAttention-2"]}""",
+            isDeepAnalyzed = true,
+            deepSummary = "Detailed kernel-level improvements.",
+            embedding = embedding,
+            isFavorite = true,
+            isSavedForLater = true,
+            authorName = "Tri Dao",
+            authorUsername = "tridao",
+            imageAltText = "Kernel throughput chart",
+            spaceId = "   ", // blank spaceId must normalize to null in domain model
+            notes = "Check block sizes"
+        )
+        db.bookmarkDao().insertBookmarks(listOf(entity))
+
+        val byId = repo.getBookmarkById("fidelity-1")!!
+        val fromFlow = repo.getBookmarksFlow(uid).first().single()
+        val fromSearch = repo.searchBookmarks(uid, "FlashAttention").single()
+
+        for (domain in listOf(byId, fromFlow, fromSearch)) {
+            assertEquals(entity.id, domain.id)
+            assertEquals(entity.text, domain.text)
+            assertEquals(entity.createdAt, domain.createdAt)
+            assertEquals(entity.userId, domain.userId)
+            assertEquals(entity.title, domain.title)
+            assertEquals(entity.url, domain.url)
+            assertEquals(entity.summary, domain.summary)
+            assertEquals(listOf("cuda", "attention", "llm"), domain.tags)
+            assertEquals(entity.category, domain.category)
+            assertEquals(entity.imageUrl, domain.imageUrl)
+            assertEquals(entity.ocrText, domain.ocrText)
+            assertEquals(entity.isOcrScheduled, domain.isOcrScheduled)
+            assertEquals(entity.isAnalyzed, domain.isAnalyzed)
+            assertEquals(com.example.domain.model.SourceType.ARXIV, domain.sourceType)
+            assertEquals(entity.sourceId, domain.sourceId)
+            assertEquals(entity.sourceTitle, domain.sourceTitle)
+            assertEquals(entity.sourceAuthors, domain.sourceAuthors)
+            assertEquals(entity.sourceAbstract, domain.sourceAbstract)
+            assertEquals(entity.sourceExtra, domain.sourceExtra)
+            assertEquals(entity.referenceCount, domain.referenceCount)
+            assertEquals(entity.entities, domain.entities)
+            assertEquals(entity.isDeepAnalyzed, domain.isDeepAnalyzed)
+            assertEquals(entity.deepSummary, domain.deepSummary)
+            assertEquals(entity.isFavorite, domain.isFavorite)
+            assertEquals(entity.isSavedForLater, domain.isSavedForLater)
+            assertEquals(entity.authorName, domain.authorName)
+            assertEquals(entity.authorUsername, domain.authorUsername)
+            assertEquals(entity.imageAltText, domain.imageAltText)
+            assertNull("blank spaceId should map to null", domain.spaceId)
+            assertEquals(entity.notes, domain.notes)
+        }
+    }
+
+    // ── Regression: sync merges must preserve existing embeddings ────────────
+
+    @Test
+    fun `syncBookmarks X pull merge preserves existing embedding on updated row`() = runBlocking {
+        val originalEmbedding = ByteArray(768 * 4) { ((it * 31) % 127).toByte() }
+        db.bookmarkDao().insertBookmarks(
+            listOf(
+                BookmarkEntity(
+                    id = "emb-x-1",
+                    text = "original tweet body",
+                    createdAt = 1_700_000_000_000L,
+                    userId = uid,
+                    summary = "local summary",
+                    embedding = originalEmbedding,
+                    isFavorite = true
+                )
+            )
+        )
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"data":[{"id":"emb-x-1","text":"updated tweet body from X","created_at":"2024-02-01T00:00:00.000Z"}],"meta":{}}"""
+            )
+        )
+
+        assertTrue(repo.syncBookmarks(uid, fetchNextPage = false).isSuccess)
+
+        val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-x-1")).single()
+        assertEquals("updated tweet body from X", stored.text)
+        assertEquals("local summary", stored.summary)
+        assertTrue("existing embedding must survive X pull REPLACE upsert", originalEmbedding.contentEquals(stored.embedding))
+    }
+
+    @Test
+    fun `cloud pull merge preserves existing embedding across REPLACE upsert`() = runBlocking {
+        val originalEmbedding = ByteArray(768 * 4) { ((it * 17) % 127).toByte() }
+        db.bookmarkDao().insertBookmarks(
+            listOf(
+                BookmarkEntity(
+                    id = "emb-cloud-1",
+                    text = "local body",
+                    createdAt = 1_700_000_000_000L,
+                    userId = uid,
+                    embedding = originalEmbedding,
+                    updatedAt = 1_000L
+                )
+            )
+        )
+
+        val existingMap = db.bookmarkDao().getBookmarksByIds(listOf("emb-cloud-1")).associateBy { it.id }
+        val cloudFresh = listOf(
+            BookmarkEntity(
+                id = "emb-cloud-1",
+                text = "newer cloud body",
+                createdAt = 1_700_000_000_000L,
+                userId = uid,
+                summary = "cloud summary",
+                embedding = null
+            )
+        )
+        val merged = BookmarkRepositoryImpl.mergeCloudPull(
+            existingById = existingMap,
+            fresh = cloudFresh,
+            cloudUpdatedAtById = mapOf("emb-cloud-1" to 9_999L)
+        )
+        db.bookmarkDao().insertBookmarks(merged)
+
+        val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-cloud-1")).single()
+        assertEquals("newer cloud body", stored.text)
+        assertEquals("cloud summary", stored.summary)
+        assertTrue("existing embedding must survive cloud pull REPLACE upsert", originalEmbedding.contentEquals(stored.embedding))
     }
 }
