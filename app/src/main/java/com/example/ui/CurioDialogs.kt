@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -219,11 +221,11 @@ fun SlideUpCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // Tapping the dimmed area outside the card dismisses it.
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { startDismiss() },
+                // Tapping the dimmed area outside the card dismisses it; Back/Escape are handled
+                // by Dialog's onDismissRequest so the scrim stays out of keyboard focus order.
+                .pointerInput(Unit) {
+                    detectTapGestures { startDismiss() }
+                },
             contentAlignment = Alignment.BottomCenter
         ) {
             AnimatedVisibility(
@@ -241,11 +243,11 @@ fun SlideUpCard(
                 Column(
                     modifier = modifier
                         .fillMaxWidth()
-                        // Swallow taps on the card so they don't reach the scrim.
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {}
+                        // Swallow pointer taps on the card so they don't reach the scrim without
+                        // making the card container focusable as an unlabeled dummy button.
+                        .pointerInput(Unit) {
+                            detectTapGestures { }
+                        }
                         .glassSurface(
                             tier = tier,
                             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
