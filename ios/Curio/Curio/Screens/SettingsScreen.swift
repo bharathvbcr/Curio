@@ -63,88 +63,41 @@ extension EnvironmentValues {
 
 // MARK: - SettingsView
 
-/// Settings screen — aesthetics, xAI key, session control, backup, research intelligence, on-device
-/// embedding model, and the liquid-glass render engine. Direct port of the
-/// `@Composable internal fun SettingsScreen(...)`.
+/// Primary Settings screen — appearance, xAI key, assistant permissions, session control, backup,
+/// and entry point to Advanced & Maintenance.
 struct SettingsView: View {
 
-    /// Manual `GlassTier` override (`nil` = auto). Two-way bound to `BookmarkApp`'s state — the
-    /// Compose `glassTierOverride` / `onSetGlassTierOverride`.
-    @Binding var glassTierOverride: GlassTier?
-    /// The currently resolved glass tier (drives the card backgrounds + the "Currently resolved" line).
+    /// The currently resolved glass tier (drives the card backgrounds).
     let resolvedTier: GlassTier
     /// Signs the X session out (`AuthViewModel.onLogout`). Port of `onLogout`.
     let onLogout: () -> Void
+    /// Opens the Advanced & Maintenance sub-screen.
+    let onOpenMaintenance: () -> Void
     /// Shared library view model.
     @Bindable var viewModel: BookmarkViewModel
 
     @Environment(\.curioColors) private var colors
-    @Environment(\.backgroundTaskCoordinator) private var coordinator
 
     // MARK: - Local UI state
 
     /// Transient xAI key input (NOT persisted here — saved into the Keychain by the VM). Port of the
     /// Compose `remember { mutableStateOf("") }` (deliberately not `rememberSaveable`).
     @State private var keyInput: String = ""
-
-    /// Transient HF token entry for the first (gated) embedding-model download. Blank → reuse the
-    /// token already saved in TokenStore, so returning users never have to re-enter it.
-    @State private var embedHfToken: String = ""
-
-    /// Index-while-charging preference, seeded from the coordinator (or the shared `UserDefaults`
-    /// key). Port of the Compose `remember { mutableStateOf(EmbeddingIndexScheduler.isEnabled(...)) }`.
-    @State private var indexWhileCharging: Bool = SettingsView.readIndexWhileCharging()
-    @State private var embeddingBackend: EmbeddingBackend = EmbeddingPreference.get()
     @State private var showPurgeConfirm: Bool = false
-
-    private let sectionChips: [(label: String, id: String)] = [
-        ("Look", "appearance"),
-        ("Keys", "keys"),
-        ("Agent", "agent"),
-        ("Session", "session"),
-        ("Data", "data"),
-        ("AI Tools", "intel"),
-        ("Model", "model")
-    ]
 
     // MARK: - Body
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 20) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(sectionChips, id: \.id) { chip in
-                                Button {
-                                    withAnimation(CurioMotion.liquid) {
-                                        proxy.scrollTo(chip.id, anchor: .top)
-                                    }
-                                } label: {
-                                    Text(chip.label)
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(colors.primary)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(colors.primary.opacity(0.12), in: Capsule())
-                                }
-                                .buttonStyle(.curioPressBounce)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    aestheticsCard.id("appearance")
-                    xaiKeyCard.id("keys")
-                    agentWritesCard.id("agent")
-                    sessionCard.id("session")
-                    backupCard.id("data")
-                    researchIntelligenceCard.id("intel")
-                    embeddingModelCard.id("model")
-                    glassEngineCard
-                }
-                .padding(16)
+        ScrollView {
+            VStack(spacing: 20) {
+                aestheticsCard
+                xaiKeyCard
+                agentWritesCard
+                sessionCard
+                backupCard
+                advancedMaintenanceCard
             }
+            .padding(16)
         }
         .confirmationDialog(
             "Purge local cache?",
@@ -170,21 +123,6 @@ struct SettingsView: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(colors.onSurface)
 
-                Spacer().frame(height: 8)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Cosmic Slate Palette")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                    Text("Curio uses a fixed premium color scheme on iOS")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
-                        .foregroundStyle(colors.onSurface.opacity(0.6))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Spacer().frame(height: 12)
-                divider(opacity: 0.08)
                 Spacer().frame(height: 12)
 
                 Text("OS Dark Style Preference")
@@ -460,6 +398,142 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Advanced & Maintenance entry card
+
+    private var advancedMaintenanceCard: some View {
+        Button(action: onOpenMaintenance) {
+            cardContainer {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 18))
+                        .foregroundStyle(colors.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Advanced & Maintenance")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(colors.onSurface)
+                        Text("Embedding engine, on-device model, index maintenance, and developer render options")
+                            .font(.system(size: 11, weight: .heavy))
+                            .tracking(1.0)
+                            .foregroundStyle(colors.onSurface.opacity(0.6))
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(colors.onSurface.opacity(0.6))
+                }
+            }
+        }
+        .buttonStyle(.curioPressBounce)
+        .accessibilityIdentifier("open_maintenance_button")
+    }
+
+    // MARK: - Reusable card / row builders
+
+    @ViewBuilder
+    private func cardContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassSurface(tier: resolvedTier)
+    }
+
+    private func radioRow(title: String, selected: Bool, onSelect: @escaping () -> Void) -> some View {
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(selected ? colors.primary : colors.onSurfaceVariant)
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .tracking(0.25)
+                    .foregroundStyle(colors.onSurface)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.curioPressBounce)
+    }
+}
+
+// MARK: - SettingsMaintenanceView
+
+/// Advanced & Maintenance sub-screen — Research Intelligence, Embedding Engine, On-Device Model
+/// management, Clear Embeddings, batch maintenance actions, and gated Liquid-Glass Render Engine.
+struct SettingsMaintenanceView: View {
+
+    /// Manual `GlassTier` override (`nil` = auto), persisted via `GlassTierPreference`.
+    @Binding var glassTierOverride: GlassTier?
+    /// The currently resolved glass tier.
+    let resolvedTier: GlassTier
+    /// Shared library view model.
+    @Bindable var viewModel: BookmarkViewModel
+
+    @Environment(\.curioColors) private var colors
+    @Environment(\.backgroundTaskCoordinator) private var coordinator
+
+    @State private var embedHfToken: String = ""
+    @State private var indexWhileCharging: Bool = SettingsMaintenanceView.readIndexWhileCharging()
+    @State private var embeddingBackend: EmbeddingBackend = EmbeddingPreference.get()
+    @State private var devRenderOptionsEnabled: Bool = SettingsMaintenanceView.readDevRenderOptions()
+    @State private var showDedupConfirm: Bool = false
+    @State private var showClearEmbeddingsConfirm: Bool = false
+    @State private var showModelDeleteConfirm: Bool = false
+
+    private var isMaintenanceBusy: Bool { viewModel.isMaintenanceRunning }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                researchIntelligenceCard
+                embeddingModelCard
+                developerRenderCard
+            }
+            .padding(16)
+        }
+        .confirmationDialog(
+            "Deduplicate sources?",
+            isPresented: $showDedupConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Deduplicate", role: .destructive) {
+                viewModel.deduplicateBySource()
+                CurioNotifier.notify("Deduplicating…")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Merges bookmarks pointing to the same paper or repository into one entry. This modifies your local library.")
+        }
+        .confirmationDialog(
+            "Clear stored embeddings?",
+            isPresented: $showClearEmbeddingsConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear embeddings", role: .destructive) {
+                viewModel.clearEmbeddingsForReindex()
+                CurioNotifier.notify("Clearing embeddings…")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes all stored semantic vectors from your local database. Tap Embed All afterward to rebuild your semantic index.")
+        }
+        .confirmationDialog(
+            "Delete on-device model?",
+            isPresented: $showModelDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                viewModel.deleteEmbeddingModel()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes the downloaded semantic-search model. AI search falls back to keyword search until you download it again.")
+        }
+    }
+
     // MARK: - Research Intelligence card
 
     private var researchIntelligenceCard: some View {
@@ -503,6 +577,8 @@ struct SettingsView: View {
                     actionLabel: "EMBED ALL",
                     accent: colors.primary,
                     background: colors.primary.opacity(0.15),
+                    disabled: isMaintenanceBusy,
+                    accessibilityId: "embed_all_button",
                     onTap: {
                         viewModel.embedAllBookmarks()
                         CurioNotifier.notify("Generating embeddings…")
@@ -517,6 +593,8 @@ struct SettingsView: View {
                     actionLabel: "RESOLVE",
                     accent: colors.secondary,
                     background: colors.secondary.opacity(0.15),
+                    disabled: isMaintenanceBusy,
+                    accessibilityId: "resolve_sources_button",
                     onTap: {
                         viewModel.resolveNewSources()
                         CurioNotifier.notify("Resolving sources…")
@@ -531,9 +609,10 @@ struct SettingsView: View {
                     actionLabel: "DEDUP",
                     accent: colors.error,
                     background: colors.error.opacity(0.12),
+                    disabled: isMaintenanceBusy,
+                    accessibilityId: "dedup_sources_button",
                     onTap: {
-                        viewModel.deduplicateBySource()
-                        CurioNotifier.notify("Deduplicating…")
+                        showDedupConfirm = true
                     }
                 )
 
@@ -542,7 +621,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Live status for embed/resolve/dedup — mirrors Android Settings `when (researchStatus)`.
+    /// Live status for embed/resolve/dedup/clear — mirrors Android Settings `when (researchStatus)`.
     @ViewBuilder
     private var researchStatusLine: some View {
         switch viewModel.syncState {
@@ -569,7 +648,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Embedding engine chooser — mirrors Android Settings "Embedding engine" row.
+    /// Embedding engine chooser — only working options (Auto and On-device).
     private var embeddingEngineSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Embedding engine")
@@ -607,11 +686,9 @@ struct SettingsView: View {
     private var embedAllSubtitle: String {
         switch embeddingBackend {
         case .auto:
-            return "Generate semantic vectors (on-device when model ready, else xAI cloud)."
+            return "Generate semantic vectors (on-device when model ready, with automatic fallback)."
         case .onDevice:
             return "Generate semantic vectors on-device only (requires downloaded model)."
-        case .xai:
-            return "Generate semantic vectors via xAI cloud."
         }
     }
 
@@ -627,7 +704,7 @@ struct SettingsView: View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Image(systemName: "brain.head.profile")    // Icons.Default.Psychology
+                    Image(systemName: "brain.head.profile")
                         .font(.system(size: 20))
                         .foregroundStyle(colors.primary)
                     Text("On-Device Embedding")
@@ -640,10 +717,6 @@ struct SettingsView: View {
                     .tracking(1.0)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
 
-                // EmbeddingGemma is Gemma-license-gated on Hugging Face, so the first download
-                // needs a free HF token. Surface the link + guidance + an (optional) token field
-                // here so the download is self-sufficient from Settings — no bare 401, no bouncing
-                // to the feed sheet. A blank field reuses the token already saved in TokenStore.
                 if viewModel.embeddingModelState != .ready {
                     Text(.init("First download needs a free Hugging Face token — get one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), then accept the Gemma license on the model page. Stored encrypted on this device."))
                         .font(.system(size: 11, weight: .heavy))
@@ -663,6 +736,20 @@ struct SettingsView: View {
 
                 // State-driven status + controls.
                 modelStateSection
+
+                // Clear stored embeddings recovery control.
+                actionRow(
+                    title: "Clear Embeddings",
+                    subtitle: "Remove stale semantic vectors so Embed All can rebuild them cleanly",
+                    actionLabel: "CLEAR EMBEDDINGS",
+                    accent: colors.error,
+                    background: colors.error.opacity(0.12),
+                    disabled: isMaintenanceBusy,
+                    accessibilityId: "clear_embeddings_button",
+                    onTap: {
+                        showClearEmbeddingsConfirm = true
+                    }
+                )
 
                 divider(opacity: 0.06)
 
@@ -695,8 +782,6 @@ struct SettingsView: View {
         }
     }
 
-    /// The model status block — a `switch` over `EmbeddingModelManager.ModelState` (Absent /
-    /// Downloading / Ready / Failed), exactly mirroring the Compose `when (val s = modelState)`.
     @ViewBuilder
     private var modelStateSection: some View {
         switch viewModel.embeddingModelState {
@@ -736,7 +821,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark")    // Icons.Default.Check
+                        Image(systemName: "checkmark")
                             .font(.system(size: 16))
                             .foregroundStyle(Color(argb: 0xFF4CAF50))
                         Text("Model ready · on-device")
@@ -746,13 +831,18 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button {
-                        viewModel.deleteEmbeddingModel()
+                        showModelDeleteConfirm = true
                     } label: {
                         accentPill("DELETE", accent: colors.error, background: colors.error.opacity(0.12))
                     }
                     .buttonStyle(.curioPressBounce)
                 }
                 .frame(maxWidth: .infinity)
+
+                Text("Uses the seq256 on-device model (256-token window). If embedding failed before updating, tap Clear embeddings below then Embed All.")
+                    .font(.system(size: 11, weight: .heavy))
+                    .tracking(1.0)
+                    .foregroundStyle(colors.onSurface.opacity(0.55))
 
                 // Build the index immediately (foreground, on-device).
                 Button {
@@ -789,47 +879,78 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Liquid-Glass Render Engine card
+    // MARK: - Developer Render Options & Liquid-Glass Render Engine card
 
-    private var glassEngineCard: some View {
+    private var developerRenderCard: some View {
         cardContainer {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Liquid-Glass Render Engine")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Developer Render Options")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(colors.onSurface)
+                        Text("Expose Liquid-Glass Render Engine overrides for device testing")
+                            .font(.system(size: 11, weight: .heavy))
+                            .tracking(1.0)
+                            .foregroundStyle(colors.onSurface.opacity(0.6))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer().frame(height: 6)
+                    Spacer().frame(width: 12)
 
-                Text("Currently resolved: \(tierName(resolvedTier).uppercased())")
-                    .font(.system(size: 14, weight: .bold))
-                    .tracking(0.1)
-                    .foregroundStyle(colors.primary)
+                    Toggle("", isOn: Binding(
+                        get: { devRenderOptionsEnabled },
+                        set: { newValue in
+                            devRenderOptionsEnabled = newValue
+                            UserDefaults.standard.set(newValue, forKey: Self.devRenderOptionsKey)
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(colors.primary)
+                    .accessibilityIdentifier("dev_render_options_switch")
+                }
+                .frame(maxWidth: .infinity)
 
-                Spacer().frame(height: 12)
+                if devRenderOptionsEnabled {
+                    divider(opacity: 0.08)
 
-                ForEach(glassTierOptions, id: \.label) { option in
-                    radioRow(
-                        title: option.label,
-                        selected: glassTierOverride == option.tier,
-                        onSelect: { glassTierOverride = option.tier }
-                    )
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Liquid-Glass Render Engine")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(colors.onSurface)
+
+                        Spacer().frame(height: 6)
+
+                        Text("Currently resolved: \(tierName(resolvedTier).uppercased())")
+                            .font(.system(size: 14, weight: .bold))
+                            .tracking(0.1)
+                            .foregroundStyle(colors.primary)
+
+                        Spacer().frame(height: 12)
+
+                        ForEach(glassTierOptions, id: \.label) { option in
+                            radioRow(
+                                title: option.label,
+                                selected: glassTierOverride == option.tier,
+                                onSelect: { glassTierOverride = option.tier }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// The four glass-tier options (Auto = nil). Labels carried verbatim.
+    /// The four glass-tier options (Auto = nil) with iOS-accurate labels.
     private var glassTierOptions: [(tier: GlassTier?, label: String)] {
         [
-            (nil, "Auto (Auto-detect features & RAM)"),
-            (.full, "Full (RenderEffect Blur + Sheen)"),
-            (.blur, "Blur (Frosted Alpha overlay)"),
-            (.solid, "Solid (Translucent fill - Low RAM / Battery safe)")
+            (nil, "Auto (Follow iOS capabilities & Reduce Transparency)"),
+            (.full, "Full (Native Liquid Glass + Specular Sheen)"),
+            (.blur, "Blur (Frosted Material Backdrop)"),
+            (.solid, "Solid (Translucent Fill — Reduce Transparency / Battery Safe)")
         ]
     }
 
-    /// Mirrors the Kotlin `GlassTier.name` used in `"Currently resolved: ${resolvedTier.name…}"` — the
-    /// Android enum cases were `Full/Blur/Solid`, so the displayed (uppercased) names are FULL/BLUR/SOLID.
     private func tierName(_ tier: GlassTier) -> String {
         switch tier {
         case .full: return "Full"
@@ -840,7 +961,6 @@ struct SettingsView: View {
 
     // MARK: - Reusable card / row builders
 
-    /// A glass card container matching the Compose `Box.glassSurface(tier).padding(16)`.
     @ViewBuilder
     private func cardContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
@@ -849,14 +969,12 @@ struct SettingsView: View {
             .glassSurface(tier: resolvedTier)
     }
 
-    /// A hairline divider (`HorizontalDivider(onSurface@opacity)`).
     private func divider(opacity: Double) -> some View {
         colors.onSurface.opacity(opacity)
             .frame(height: 1)
             .frame(maxWidth: .infinity)
     }
 
-    /// A radio-button selection row (theme / glass-tier pickers).
     private func radioRow(title: String, selected: Bool, onSelect: @escaping () -> Void) -> some View {
         Button(action: onSelect) {
             HStack(spacing: 8) {
@@ -876,13 +994,14 @@ struct SettingsView: View {
         .buttonStyle(.curioPressBounce)
     }
 
-    /// A title/subtitle row paired with a trailing accent action pill (Research Intelligence rows).
     private func actionRow(
         title: String,
         subtitle: String,
         actionLabel: String,
         accent: Color,
         background: Color,
+        disabled: Bool = false,
+        accessibilityId: String? = nil,
         onTap: @escaping () -> Void
     ) -> some View {
         HStack(alignment: .center) {
@@ -907,11 +1026,13 @@ struct SettingsView: View {
                     .background(background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.curioPressBounce)
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1.0)
+            .accessibilityIdentifier(accessibilityId ?? "")
         }
         .frame(maxWidth: .infinity)
     }
 
-    /// A standalone accent pill label (DOWNLOAD / DELETE / RETRY).
     private func accentPill(_ label: String, accent: Color, background: Color) -> some View {
         Text(label)
             .font(.system(size: 11, weight: .heavy))
@@ -922,23 +1043,29 @@ struct SettingsView: View {
             .background(background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Index-while-charging persistence bridge
+    // MARK: - Persistence bridges
 
-    /// UserDefaults key the `BackgroundTaskCoordinator` persists the toggle under. Kept literally equal
-    /// so the control stays correct whether or not the coordinator is injected.
     private static let indexWhileChargingKey = "index_while_charging"
+    private static let devRenderOptionsKey = "dev_render_options_enabled"
 
-    /// Reads the current preference (default ON). Mirrors `EmbeddingIndexScheduler.isEnabled`.
     private static func readIndexWhileCharging() -> Bool {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: indexWhileChargingKey) != nil else { return true }
         return defaults.bool(forKey: indexWhileChargingKey)
     }
 
-    /// Persists + (re)schedules/cancels the charging-time backfill. Prefers the injected coordinator
-    /// (which persists AND schedules); falls back to writing the shared key directly so the preference
-    /// still round-trips when no coordinator is present (e.g. previews). Mirrors
-    /// `EmbeddingIndexScheduler.setEnabled`.
+    private static func readDevRenderOptions() -> Bool {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: devRenderOptionsKey) != nil {
+            return defaults.bool(forKey: devRenderOptionsKey)
+        }
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private func setIndexWhileCharging(_ enabled: Bool) {
         if let coordinator {
             coordinator.setIndexWhileChargingEnabled(enabled)

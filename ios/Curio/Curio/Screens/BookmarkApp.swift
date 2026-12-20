@@ -51,8 +51,9 @@ struct BookmarkApp: View {
 
     /// The selected top-level destination. Port of `var currentRoute by remember { … Bookmarks }`.
     @State private var currentRoute: CurioDestination = .bookmarks
-    /// Manual `GlassTier` override from Settings (`nil` = auto). Port of `glassTierOverride`.
-    @State private var glassTierOverride: GlassTier? = nil
+    /// Manual `GlassTier` override from Settings (`nil` = auto). Persisted in `UserDefaults` via
+    /// `GlassTierPreference` so developer overrides survive app restarts.
+    @State private var glassTierOverride: GlassTier? = GlassTierPreference.get()
     /// Whether the manual "add bookmark" dialog is showing. Port of `showInputForm`.
     @State private var showInputForm: Bool = false
     /// The bookmark opened in the full-screen reader, or `nil` when closed. Port of
@@ -95,6 +96,17 @@ struct BookmarkApp: View {
     /// everywhere, replacing `rememberGlassTier(glassTierOverride)`.
     private var resolvedTier: GlassTier {
         resolveGlassTier(override: glassTierOverride, reduceTransparency: reduceTransparency)
+    }
+
+    /// Binding that updates both local state and `UserDefaults` whenever the override changes.
+    private var glassTierOverrideBinding: Binding<GlassTier?> {
+        Binding(
+            get: { glassTierOverride },
+            set: { newValue in
+                glassTierOverride = newValue
+                GlassTierPreference.set(newValue)
+            }
+        )
     }
 
     // MARK: - Body (auth gate)
@@ -230,14 +242,25 @@ struct BookmarkApp: View {
                         title: currentRoute.title,
                         tier: resolvedTier,
                         navigationIcon: {
-                            Button {
-                                openDrawer()
-                            } label: {
-                                Image(systemName: "line.3.horizontal")
-                                    .accessibilityLabel("Open side workspace menu")
+                            if currentRoute == .settingsMaintenance {
+                                Button {
+                                    currentRoute = .settings
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .accessibilityLabel("Back to settings")
+                                }
+                                .buttonStyle(.curioPressBounce)
+                                .tint(.primary)
+                            } else {
+                                Button {
+                                    openDrawer()
+                                } label: {
+                                    Image(systemName: "line.3.horizontal")
+                                        .accessibilityLabel("Open side workspace menu")
+                                }
+                                .buttonStyle(.curioPressBounce)
+                                .tint(.primary)
                             }
-                            .buttonStyle(.curioPressBounce)
-                            .tint(.primary)
                         }
                     )
                 }
@@ -316,9 +339,15 @@ struct BookmarkApp: View {
             )
         case .settings:
             SettingsView(
-                glassTierOverride: $glassTierOverride,
                 resolvedTier: resolvedTier,
                 onLogout: { authViewModel.onLogout() },
+                onOpenMaintenance: { currentRoute = .settingsMaintenance },
+                viewModel: bookmarkViewModel
+            )
+        case .settingsMaintenance:
+            SettingsMaintenanceView(
+                glassTierOverride: glassTierOverrideBinding,
+                resolvedTier: resolvedTier,
                 viewModel: bookmarkViewModel
             )
         }

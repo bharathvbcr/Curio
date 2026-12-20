@@ -59,8 +59,8 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Settings
@@ -175,26 +175,15 @@ import java.util.Locale
 @Composable
 internal fun SettingsScreen(
     onLogout: () -> Unit,
+    onOpenMaintenance: () -> Unit = {},
     viewModel: BookmarkViewModel
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    val sectionOffsets = remember { mutableStateMapOf<String, Int>() }
     var showPurgeConfirm by remember { mutableStateOf(false) }
-    var showModelDeleteConfirm by remember { mutableStateOf(false) }
     val useDynamicColor by viewModel.useDynamicColor.collectAsStateWithLifecycle()
     val glassTierOverride by viewModel.glassTierOverride.collectAsStateWithLifecycle()
     val resolvedTier = rememberGlassTier(glassTierOverride)
-    val sectionChips = listOf(
-        "Look" to "appearance",
-        "Keys" to "keys",
-        "Agent" to "agent",
-        "Session" to "session",
-        "Data" to "data",
-        "AI Tools" to "intel",
-        "Model" to "model"
-    )
 
     Column(
         modifier = Modifier
@@ -203,38 +192,10 @@ internal fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            sectionChips.forEach { (label, key) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .pressBounce {
-                            scope.launch {
-                                scrollState.animateScrollTo(sectionOffsets[key] ?: 0)
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
         // Aesthetics & Colors Card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["appearance"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
@@ -312,7 +273,6 @@ internal fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["keys"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
@@ -527,7 +487,6 @@ internal fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["agent"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
@@ -562,7 +521,6 @@ internal fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["session"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
@@ -717,37 +675,10 @@ internal fun SettingsScreen(
             )
         }
 
-        if (showModelDeleteConfirm) {
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { showModelDeleteConfirm = false },
-                title = { Text("Delete on-device model?") },
-                text = {
-                    Text(
-                        "Removes the downloaded semantic-search model (~25MB). AI search falls back to keyword search until you download it again.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showModelDeleteConfirm = false
-                        viewModel.deleteEmbeddingModel()
-                    }) {
-                        Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showModelDeleteConfirm = false }) {
-                        Text("Cancel")
-                    }
-                }
-            )
-        }
-
         // Backup & Data Portability Card (Phase 6)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["data"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
@@ -809,17 +740,91 @@ internal fun SettingsScreen(
             }
         }
 
+        // Entry point to Advanced & Maintenance sub-screen
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassSurface(tier = resolvedTier)
+                .pressBounce { onOpenMaintenance() }
+                .padding(16.dp)
+                .testTag("open_maintenance_button")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Build,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Advanced & Maintenance",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Embedding engine, on-device model, index maintenance, and developer render options",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Open Advanced and Maintenance",
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            }
+        }
+    }
+}
+
+private const val DEV_RENDER_PREFS = "curio_settings_prefs"
+private const val KEY_DEV_RENDER_OPTIONS = "dev_render_options_enabled"
+
+@Composable
+internal fun SettingsMaintenanceScreen(
+    viewModel: BookmarkViewModel
+) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val glassTierOverride by viewModel.glassTierOverride.collectAsStateWithLifecycle()
+    val resolvedTier = rememberGlassTier(glassTierOverride)
+    val isMaintenanceRunning by viewModel.isMaintenanceRunning.collectAsStateWithLifecycle()
+
+    var showDedupConfirm by remember { mutableStateOf(false) }
+    var showClearEmbeddingsConfirm by remember { mutableStateOf(false) }
+    var showModelDeleteConfirm by remember { mutableStateOf(false) }
+    var devRenderOptionsEnabled by remember {
+        mutableStateOf(
+            context.applicationContext
+                .getSharedPreferences(DEV_RENDER_PREFS, android.content.Context.MODE_PRIVATE)
+                .getBoolean(KEY_DEV_RENDER_OPTIONS, com.example.BuildConfig.DEBUG)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
         // Research Intelligence Card (Phases 8-11)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["intel"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
-            val context = LocalContext.current
-            // Embed/Resolve/Dedup all report through syncState; surface it here (where the buttons
-            // live) so the user sees live progress and the final result without leaving Settings.
             val researchStatus by viewModel.syncState.collectAsStateWithLifecycle()
             var embeddingBackend by remember {
                 mutableStateOf(com.example.data.embedding.EmbeddingPreference.get(context))
@@ -859,9 +864,7 @@ internal fun SettingsScreen(
                     )
                 }
 
-                // Embedding engine chooser. Lets the user force which backend "Embed All" and search
-                // use, so a "0 embedded" result is explainable: On-device requires the EmbeddingGemma
-                // model downloaded below; xAI has no public embeddings endpoint yet (usually returns 0).
+                // Embedding engine chooser (working options only: Auto and On-device).
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Embedding engine", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
                     Row(
@@ -870,8 +873,7 @@ internal fun SettingsScreen(
                     ) {
                         val options = listOf(
                             com.example.data.embedding.EmbeddingBackend.AUTO to "Auto",
-                            com.example.data.embedding.EmbeddingBackend.ON_DEVICE to "On-device",
-                            com.example.data.embedding.EmbeddingBackend.XAI to "xAI"
+                            com.example.data.embedding.EmbeddingBackend.ON_DEVICE to "On-device"
                         )
                         options.forEach { (backend, label) ->
                             val selected = embeddingBackend == backend
@@ -903,9 +905,10 @@ internal fun SettingsScreen(
                     }
                     Text(
                         when (embeddingBackend) {
-                            com.example.data.embedding.EmbeddingBackend.AUTO -> "On-device when the model is downloaded, otherwise xAI cloud."
-                            com.example.data.embedding.EmbeddingBackend.ON_DEVICE -> "Private, on-device only. Requires the EmbeddingGemma model (download below)."
-                            com.example.data.embedding.EmbeddingBackend.XAI -> "xAI cloud. Note: xAI has no public embeddings endpoint yet, so this often returns nothing."
+                            com.example.data.embedding.EmbeddingBackend.AUTO ->
+                                "Uses on-device EmbeddingGemma when downloaded, with automatic fallback."
+                            com.example.data.embedding.EmbeddingBackend.ON_DEVICE ->
+                                "Private, on-device only. Requires the EmbeddingGemma model (download below)."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -925,11 +928,9 @@ internal fun SettingsScreen(
                         Text(
                             when (embeddingBackend) {
                                 com.example.data.embedding.EmbeddingBackend.AUTO ->
-                                    "Generate semantic vectors (on-device when model ready, else xAI cloud)."
+                                    "Generate semantic vectors (on-device when model ready, with automatic fallback)."
                                 com.example.data.embedding.EmbeddingBackend.ON_DEVICE ->
                                     "Generate semantic vectors on-device only (requires downloaded model)."
-                                com.example.data.embedding.EmbeddingBackend.XAI ->
-                                    "Generate semantic vectors via xAI cloud."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -937,12 +938,14 @@ internal fun SettingsScreen(
                     }
                     Box(
                         modifier = Modifier
+                            .alpha(if (isMaintenanceRunning) 0.45f else 1f)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                            .pressBounce {
+                            .pressBounce(enabled = !isMaintenanceRunning) {
                                 viewModel.embedAllBookmarks()
                                 CurioNotifier.notify(context, "Generating embeddings…")
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("embed_all_button")
                     ) {
                         Text("EMBED ALL", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary))
                     }
@@ -962,12 +965,14 @@ internal fun SettingsScreen(
                     }
                     Box(
                         modifier = Modifier
+                            .alpha(if (isMaintenanceRunning) 0.45f else 1f)
                             .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                            .pressBounce {
+                            .pressBounce(enabled = !isMaintenanceRunning) {
                                 viewModel.resolveNewSources()
                                 CurioNotifier.notify(context, "Resolving sources…")
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("resolve_sources_button")
                     ) {
                         Text("RESOLVE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.secondary))
                     }
@@ -987,18 +992,19 @@ internal fun SettingsScreen(
                     }
                     Box(
                         modifier = Modifier
+                            .alpha(if (isMaintenanceRunning) 0.45f else 1f)
                             .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                            .pressBounce {
-                                viewModel.deduplicateBySource()
-                                CurioNotifier.notify(context, "Deduplicating…")
+                            .pressBounce(enabled = !isMaintenanceRunning) {
+                                showDedupConfirm = true
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("dedup_sources_button")
                     ) {
                         Text("DEDUP", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.error))
                     }
                 }
 
-                // Live status line for the three actions above.
+                // Live status line for maintenance actions.
                 when (val s = researchStatus) {
                     is SyncUiState.Loading -> s.message?.let { msg ->
                         Row(
@@ -1031,14 +1037,10 @@ internal fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { sectionOffsets["model"] = it.positionInParent().y.roundToInt() }
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
-            val context = LocalContext.current
             val modelState by viewModel.embeddingModelState.collectAsStateWithLifecycle()
-            // Transient HF token entry for the first (gated) download. Blank → reuse the token
-            // already saved in TokenStore, so returning users never have to re-enter it.
             var embedHfToken by remember { mutableStateOf("") }
             var indexWhileCharging by remember {
                 mutableStateOf(com.example.background.EmbeddingIndexScheduler.isEnabled(context))
@@ -1058,10 +1060,6 @@ internal fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
 
-                // EmbeddingGemma is Gemma-license-gated on Hugging Face, so the first download needs
-                // a free HF token. Surface the link + guidance + an (optional) token field here so the
-                // download is self-sufficient from Settings — no bare 401, no bouncing to the feed
-                // sheet. A blank field reuses the token already saved in TokenStore.
                 if (modelState !is com.example.data.embedding.EmbeddingModelManager.State.Ready) {
                     val hfUriHandler = LocalUriHandler.current
                     val hfLinkColor = MaterialTheme.colorScheme.primary
@@ -1150,7 +1148,6 @@ internal fun SettingsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                         )
-                        // Build the index immediately (foreground, on-device) — handy right after download.
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1180,6 +1177,34 @@ internal fun SettingsScreen(
                     }
                 }
 
+                // Clear stored embeddings recovery control
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Clear Embeddings", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                        Text(
+                            "Remove stale semantic vectors so Embed All can rebuild them cleanly",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .alpha(if (isMaintenanceRunning) 0.45f else 1f)
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .pressBounce(enabled = !isMaintenanceRunning) {
+                                showClearEmbeddingsConfirm = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("clear_embeddings_button")
+                    ) {
+                        Text("CLEAR EMBEDDINGS", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.error))
+                    }
+                }
+
                 androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
 
                 // Index-while-charging toggle
@@ -1204,54 +1229,170 @@ internal fun SettingsScreen(
             }
         }
 
-        // Liquid-Glass Render Engine
+        // Developer Render Options gate (default on in DEBUG builds, persisted across restarts)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .glassSurface(tier = resolvedTier)
                 .padding(16.dp)
         ) {
-            Column {
-                Text(
-                    text = "Liquid-Glass Render Engine",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Currently resolved: ${resolvedTier.name.uppercase()}",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                listOf(
-                    null to "Auto (Auto-detect features & RAM)",
-                    GlassTier.Full to "Full (RenderEffect Blur + Sheen)",
-                    GlassTier.Blur to "Blur (Frosted Alpha overlay)",
-                    GlassTier.Solid to "Solid (Translucent fill - Low RAM / Battery safe)"
-                ).forEach { (tierOption, label) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressBounce { viewModel.setGlassTierOverride(tierOption) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = glassTierOverride == tierOption,
-                            onClick = { viewModel.setGlassTierOverride(tierOption) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = "Developer Render Options",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
+                        Text(
+                            text = "Expose Liquid-Glass Render Engine overrides for device testing",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = devRenderOptionsEnabled,
+                        onCheckedChange = { enabled ->
+                            devRenderOptionsEnabled = enabled
+                            context.applicationContext
+                                .getSharedPreferences(DEV_RENDER_PREFS, android.content.Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean(KEY_DEV_RENDER_OPTIONS, enabled)
+                                .apply()
+                        },
+                        modifier = Modifier.testTag("dev_render_options_switch")
+                    )
+                }
+
+                if (devRenderOptionsEnabled) {
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    Column {
+                        Text(
+                            text = "Liquid-Glass Render Engine",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Currently resolved: ${resolvedTier.name.uppercase()}",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        listOf(
+                            null to "Auto (Auto-detect features & RAM)",
+                            GlassTier.Full to "Full (RenderEffect Blur + Sheen)",
+                            GlassTier.Blur to "Blur (Frosted Alpha overlay)",
+                            GlassTier.Solid to "Solid (Translucent fill - Low RAM / Battery safe)"
+                        ).forEach { (tierOption, label) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pressBounce { viewModel.setGlassTierOverride(tierOption) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = glassTierOverride == tierOption,
+                                    onClick = { viewModel.setGlassTierOverride(tierOption) }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showDedupConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDedupConfirm = false },
+            title = { Text("Deduplicate sources?") },
+            text = {
+                Text(
+                    "Merges bookmarks pointing to the same paper or repository into one entry. This modifies your local library.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDedupConfirm = false
+                    viewModel.deduplicateBySource()
+                    CurioNotifier.notify(context, "Deduplicating…")
+                }) {
+                    Text("Deduplicate", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDedupConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearEmbeddingsConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showClearEmbeddingsConfirm = false },
+            title = { Text("Clear stored embeddings?") },
+            text = {
+                Text(
+                    "Removes all stored semantic vectors from your local database. Tap Embed All afterward to rebuild your semantic index.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearEmbeddingsConfirm = false
+                    viewModel.clearEmbeddingsForReindex()
+                    CurioNotifier.notify(context, "Clearing embeddings…")
+                }) {
+                    Text("Clear embeddings", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearEmbeddingsConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showModelDeleteConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showModelDeleteConfirm = false },
+            title = { Text("Delete on-device model?") },
+            text = {
+                Text(
+                    "Removes the downloaded semantic-search model (~25MB). AI search falls back to keyword search until you download it again.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showModelDeleteConfirm = false
+                    viewModel.deleteEmbeddingModel()
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showModelDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

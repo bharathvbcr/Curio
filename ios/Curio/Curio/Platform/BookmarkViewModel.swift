@@ -554,11 +554,26 @@ final class BookmarkViewModel {
     /// Removes the downloaded model — embeddings fall back to the cloud path. Port of `deleteEmbeddingModel`.
     func deleteEmbeddingModel() { embeddingModelManager.delete() }
 
+    /// True while any batch maintenance job (embed/resolve/dedup/clear embeddings) is in flight.
+    private(set) var isMaintenanceRunning: Bool = false
+
+    private func launchMaintenanceJob(_ work: @escaping @MainActor (BookmarkViewModel) async -> Void) {
+        guard !isMaintenanceRunning else { return }
+        isMaintenanceRunning = true
+        launch { [weak self] in
+            guard let self else { return }
+            defer { self.isMaintenanceRunning = false }
+            await work(self)
+        }
+    }
+
     /// Drops all stored vectors so they get rebuilt (use when switching embedding models/dimensions).
     func clearEmbeddingsForReindex() {
-        spaceSuggestions = [:]
-        launch { [weak self] in
-            await self?.repository.clearAllEmbeddings()
+        launchMaintenanceJob { vm in
+            vm.syncState = .loading("Clearing embeddings…")
+            vm.spaceSuggestions = [:]
+            await vm.repository.clearAllEmbeddings()
+            vm.syncState = .success("Embeddings cleared — tap Embed All to rebuild")
         }
     }
 
@@ -1145,44 +1160,57 @@ final class BookmarkViewModel {
     /// Resolves primary sources for up to 10 still-unresolved bookmarks with a URL. Per-bookmark
     /// failures are non-fatal (logged, not aborting the batch). Port of `resolveNewSources`.
     func resolveNewSources() {
-        launch { [weak self] in
-            guard let self else { return }
-            let unresolved = self.rawBookmarks.filter { $0.sourceType == nil && $0.url != nil }
-            for bookmark in unresolved.prefix(10) {
+        launchMaintenanceJob { vm in
+            let unresolved = vm.rawBookmarks.filter { $0.sourceType == nil && $0.url != nil }
+            let batch = Array(unresolved.prefix(10))
+            if batch.isEmpty {
+                vm.syncState = .success("No unresolved sources — nothing to fetch")
+                return
+            }
+            var resolved = 0
+            var failed = 0
+            for (index, bookmark) in batch.enumerated() {
+                vm.syncState = .loading("Resolving sources… \(index + 1)/\(batch.count)")
                 do {
                     try Task.checkCancellation()
                     // Heavy resolution work runs in the actor-isolated SourceResolver (off the main
                     // actor); the Kotlin `withContext(Dispatchers.IO)` hop is implicit here.
-                    let info = await self.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
+                    let info = await vm.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
                     if let info {
-                        await self.repository.updateSourceInfo(
+                        await vm.repository.updateSourceInfo(
                             id: bookmark.id, sourceType: info.sourceType, sourceId: info.sourceId,
                             sourceTitle: info.sourceTitle, sourceAuthors: info.sourceAuthors,
                             sourceAbstract: info.sourceAbstract, sourceExtra: info.sourceExtra
                         )
+                        resolved += 1
+                    } else {
+                        failed += 1
                     }
                 } catch is CancellationError {
                     return
                 } catch {
+                    failed += 1
                     Self.logger.warning("Source resolution failed for \(bookmark.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
+            let suffix = failed > 0 ? " (\(failed) unresolved)" : ""
+            vm.syncState = .success("Resolved \(resolved) of \(batch.count) sources\(suffix)")
         }
     }
 
     func deduplicateBySource() {
         guard let uid = userId else { return }
-        launch { [weak self] in
-            guard let self else { return }
+        launchMaintenanceJob { vm in
             do {
                 try Task.checkCancellation()
-                await self.repository.deduplicateBySource(userId: uid)
-                self.syncState = .success("Deduplication complete")
+                vm.syncState = .loading("Deduplicating sources…")
+                await vm.repository.deduplicateBySource(userId: uid)
+                vm.syncState = .success("Deduplication complete")
             } catch is CancellationError {
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription
                     ?? (error as NSError).localizedDescription
-                self.syncState = .error("Dedup failed: \(message)")
+                vm.syncState = .error("Dedup failed: \(message)")
             }
         }
     }
@@ -1218,29 +1246,28 @@ final class BookmarkViewModel {
 
     /// Embeds all unembedded bookmarks and auto-organises afterward. Port of `embedAllBookmarks`.
     func embedAllBookmarks() {
-        launch { [weak self] in
-            guard let self else { return }
-            guard let uid = self.userId else {
-                self.syncState = .error("Sign in to embed bookmarks")
+        launchMaintenanceJob { vm in
+            guard let uid = vm.userId else {
+                vm.syncState = .error("Sign in to embed bookmarks")
                 return
             }
-            let batch = await self.repository.getAllUnembedded(userId: uid)
+            let batch = await vm.repository.getAllUnembedded(userId: uid)
             if batch.isEmpty {
-                self.syncState = .success("Nothing to embed — all bookmarks already have vectors")
+                vm.syncState = .success("Nothing to embed — all bookmarks already have vectors")
                 return
             }
-            let engine = self.embeddingService.isOnDevice() ? "on-device" : "xAI"
+            let engine = vm.embeddingService.isOnDevice() ? "on-device" : "xAI"
             var succeeded = 0
             var failed = 0
             for (index, bookmark) in batch.enumerated() {
-                self.syncState = .loading("Embedding (\(engine))… \(index + 1)/\(batch.count)")
+                vm.syncState = .loading("Embedding (\(engine))… \(index + 1)/\(batch.count)")
                 do {
                     try Task.checkCancellation()
-                    guard let embedding = await self.embeddingService.embedDocument(bookmark) else {
+                    guard let embedding = await vm.embeddingService.embedDocument(bookmark) else {
                         failed += 1
                         continue
                     }
-                    await self.repository.updateEmbedding(
+                    await vm.repository.updateEmbedding(
                         id: bookmark.id,
                         embedding: VectorSearch.floatArrayToData(embedding)
                     )
@@ -1253,13 +1280,13 @@ final class BookmarkViewModel {
                 }
             }
             if succeeded == 0 && failed > 0 {
-                let detail = self.embeddingService.lastError
+                let detail = vm.embeddingService.lastError
                     ?? "Embedding unavailable — generated 0 of \(failed) items"
-                self.syncState = .error(detail)
+                vm.syncState = .error(detail)
             } else {
                 let suffix = failed > 0 ? " (\(failed) skipped)" : ""
-                self.syncState = .success("Embeddings generated for \(succeeded) items\(suffix)")
-                if succeeded > 0 { self.organizeByEmbedding(announce: true) }
+                vm.syncState = .success("Embeddings generated for \(succeeded) items\(suffix)")
+                if succeeded > 0 { vm.organizeByEmbedding(announce: true) }
             }
         }
     }

@@ -33,11 +33,31 @@ import AppKit
 /// - `solid`: high-performance simple-opacity card with border highlights (manual recipe;
 ///            also the Reduce-Transparency fallback).
 ///
-/// Lowercased cases (Swift convention); the Android enum was `Full/Blur/Solid`.
-enum GlassTier: Sendable {
-    case full
-    case blur
-    case solid
+/// Lowercased cases (Swift convention); raw values match the Android enum names (`Full/Blur/Solid`)
+/// for persistence parity.
+enum GlassTier: String, Sendable {
+    case full = "Full"
+    case blur = "Blur"
+    case solid = "Solid"
+}
+
+/// Persists the manual `GlassTier` override in `UserDefaults` so developer render overrides
+/// survive app restarts (`nil` = Auto).
+enum GlassTierPreference {
+    static let key = "glass_tier_override"
+
+    static func get(defaults: UserDefaults = .standard) -> GlassTier? {
+        guard let raw = defaults.string(forKey: key) else { return nil }
+        return GlassTier(rawValue: raw)
+    }
+
+    static func set(_ tier: GlassTier?, defaults: UserDefaults = .standard) {
+        if let tier {
+            defaults.set(tier.rawValue, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
 }
 
 // MARK: - GlassTokens
