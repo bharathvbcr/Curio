@@ -138,13 +138,22 @@ final class SearchController {
             try Task.checkCancellation()
             guard let queryEmbedding = await embeddingService.embedQuery(query) else { return }
             try Task.checkCancellation()
-            let stored = await repository.getBookmarksWithEmbeddings(userId: uid)
-            let allEmbeddings: [(String, [Float])] = stored.map { (id, bytes) in
-                (id, VectorSearch.dataToFloatArray(bytes))
+            let topIdList = try await repository.semanticTopK(
+                userId: uid,
+                query: queryEmbedding,
+                k: 20,
+                minSimilarity: VectorSearch.DEFAULT_MIN_SIMILARITY
+            )
+            try Task.checkCancellation()
+            if topIdList.isEmpty {
+                let hasAny = try await repository.hasIndexedEmbeddings(userId: uid)
+                try Task.checkCancellation()
+                if !hasAny { return }
+                semanticResults = []
+                return
             }
-            if allEmbeddings.isEmpty { return }
 
-            let topIds = Set(VectorSearch.topK(query: queryEmbedding, candidates: allEmbeddings, k: 20))
+            let topIds = Set(topIdList)
             // Kotlin `associateBy { it.id }` keeps the LAST value on key collision (ids are unique
             // here, so this is academic — preserved for fidelity).
             let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })

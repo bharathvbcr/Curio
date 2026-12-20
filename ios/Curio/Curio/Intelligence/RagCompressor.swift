@@ -54,8 +54,43 @@ struct RagCompressor: Sendable {
         return selected.map { scorable[$0].bookmark } + unscorable
     }
 
+    /// Async background-executor entry point so `@MainActor` callers (e.g. `ChatController.send`
+    /// via `OnDeviceSemanticLayer.compress`) never execute pairwise MMR cosine math on the main
+    /// thread. Preserves exact MMR parameters (`lambda = 0.7`, `relevanceThreshold = 0.25`,
+    /// `maxTokens = 2048`) and honors cooperative cancellation.
+    func compress(
+        queryEmbedding: [Float],
+        scored: [(bookmark: Bookmark, embedding: [Float])],
+        onExecute: (@Sendable () -> Void)? = nil
+    ) async -> [Bookmark] {
+        await RagCompressionExecutor.shared.compress(
+            compressor: self,
+            queryEmbedding: queryEmbedding,
+            scored: scored,
+            onExecute: onExecute
+        )
+    }
+
     private func estimateTokens(_ b: Bookmark) -> Int {
         let chars = (b.title?.count ?? 0) + (b.summary?.count ?? 0) + (b.deepSummary?.count ?? 0) + b.text.count
         return max(chars / charsPerToken, 1)
+    }
+}
+
+/// Dedicated background actor executor for `RagCompressor.compress(...) async`. Using an actor
+/// guarantees off-`@MainActor` execution across all Swift 6 concurrency modes while preserving
+/// structured-concurrency priority and cooperative cancellation.
+private actor RagCompressionExecutor {
+    static let shared = RagCompressionExecutor()
+
+    func compress(
+        compressor: RagCompressor,
+        queryEmbedding: [Float],
+        scored: [(bookmark: Bookmark, embedding: [Float])],
+        onExecute: (@Sendable () -> Void)?
+    ) -> [Bookmark] {
+        onExecute?()
+        if Task.isCancelled { return [] }
+        return compressor.compress(queryEmbedding: queryEmbedding, scored: scored)
     }
 }

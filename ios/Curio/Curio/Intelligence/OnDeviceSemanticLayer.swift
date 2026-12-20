@@ -43,10 +43,13 @@ final class OnDeviceSemanticLayer: Sendable {
     /// Complexity → xAI reasoning effort + display tier.
     func route(_ query: String) -> RouteDecision { router.route(query) }
 
-    /// MMR-compress retrieved RAG context. No-op passthrough when the query wasn't embedded.
-    func compress(queryEmbedding: [Float]?, scored: [(bookmark: Bookmark, embedding: [Float])]) -> [Bookmark] {
+    /// MMR-compress retrieved RAG context on a background executor. No-op passthrough when the query wasn't embedded.
+    func compress(
+        queryEmbedding: [Float]?,
+        scored: [(bookmark: Bookmark, embedding: [Float])]
+    ) async -> [Bookmark] {
         guard let q = queryEmbedding, !q.isEmpty else { return scored.map { $0.bookmark } }
-        return compressor.compress(queryEmbedding: q, scored: scored)
+        return await compressor.compress(queryEmbedding: q, scored: scored)
     }
 
     /// Returns a cached answer for a semantically-equivalent past query, or nil.

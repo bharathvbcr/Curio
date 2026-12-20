@@ -114,7 +114,7 @@ final class ChatController {
                 let scored: [(bookmark: Bookmark, embedding: [Float])]
                 if useLibrary {
                     if let uid {
-                        scored = await self.retrieveRagContextScored(queryEmbedding: queryEmbedding, userId: uid)
+                        scored = try await self.retrieveRagContextScored(queryEmbedding: queryEmbedding, userId: uid)
                     } else {
                         scored = Array(self.rawBookmarks().prefix(15)).map { ($0, []) }
                     }
@@ -144,10 +144,14 @@ final class ChatController {
                     return
                 }
 
-                // 2. Compress retrieved context (MMR) before building the prompt.
-                let contextItems = semanticEnabled
-                    ? self.semanticLayer.compress(queryEmbedding: queryEmbedding, scored: scored)
-                    : scored.map { $0.bookmark }
+                // 2. Compress retrieved context (MMR) off @MainActor before building the prompt.
+                let contextItems: [Bookmark]
+                if semanticEnabled {
+                    contextItems = await self.semanticLayer.compress(queryEmbedding: queryEmbedding, scored: scored)
+                } else {
+                    contextItems = scored.map { $0.bookmark }
+                }
+                try Task.checkCancellation()
                 let libraryCitations = useLibrary ? contextItems.compactMap { self.citationUrl($0) } : []
 
                 // 3. Route reasoning effort by query complexity.
@@ -188,6 +192,8 @@ final class ChatController {
                         semanticModelTier: route?.tier
                     )
                 )
+            } catch is CancellationError {
+                // Cooperative cancellation: exit promptly without appending an error message.
             } catch {
                 self.chatMessages.append(
                     ChatMessage(
@@ -265,20 +271,29 @@ final class ChatController {
     private func retrieveRagContextScored(
         queryEmbedding: [Float]?,
         userId: String
-    ) async -> [(bookmark: Bookmark, embedding: [Float])] {
+    ) async throws -> [(bookmark: Bookmark, embedding: [Float])] {
+        try Task.checkCancellation()
         guard let queryEmbedding else {
             return Array(rawBookmarks().prefix(15)).map { ($0, []) }
         }
-        let stored = await repository.getBookmarksWithEmbeddings(userId: userId)
-        let allEmbeddings: [(String, [Float])] = stored.map { (id, bytes) in
-            (id, VectorSearch.dataToFloatArray(bytes))
+        let topScored = try await repository.semanticTopKScored(
+            userId: userId,
+            query: queryEmbedding,
+            k: 15,
+            minSimilarity: VectorSearch.DEFAULT_MIN_SIMILARITY
+        )
+        try Task.checkCancellation()
+        if topScored.isEmpty {
+            let hasAny = try await repository.hasIndexedEmbeddings(userId: userId)
+            try Task.checkCancellation()
+            if !hasAny {
+                return Array(rawBookmarks().prefix(15)).map { ($0, []) }
+            }
+            return []
         }
-        if allEmbeddings.isEmpty { return Array(rawBookmarks().prefix(15)).map { ($0, []) } }
-        let embById = Dictionary(allEmbeddings, uniquingKeysWith: { _, last in last })
-        let topScored = VectorSearch.topKScored(query: queryEmbedding, candidates: allEmbeddings, k: 15)
         let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return topScored.compactMap { pair in
-            bookmarkMap[pair.0].map { ($0, embById[pair.0] ?? []) }
+        return topScored.compactMap { match in
+            bookmarkMap[match.id].map { ($0, match.embedding) }
         }
     }
 }

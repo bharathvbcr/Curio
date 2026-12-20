@@ -89,6 +89,25 @@ protocol BookmarkRepository: Sendable {
 
     func getBookmarksWithEmbeddings(userId: String) async -> [(String, Data)]
 
+    /// Actor-backed top-K semantic search returning only the top-`k` bookmark IDs (off `@MainActor`).
+    func semanticTopK(
+        userId: String,
+        query: [Float],
+        k: Int,
+        minSimilarity: Float
+    ) async throws -> [String]
+
+    /// Actor-backed top-K semantic search returning `(id, score, embedding)` matches (off `@MainActor`).
+    func semanticTopKScored(
+        userId: String,
+        query: [Float],
+        k: Int,
+        minSimilarity: Float
+    ) async throws -> [VectorMatch]
+
+    /// Returns `true` when `userId` has at least one indexed embedding.
+    func hasIndexedEmbeddings(userId: String) async throws -> Bool
+
     /// Analyzed bookmarks still lacking an embedding — drives the charging-time on-device backfill.
     func getUnembeddedAnalyzed(userId: String) async -> [Bookmark]
 
@@ -191,6 +210,32 @@ extension BookmarkRepository {
 
     func syncBookmarks(userId: String) async throws {
         try await syncBookmarks(userId: userId, fetchNextPage: false)
+    }
+
+    func semanticTopK(
+        userId: String,
+        query: [Float],
+        k: Int = 15
+    ) async throws -> [String] {
+        try await semanticTopK(
+            userId: userId,
+            query: query,
+            k: k,
+            minSimilarity: VectorSearch.DEFAULT_MIN_SIMILARITY
+        )
+    }
+
+    func semanticTopKScored(
+        userId: String,
+        query: [Float],
+        k: Int = 15
+    ) async throws -> [VectorMatch] {
+        try await semanticTopKScored(
+            userId: userId,
+            query: query,
+            k: k,
+            minSimilarity: VectorSearch.DEFAULT_MIN_SIMILARITY
+        )
     }
 
     func updateAnalysisAndTags(
