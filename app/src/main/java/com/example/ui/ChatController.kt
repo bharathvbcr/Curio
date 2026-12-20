@@ -4,17 +4,18 @@ import android.util.Log
 import com.example.data.XAiAnalyzer
 import com.example.data.ai.ChatPromptBuilder
 import com.example.data.embedding.EmbeddingProvider
-import com.example.data.embedding.VectorSearch
-import com.example.data.embedding.VectorSearch.toFloatArray
+import com.example.data.embedding.SemanticRetrievalEngine
 import com.example.data.semantic.OnDeviceSemanticLayer
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
-import com.example.domain.repo.BookmarkRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the Research Assistant chat: message list, loading state, selected grounding sources, and
@@ -35,10 +36,11 @@ internal class ChatController(
     private val scope: CoroutineScope,
     private val aiAnalyzer: XAiAnalyzer,
     private val embeddingService: EmbeddingProvider,
-    private val repository: BookmarkRepository,
+    private val retrievalEngine: SemanticRetrievalEngine,
     private val semanticLayer: OnDeviceSemanticLayer,
     private val rawBookmarks: () -> List<Bookmark>,
-    private val currentUserId: () -> String?
+    private val currentUserId: () -> String?,
+    private val computeDispatcher: CoroutineDispatcher = retrievalEngine.computeDispatcher
 ) {
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
@@ -152,6 +154,7 @@ internal class ChatController(
                     semanticModelTier = route?.tier
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _chatMessages.value = _chatMessages.value + ChatMessage(
                     id = java.util.UUID.randomUUID().toString(),
                     sender = ChatSender.AI,
@@ -212,16 +215,19 @@ internal class ChatController(
     ): List<Pair<Bookmark, FloatArray>> {
         return try {
             if (queryEmbedding == null) return rawBookmarks().take(15).map { it to FloatArray(0) }
-            val all = repository.getBookmarksWithEmbeddings(userId)
-                .map { (id, bytes) -> id to bytes.toFloatArray() }
-            if (all.isEmpty()) return rawBookmarks().take(15).map { it to FloatArray(0) }
-            val embById = all.toMap()
-            val topScored = VectorSearch.topKScored(queryEmbedding, all, k = 15)
-            val bookmarkMap = rawBookmarks().associateBy { it.id }
-            topScored.mapNotNull { (id, _) ->
-                bookmarkMap[id]?.let { it to (embById[id] ?: FloatArray(0)) }
+            val topScored = retrievalEngine.topKScoredVectors(userId, queryEmbedding, k = 15)
+            if (topScored.isEmpty() && !retrievalEngine.hasEmbeddings(userId)) {
+                return rawBookmarks().take(15).map { it to FloatArray(0) }
+            }
+            val bookmarksSnapshot = rawBookmarks()
+            withContext(computeDispatcher) {
+                val bookmarkMap = bookmarksSnapshot.associateBy { it.id }
+                topScored.mapNotNull { scored ->
+                    bookmarkMap[scored.id]?.let { it to scored.vector }
+                }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             rawBookmarks().take(15).map { it to FloatArray(0) }
         }
     }

@@ -229,6 +229,11 @@ class AppContainer(private val context: Context) {
         )
     }
 
+    /** Shared background vector retrieval engine with per-user decoded vector cache. */
+    val semanticRetrievalEngine: com.example.data.embedding.SemanticRetrievalEngine by lazy {
+        com.example.data.embedding.SemanticRetrievalEngine(bookmarkRepository)
+    }
+
     /**
      * Release resources held by long-lived components. Call from Application.onTerminate() or
      * a lifecycle owner's onDestroy() to cancel the repository's background mirror scope.

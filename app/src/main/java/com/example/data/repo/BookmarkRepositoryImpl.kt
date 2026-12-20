@@ -19,6 +19,7 @@ import com.example.data.remote.XBookmarksApi
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
 import com.example.domain.repo.BookmarkRepository
+import com.example.domain.repo.EmbeddingInvalidationSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 // bug-24: was Int — overflows post-2038 (2^31 = Jan 19 2038). Unix reset timestamps
 // returned by the X API are seconds-since-epoch, so Long is required.
@@ -43,9 +45,22 @@ class BookmarkRepositoryImpl(
     private val tokenStore: TokenStore,
     private val firebaseSyncManager: com.example.data.remote.FirebaseSyncManager,
     private val authApi: XAuthApi
-) : BookmarkRepository {
+) : BookmarkRepository, EmbeddingInvalidationSource {
 
     private val cursors = ConcurrentHashMap<String, String>()
+    private val embeddingInvalidationListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    override fun addEmbeddingInvalidationListener(listener: () -> Unit) {
+        embeddingInvalidationListeners.add(listener)
+    }
+
+    override fun removeEmbeddingInvalidationListener(listener: () -> Unit) {
+        embeddingInvalidationListeners.remove(listener)
+    }
+
+    private fun notifyEmbeddingsInvalidated() {
+        embeddingInvalidationListeners.forEach { it() }
+    }
 
     // Serializes token refresh. X rotates the refresh token on every use, so two concurrent
     // 401s must not both call refresh with the same (now single-use) token — the loser would
@@ -435,6 +450,7 @@ class BookmarkRepositoryImpl(
     override suspend fun clearAll(userId: String) = withContext(Dispatchers.IO) {
         dao.clearBookmarks(userId)
         cursors.remove(userId)
+        notifyEmbeddingsInvalidated()
         Unit
     }
 
@@ -489,6 +505,7 @@ class BookmarkRepositoryImpl(
         // Chunked: Room expands IN(...) into one bind variable per id and unbounded caller
         // lists (bulk selection, dedup sweeps) overflow SQLite's per-statement variable cap.
         ids.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
+        if (ids.isNotEmpty()) notifyEmbeddingsInvalidated()
         // Fire-and-forget cloud delete for the same reason as addBookmark: never block the local
         // delete on a slow/unreachable Firestore.
         mirrorScope.launch {
@@ -565,16 +582,23 @@ class BookmarkRepositoryImpl(
         // Chunked bulk delete — one logical operation instead of N separate deletes, without
         // overflowing the IN(...) bind-variable cap on large duplicate sweeps.
         allDuplicateIds.chunked(SQLITE_IN_CHUNK).forEach { dao.deleteBookmarks(it) }
+        if (allDuplicateIds.isNotEmpty()) notifyEmbeddingsInvalidated()
         allDuplicateIds.size
     }
 
     // ── Phase 10: Embeddings ────────────────────────────────────────────────
 
     override suspend fun updateEmbedding(id: String, embedding: ByteArray) =
-        withContext(Dispatchers.IO) { dao.updateEmbedding(id, embedding) }
+        withContext(Dispatchers.IO) {
+            dao.updateEmbedding(id, embedding)
+            notifyEmbeddingsInvalidated()
+        }
 
     override suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) =
-        withContext(Dispatchers.IO) { dao.updateEmbeddings(updates) }
+        withContext(Dispatchers.IO) {
+            dao.updateEmbeddings(updates)
+            if (updates.isNotEmpty()) notifyEmbeddingsInvalidated()
+        }
 
     override suspend fun getBookmarksWithEmbeddings(userId: String): List<Pair<String, ByteArray>> =
         withContext(Dispatchers.IO) {
@@ -591,7 +615,10 @@ class BookmarkRepositoryImpl(
         withContext(Dispatchers.IO) { dao.getAllUnembedded(userId).map { it.toDomain() } }
 
     override suspend fun clearAllEmbeddings() =
-        withContext(Dispatchers.IO) { dao.clearAllEmbeddings() }
+        withContext(Dispatchers.IO) {
+            dao.clearAllEmbeddings()
+            notifyEmbeddingsInvalidated()
+        }
 
     // ── Phase 9: Deep analysis ──────────────────────────────────────────────
 
