@@ -5,7 +5,7 @@ import Foundation
 /// (CONVENTIONS §1).
 ///
 /// CONVENTIONS §10 (export byte-fidelity — downstream LaTeX/Zotero parsers are whitespace-sensitive):
-/// - LaTeX escaping of `& % $ # _` (in that order);
+/// - LaTeX escaping of `\ { } & % $ # _` and newline normalization;
 /// - double-braced GitHub/HF titles (`{{…}}`);
 /// - RIS two-space-dash tags (`"TY  - "`, `"TI  - "`, …);
 /// - deterministic cite keys: cleaned lastname (`[a-z0-9]`, ≤12) + year + first title word (>3 chars,
@@ -40,15 +40,15 @@ enum BibtexExporter {
         var s = ""
         s += "@article{\(generateKey(bookmark, year: year)),\n"
         s += "  title   = {\(escapeLatex(title))},\n"
-        if !authors.isEmpty { s += "  author  = {\(authors)},\n" }
+        if !authors.isEmpty { s += "  author  = {\(escapeLatex(authors))},\n" }
         if let container { s += "  journal = {\(escapeLatex(container))},\n" }
         s += "  year    = {\(year)},\n"
         if let month { s += "  month   = {\(month)},\n" }
-        s += "  doi     = {\(doi)},\n"
+        s += "  doi     = {\(escapeLatex(doi))},\n"
         if let abstract = bookmark.sourceAbstract, !abstract.isBlank {
             s += "  abstract= {\(escapeLatex(abstract))},\n"
         }
-        s += "  url     = {https://doi.org/\(doi)}"
+        s += "  url     = {https://doi.org/\(escapeLatex(doi))}"
         s += "\n}"
         return s
     }
@@ -65,18 +65,18 @@ enum BibtexExporter {
         var s = ""
         s += "@article{\(key),\n"
         s += "  title         = {\(escapeLatex(title))},\n"
-        if !authors.isEmpty { s += "  author        = {\(authors)},\n" }
-        s += "  journal       = {arXiv preprint arXiv:\(id)},\n"
+        if !authors.isEmpty { s += "  author        = {\(escapeLatex(authors))},\n" }
+        s += "  journal       = {arXiv preprint arXiv:\(escapeLatex(id))},\n"
         s += "  year          = {\(year)},\n"
         if let month { s += "  month         = {\(month)},\n" }
-        s += "  eprint        = {\(id)},\n"
+        s += "  eprint        = {\(escapeLatex(id))},\n"
         s += "  archivePrefix = {arXiv},\n"
-        if let primaryClass { s += "  primaryClass  = {\(primaryClass)},\n" }
-        if let doi { s += "  doi           = {\(doi)},\n" }
+        if let primaryClass { s += "  primaryClass  = {\(escapeLatex(primaryClass))},\n" }
+        if let doi { s += "  doi           = {\(escapeLatex(doi))},\n" }
         if let abstract = bookmark.sourceAbstract, !abstract.isBlank {
             s += "  abstract      = {\(escapeLatex(abstract))},\n"
         }
-        s += "  url           = {https://arxiv.org/abs/\(id)}"
+        s += "  url           = {https://arxiv.org/abs/\(escapeLatex(id))}"
         s += "\n}"
         return s
     }
@@ -94,7 +94,7 @@ enum BibtexExporter {
         s += "  title  = {{\(escapeLatex(title))}},\n"
         s += "  author = {\(escapeLatex(author))},\n"
         s += "  year   = {\(year)},\n"
-        s += "  url    = {https://github.com/\(id)},\n"
+        s += "  url    = {https://github.com/\(escapeLatex(id))},\n"
         s += "  note   = {GitHub repository}"
         s += "\n}"
         return s
@@ -112,7 +112,7 @@ enum BibtexExporter {
         s += "  title  = {{\(escapeLatex(title))}},\n"
         s += "  author = {\(escapeLatex(author))},\n"
         s += "  year   = {\(year)},\n"
-        s += "  url    = {https://huggingface.co/\(id)},\n"
+        s += "  url    = {https://huggingface.co/\(escapeLatex(id))},\n"
         s += "  note   = {HuggingFace model/dataset}"
         s += "\n}"
         return s
@@ -130,19 +130,25 @@ enum BibtexExporter {
         if bookmark.sourceType == nil { return nil }
         var s = ""
         s += (paper ? "TY  - JOUR" : "TY  - COMP") + "\n"
-        s += "TI  - \(title)\n"
+        s += "TI  - \(sanitizeRisValue(title))\n"
         if let authorsStr = bookmark.sourceAuthors {
             let authors = authorsStr.split(separator: ",", omittingEmptySubsequences: false)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .map { sanitizeRisValue(String($0)) }
                 .filter { !$0.isEmpty }
             for a in authors { s += "AU  - \(a)\n" }
         }
-        if bookmark.sourceType == .ARXIV { s += "T2  - arXiv preprint arXiv:\(id)\n" }
+        if bookmark.sourceType == .ARXIV { s += "T2  - arXiv preprint arXiv:\(sanitizeRisValue(id))\n" }
         s += "PY  - \(extractYear(bookmark))\n"
-        if let doi = extractDoi(bookmark) { s += "DO  - \(doi)\n" }
-        s += "UR  - \(sourceUrl(bookmark))\n"
+        if let doi = extractDoi(bookmark) {
+            let sanitizedDoi = sanitizeRisValue(doi)
+            if !sanitizedDoi.isEmpty { s += "DO  - \(sanitizedDoi)\n" }
+        }
+        s += "UR  - \(sanitizeRisValue(sourceUrl(bookmark)))\n"
         if let abstract = bookmark.sourceAbstract, !abstract.isBlank {
-            s += "N2  - \(String(abstract.prefix(500)))\n"
+            let sanitizedAbstract = sanitizeRisValue(abstract)
+            if !sanitizedAbstract.isEmpty {
+                s += "N2  - \(String(sanitizedAbstract.prefix(500)))\n"
+            }
         }
         s += "ER  - \n"
         return s
@@ -317,15 +323,62 @@ enum BibtexExporter {
             .joined(separator: " and ")
     }
 
-    /// LaTeX special-character escaping, applied in the exact Kotlin order (`& % $ # _`). Port of
+    /// LaTeX special-character escaping (`\ { } & % $ # _`) with newline normalization. Port of
     /// `escapeLatex(text)`.
     private static func escapeLatex(_ text: String) -> String {
-        text
+        let backslashSentinel = "\u{0000}\u{0001}\u{0002}"
+        return normalizeNewlines(text)
+            .replacingOccurrences(of: "\\", with: backslashSentinel)
+            .replacingOccurrences(of: "{", with: "\\{")
+            .replacingOccurrences(of: "}", with: "\\}")
             .replacingOccurrences(of: "&", with: "\\&")
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "$", with: "\\$")
             .replacingOccurrences(of: "#", with: "\\#")
             .replacingOccurrences(of: "_", with: "\\_")
+            .replacingOccurrences(of: backslashSentinel, with: "\\textbackslash{}")
+    }
+
+    private static func normalizeNewlines(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(text.unicodeScalars.count)
+        var inNewline = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\r" || scalar == "\n" {
+                if !inNewline {
+                    out.append(" ")
+                    inNewline = true
+                }
+            } else {
+                inNewline = false
+                out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    /// Collapses `\r\n`, `\r`, and `\n` runs into single spaces and strips control characters so
+    /// untrusted metadata cannot inject forged RIS tag lines. Port of `sanitizeRisValue(value)`.
+    private static func sanitizeRisValue(_ value: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(value.unicodeScalars.count)
+        var inNewline = false
+        for scalar in value.unicodeScalars {
+            if scalar == "\r" || scalar == "\n" {
+                if !inNewline {
+                    out.append(" ")
+                    inNewline = true
+                }
+            } else {
+                inNewline = false
+                let v = scalar.value
+                let isControl = (v <= 0x1F) || (v >= 0x7F && v <= 0x9F)
+                if !isControl {
+                    out.append(scalar)
+                }
+            }
+        }
+        return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Year resolution: `sourceExtra."published":"YYYY` regex first, else `Calendar` year from
