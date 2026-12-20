@@ -69,7 +69,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
+import com.example.ui.theme.GlassTokens
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -412,4 +431,235 @@ internal fun TypingDots(color: Color) {
             )
         }
     }
+}
+
+/**
+ * Shared accessible switch row (WCAG 2.2 SC 4.1.2).
+ *
+ * Wraps title, optional subtitle, optional decorative leading icon, and a non-clickable
+ * [Switch] (`onCheckedChange = null`) inside a single merged [Modifier.toggleable] container
+ * with [Role.Switch] so TalkBack announces one focusable control with its visible title,
+ * description, role, and checked state without double-announcing.
+ */
+@Composable
+internal fun CurioToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    leadingIcon: ImageVector? = null,
+    leadingIconTint: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+    titleStyle: TextStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+    titleColor: Color = Color.Unspecified,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+    switchColors: SwitchColors? = null,
+    bounceOnPress: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    testTag: String? = null
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (bounceOnPress && pressed) 0.94f else 1f,
+        animationSpec = CurioMotion.bouncy(),
+        label = "curioToggleRowBounce"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (bounceOnPress) Modifier.scale(scale) else Modifier)
+            .then(modifier)
+            .toggleable(
+                value = checked,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    if (bounceOnPress) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onCheckedChange(next)
+                }
+            )
+            .semantics(mergeDescendants = true) {}
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .padding(contentPadding),
+        horizontalArrangement = if (leadingIcon != null) Arrangement.spacedBy(10.dp) else Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = leadingIconTint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = titleStyle,
+                color = titleColor
+            )
+            if (!subtitle.isNullOrEmpty()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subtitleColor
+                )
+            }
+        }
+        if (leadingIcon == null) {
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = switchColors ?: SwitchDefaults.colors()
+        )
+    }
+}
+
+/**
+ * Shared accessible radio option row (WCAG 2.2 SC 4.1.2).
+ *
+ * Wraps a non-clickable [RadioButton] (`onClick = null`) and its label [Text] inside a single
+ * merged [Modifier.selectable] container with [Role.RadioButton] and tactile press-bounce.
+ * Place inside a `Modifier.selectableGroup()` container.
+ */
+@Composable
+internal fun CurioRadioRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String? = null
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = CurioMotion.bouncy(),
+        label = "curioRadioRowBounce"
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .selectable(
+                selected = selected,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
+            .semantics(mergeDescendants = true) {}
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+/**
+ * Shared accessible section heading (WCAG 2.2 SC 1.3.1).
+ *
+ * Marks section titles with `Modifier.semantics { heading() }` so TalkBack users can navigate
+ * directly between sections using heading navigation.
+ */
+@Composable
+internal fun CurioSectionHeader(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+    color: Color = Color.Unspecified,
+    leadingIcon: ImageVector? = null,
+    leadingIconTint: Color = MaterialTheme.colorScheme.primary,
+    leadingIconSize: Dp = 20.dp,
+    iconSpacing: Dp = 8.dp
+) {
+    if (leadingIcon != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(iconSpacing),
+            modifier = modifier.semantics(mergeDescendants = true) { heading() }
+        ) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = leadingIconTint,
+                modifier = Modifier.size(leadingIconSize)
+            )
+            Text(
+                text = text,
+                style = style,
+                color = color
+            )
+        }
+    } else {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            modifier = modifier.semantics { heading() }
+        )
+    }
+}
+
+/**
+ * Shared accessible status/error banner (WCAG 2.2 SC 4.1.3).
+ *
+ * Applies [LiveRegionMode.Polite] for informational updates or [LiveRegionMode.Assertive] for
+ * blocking errors so TalkBack announces changes without moving focus. Pass `liveRegionMode = null`
+ * on intermediate countdown ticks to throttle rapid updates.
+ */
+@Composable
+internal fun CurioStatusBanner(
+    tier: GlassTier,
+    modifier: Modifier = Modifier,
+    liveRegionMode: LiveRegionMode? = LiveRegionMode.Polite,
+    shape: Shape = GlassTokens.containerShape,
+    tint: Color? = null,
+    borderColor: Color? = null,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(
+                tier = tier,
+                shape = shape,
+                tint = tint,
+                borderColor = borderColor
+            )
+            .then(modifier)
+            .then(
+                if (liveRegionMode != null) {
+                    Modifier.semantics { liveRegion = liveRegionMode }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = horizontalArrangement,
+        content = content
+    )
 }

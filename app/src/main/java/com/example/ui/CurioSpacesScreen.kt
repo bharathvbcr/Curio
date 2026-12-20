@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -476,6 +477,7 @@ internal fun SpaceEditorDialog(
                     value = name,
                     onValueChange = { name = it },
                     singleLine = true,
+                    label = { Text("Space name") },
                     placeholder = { Text("Space name") },
                     modifier = Modifier.fillMaxWidth().testTag("space_name_input"),
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -489,6 +491,7 @@ internal fun SpaceEditorDialog(
                     value = description,
                     onValueChange = { description = it },
                     singleLine = true,
+                    label = { Text("Description (optional)") },
                     placeholder = { Text("Description (optional)") },
                     modifier = Modifier.fillMaxWidth().testTag("space_description_input"),
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -499,32 +502,27 @@ internal fun SpaceEditorDialog(
                 )
 
                 // Pin-to-top toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), RoundedCornerShape(12.dp))
-                        .pressBounce { isPinned = !isPinned }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = null,
-                        tint = if (isPinned) Color(color) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text("Pin to top", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = isPinned,
-                        onCheckedChange = { isPinned = it },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Color(color)),
-                        modifier = Modifier.testTag("space_pin_switch")
-                    )
-                }
+                CurioToggleRow(
+                    title = "Pin to top",
+                    checked = isPinned,
+                    onCheckedChange = { isPinned = it },
+                    leadingIcon = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    leadingIconTint = if (isPinned) Color(color) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    titleColor = MaterialTheme.colorScheme.onSurface,
+                    switchColors = SwitchDefaults.colors(checkedTrackColor = Color(color)),
+                    bounceOnPress = true,
+                    modifier = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), RoundedCornerShape(12.dp)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    testTag = "space_pin_switch"
+                )
 
                 // Color picker
-                Text("COLOR", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                CurioSectionHeader(
+                    text = "COLOR",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
                 androidx.compose.foundation.layout.FlowRow(
                     modifier = Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -555,7 +553,11 @@ internal fun SpaceEditorDialog(
                 }
 
                 // Icon picker
-                Text("ICON", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                CurioSectionHeader(
+                    text = "ICON",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
                 androidx.compose.foundation.layout.FlowRow(
                     modifier = Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -638,10 +640,15 @@ private fun SpaceRulesEditor(
 ) {
     val onSurface = MaterialTheme.colorScheme.onSurface
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-            Text("SMART RULES", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = onSurface.copy(alpha = 0.6f))
-        }
+        CurioSectionHeader(
+            text = "SMART RULES",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = onSurface.copy(alpha = 0.6f),
+            leadingIcon = Icons.Filled.AutoAwesome,
+            leadingIconTint = accent,
+            leadingIconSize = 14.dp,
+            iconSpacing = 6.dp
+        )
         Text(
             "Auto-file bookmarks that match these conditions.",
             style = MaterialTheme.typography.labelSmall,
@@ -684,6 +691,7 @@ private fun SpaceRulesEditor(
                     value = rule.value,
                     onValueChange = { rules[index] = rule.copy(value = it) },
                     singleLine = true,
+                    label = { Text("Rule value") },
                     placeholder = { Text(rulePlaceholder(rule.field)) },
                     modifier = Modifier.fillMaxWidth().testTag("space_rule_value_$index"),
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -737,26 +745,18 @@ private fun SpaceRulesEditor(
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-file matches", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = onSurface)
-                    Text(
-                        if (autoFile) "New & existing matches are filed automatically." else "Rules run only when you tap Apply.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurface.copy(alpha = 0.45f)
-                    )
-                }
-                Switch(
-                    checked = autoFile,
-                    onCheckedChange = onAutoFileChange,
-                    colors = SwitchDefaults.colors(checkedTrackColor = accent),
-                    modifier = Modifier.testTag("space_autofile_switch")
-                )
-            }
+            CurioToggleRow(
+                title = "Auto-file matches",
+                subtitle = if (autoFile) "New & existing matches are filed automatically." else "Rules run only when you tap Apply.",
+                checked = autoFile,
+                onCheckedChange = onAutoFileChange,
+                titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                titleColor = onSurface,
+                subtitleColor = onSurface.copy(alpha = 0.45f),
+                switchColors = SwitchDefaults.colors(checkedTrackColor = accent),
+                modifier = Modifier.padding(top = 2.dp),
+                testTag = "space_autofile_switch"
+            )
         }
     }
 }

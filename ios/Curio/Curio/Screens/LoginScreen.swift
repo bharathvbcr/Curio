@@ -136,23 +136,23 @@ struct LoginView: View {
                 .foregroundStyle(colors.onSurface.opacity(0.7))
 
             if let errorMessage {
-                HStack(spacing: 10) {
+                CurioStatusBanner(
+                    tier: tier,
+                    announcement: errorMessage,
+                    shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                    tint: colors.errorContainer.opacity(0.35),
+                    borderColor: colors.error.opacity(0.3),
+                    spacing: 10
+                ) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(colors.error)
+                        .accessibilityHidden(true)
                     Text(errorMessage)
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(colors.error)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassSurface(
-                    tier: tier,
-                    shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                    tint: colors.errorContainer.opacity(0.35),
-                    borderColor: colors.error.opacity(0.3)
-                )
                 .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .onTapGesture(perform: onDismissError)
                 .accessibilityIdentifier("login_error_banner")

@@ -638,10 +638,15 @@ struct BookmarkFeedView: View {
     @ViewBuilder
     private var loginSuccessBanner: some View {
         if let loginSuccessMessage, !loginSuccessMessage.isEmpty {
-            HStack(spacing: 8) {
+            CurioStatusBanner(
+                tier: tier,
+                announcement: loginSuccessMessage,
+                tint: colors.primaryContainer.opacity(0.25)
+            ) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(colors.primary)
+                    .accessibilityHidden(true)
                 Text(loginSuccessMessage)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(colors.primary)
@@ -652,10 +657,8 @@ struct BookmarkFeedView: View {
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.25))
             .task(id: loginSuccessMessage) {
                 // `loginSuccessMessage` is already the non-optional, non-empty value unwrapped by the
                 // enclosing `if let` shorthand at the top of this banner.
@@ -676,21 +679,29 @@ struct BookmarkFeedView: View {
     private var syncStatusBanner: some View {
         switch viewModel.syncState {
         case let .loading(message):
-            HStack(spacing: 10) {
+            let statusText = message ?? "Synchronizing bookmarks feed from X.com..."
+            CurioStatusBanner(
+                tier: tier,
+                announcement: statusText,
+                tint: colors.primaryContainer.opacity(0.2),
+                spacing: 10
+            ) {
                 ProgressView().controlSize(.small)
-                Text(message ?? "Synchronizing bookmarks feed from X.com...")
+                Text(statusText)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(colors.onSurface)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.2))
 
         case let .success(message):
-            HStack(spacing: 8) {
+            CurioStatusBanner(
+                tier: tier,
+                announcement: message,
+                tint: colors.primaryContainer.opacity(0.2)
+            ) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 16))
                     .foregroundStyle(colors.primary)
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(colors.primary)
@@ -703,30 +714,38 @@ struct BookmarkFeedView: View {
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.2))
 
         case let .rateLimited(secondsLeft):
-            HStack(spacing: 10) {
+            let rateLimitText = "X Rate Limited. Resume syncing in \(secondsLeft)s"
+            CurioStatusBanner(
+                tier: tier,
+                announcement: rateLimitText,
+                tint: colors.errorContainer.opacity(0.25),
+                spacing: 10,
+                announcementThrottleKey: "sync_rate_limited",
+                announcementMinInterval: 15
+            ) {
                 Image(systemName: "timer")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(colors.error)
                     .accessibilityLabel("Rate limited lockout")
-                Text("X Rate Limited. Resume syncing in \(secondsLeft)s")
+                Text(rateLimitText)
                     .font(.system(size: 14, weight: .black))
                     .foregroundStyle(colors.error)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.errorContainer.opacity(0.25))
 
         case let .error(message):
-            HStack(spacing: 8) {
+            CurioStatusBanner(
+                tier: tier,
+                announcement: message,
+                tint: colors.errorContainer.opacity(0.15)
+            ) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 16))
                     .foregroundStyle(colors.error)
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(colors.error)
@@ -750,9 +769,6 @@ struct BookmarkFeedView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.errorContainer.opacity(0.15))
 
         default:
             EmptyView()
@@ -764,27 +780,30 @@ struct BookmarkFeedView: View {
         if case let .error(message, bookmarkId) = viewModel.analysisState {
             let showGlobal = bookmarkId == nil || !bookmarks.contains(where: { $0.id == bookmarkId })
             if showGlobal {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(colors.error)
-                Text("AI analysis failed: \(message)")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(colors.error)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    viewModel.clearAnalysisError()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(colors.onSurface.opacity(0.6))
+                let errorText = "AI analysis failed: \(message)"
+                CurioStatusBanner(
+                    tier: tier,
+                    announcement: errorText,
+                    tint: colors.errorContainer.opacity(0.15)
+                ) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(colors.error)
+                        .accessibilityHidden(true)
+                    Text(errorText)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(colors.error)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        viewModel.clearAnalysisError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(colors.onSurface.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassSurface(tier: tier, tint: colors.errorContainer.opacity(0.15))
             }
         }
     }

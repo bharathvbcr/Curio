@@ -166,9 +166,7 @@ struct SettingsView: View {
     private var aestheticsCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Aesthetics & Colors")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Aesthetics & Colors")
 
                 Spacer().frame(height: 8)
 
@@ -226,9 +224,7 @@ struct SettingsView: View {
     private var xaiKeyCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("xAI API Key")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "xAI API Key")
 
                 Text(.init(viewModel.xaiKeyConfigured
                      ? "Key configured — AI analysis, chat, and image generation are active. Rotate it anytime at [console.x.ai](https://console.x.ai) → API Keys. Stored encrypted on this device only."
@@ -281,29 +277,17 @@ struct SettingsView: View {
 
     private var agentWritesCard: some View {
         cardContainer {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Allow assistants to modify my bookmarks")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                    Text("When off, AI agents and system assistants can still search and read your library, but can't add bookmarks, edit notes, or change favourites.")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
-                        .foregroundStyle(colors.onSurface.opacity(0.6))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Spacer().frame(width: 12)
-
-                Toggle("", isOn: Binding(
+            CurioToggleRow(
+                title: "Allow assistants to modify my bookmarks",
+                subtitle: "When off, AI agents and system assistants can still search and read your library, but can't add bookmarks, edit notes, or change favourites.",
+                isOn: Binding(
                     get: { viewModel.allowAgentWrites },
                     set: { viewModel.setAllowAgentWrites($0) }
-                ))
-                .labelsHidden()
-                .tint(colors.primary)
-                .accessibilityIdentifier("agent_writes_switch")
-            }
-            .frame(maxWidth: .infinity)
+                ),
+                tint: colors.primary,
+                titleFont: .system(size: 18, weight: .bold),
+                accessibilityIdentifier: "agent_writes_switch"
+            )
         }
     }
 
@@ -312,9 +296,7 @@ struct SettingsView: View {
     private var sessionCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("X Live Session Control")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "X Live Session Control")
 
                 // Authenticated row + LOG OUT pill.
                 HStack(alignment: .center) {
@@ -401,9 +383,7 @@ struct SettingsView: View {
     private var backupCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Data Portability & Porting")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Data Portability & Porting")
 
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -465,33 +445,18 @@ struct SettingsView: View {
     private var researchIntelligenceCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Research Intelligence")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Research Intelligence")
 
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Semantic acceleration")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(colors.onSurface)
-                        Text(semanticAccelerationSubtitle)
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Spacer().frame(width: 12)
-
-                    Toggle("", isOn: Binding(
+                CurioToggleRow(
+                    title: "Semantic acceleration",
+                    subtitle: semanticAccelerationSubtitle,
+                    isOn: Binding(
                         get: { viewModel.semanticLayerEnabled },
                         set: { viewModel.setSemanticLayerEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .tint(colors.primary)
-                    .accessibilityIdentifier("semantic_layer_switch")
-                }
-                .frame(maxWidth: .infinity)
+                    ),
+                    tint: colors.primary,
+                    accessibilityIdentifier: "semantic_layer_switch"
+                )
 
                 embeddingEngineSection
 
@@ -626,14 +591,10 @@ struct SettingsView: View {
     private var embeddingModelCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "brain.head.profile")    // Icons.Default.Psychology
-                        .font(.system(size: 20))
-                        .foregroundStyle(colors.primary)
-                    Text("On-Device Embedding")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                }
+                CurioSectionHeader(
+                    title: "On-Device Embedding",
+                    systemImage: "brain.head.profile"
+                )
 
                 Text("Private semantic indexing with EmbeddingGemma — vectors are computed entirely on your device, no cloud. \(EmbeddingModelManager.APPROX_SIZE_LABEL) download.")
                     .font(.system(size: 11, weight: .heavy))
@@ -667,30 +628,20 @@ struct SettingsView: View {
                 divider(opacity: 0.06)
 
                 // Index-while-charging toggle.
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Index while charging")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(colors.onSurface)
-                        Text("Backfill embeddings on-device only when plugged in & battery isn't low")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.0)
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Toggle("", isOn: Binding(
+                CurioToggleRow(
+                    title: "Index while charging",
+                    subtitle: "Backfill embeddings on-device only when plugged in & battery isn't low",
+                    isOn: Binding(
                         get: { indexWhileCharging },
                         set: { newValue in
                             indexWhileCharging = newValue
                             setIndexWhileCharging(newValue)
                         }
-                    ))
-                    .labelsHidden()
-                    .tint(colors.primary)
-                    .accessibilityIdentifier("index_while_charging_switch")
-                }
-                .frame(maxWidth: .infinity)
+                    ),
+                    tint: colors.primary,
+                    subtitleSpacing: 0,
+                    accessibilityIdentifier: "index_while_charging_switch"
+                )
             }
         }
     }
@@ -794,9 +745,7 @@ struct SettingsView: View {
     private var glassEngineCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Liquid-Glass Render Engine")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Liquid-Glass Render Engine")
 
                 Spacer().frame(height: 6)
 
@@ -874,6 +823,7 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.curioPressBounce)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     /// A title/subtitle row paired with a trailing accent action pill (Research Intelligence rows).
