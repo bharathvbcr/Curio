@@ -18,9 +18,26 @@ actor ResearchCardFileStore {
     }
 
     func load(id: String) -> ResearchCard? {
+        guard !id.isEmpty, !id.contains("/"), !id.contains("\\"), !id.contains("..") else { return nil }
         let url = directory.appendingPathComponent("\(id).json")
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(ResearchCard.self, from: data)
+    }
+
+    /// Removes all saved research cards owned by `userId` (as well as legacy unowned cards whose
+    /// `userId` is `nil`) so no residual cards remain on disk after logout.
+    func deleteAll(forUser userId: String) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let card = try? JSONDecoder().decode(ResearchCard.self, from: data) else { continue }
+            if card.userId == userId || card.userId == nil {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 }
 

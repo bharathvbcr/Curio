@@ -102,7 +102,16 @@ class AppContainer(private val context: Context) {
 
     private val xAuthApi: XAuthApi by lazy { retrofit.create(XAuthApi::class.java) }
 
-    val authRepository: AuthRepository by lazy { AuthRepositoryImpl(xAuthApi, tokenStore) }
+    val authRepository: AuthRepository by lazy {
+        AuthRepositoryImpl(
+            api = xAuthApi,
+            tokenStore = tokenStore,
+            onLogoutCleanup = { userId ->
+                bookmarkRepository.clearLocalUserData(userId)
+                database.semanticCacheDao().clearForUser(userId)
+            }
+        )
+    }
     val loginUseCase: LoginUseCase by lazy { LoginUseCase(authRepository) }
 
     val xAiApi: XAiApi by lazy { xAiRetrofit.create(XAiApi::class.java) }

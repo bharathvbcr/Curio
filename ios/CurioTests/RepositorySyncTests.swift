@@ -248,4 +248,45 @@ struct RepositorySyncTests {
             #expect(SyncMockURLProtocol.bookmarkRequests.count == 1)
         }
     }
+
+    @Test("user-scoped reads and mutations reject cross-account ids")
+    func userScopedReadsAndMutationsRejectOtherUsers() async throws {
+        try await withXSession {
+            let b1 = try await repo.addBookmark(userId: uid, text: "User 1 private note https://example.com/1")
+            let b2 = try await repo.addBookmark(userId: "u2", text: "User 2 private note https://example.com/2")
+
+            #expect(await repo.getBookmarkById(id: b1.id, userId: uid)?.id == b1.id)
+            #expect(await repo.getBookmarkById(id: b2.id, userId: uid) == nil)
+
+            await repo.updateNotes(id: b2.id, userId: uid, notes: "hijacked")
+            await repo.setFavorite(id: b2.id, userId: uid, isFavorite: true)
+
+            let untouched = await repo.getBookmarkById(id: b2.id, userId: "u2")
+            #expect(untouched?.notes == nil)
+            #expect(untouched?.isFavorite == false)
+
+            await repo.updateNotes(id: b1.id, userId: uid, notes: "own note")
+            await repo.setFavorite(id: b1.id, userId: uid, isFavorite: true)
+            let updated = await repo.getBookmarkById(id: b1.id, userId: uid)
+            #expect(updated?.notes == "own note")
+            #expect(updated?.isFavorite == true)
+        }
+    }
+
+    @Test("clearUserData wipes outgoing user bookmarks and spaces without touching other users")
+    func clearUserDataWipesOnlyOutgoingUser() async throws {
+        try await withXSession {
+            _ = try await repo.addBookmark(userId: uid, text: "User 1 bookmark")
+            _ = try await repo.addBookmark(userId: "u2", text: "User 2 bookmark")
+            _ = await repo.createSpace(userId: uid, name: "U1 Space", color: 0xFF1E88E5, icon: "folder")
+            _ = await repo.createSpace(userId: "u2", name: "U2 Space", color: 0xFF1E88E5, icon: "folder")
+
+            await repo.clearUserData(userId: uid)
+
+            #expect(await store.getBookmarks(userId: uid).isEmpty)
+            #expect(await spaceStore.getSpacesDirect(userId: uid).isEmpty)
+            #expect(await store.getBookmarks(userId: "u2").count == 1)
+            #expect(await spaceStore.getSpacesDirect(userId: "u2").count == 1)
+        }
+    }
 }

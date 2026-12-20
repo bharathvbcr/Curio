@@ -21,6 +21,9 @@ interface SpaceDao {
     @Query("DELETE FROM spaces WHERE id = :id")
     suspend fun deleteSpace(id: String)
 
+    @Query("DELETE FROM spaces WHERE userId = :userId")
+    suspend fun clearSpaces(userId: String)
+
     @Query("SELECT * FROM spaces WHERE id = :id")
     suspend fun getSpaceById(id: String): SpaceEntity?
 

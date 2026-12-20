@@ -182,6 +182,7 @@ internal fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val sectionOffsets = remember { mutableStateMapOf<String, Int>() }
     var showPurgeConfirm by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     var showModelDeleteConfirm by remember { mutableStateOf(false) }
     val useDynamicColor by viewModel.useDynamicColor.collectAsStateWithLifecycle()
     val glassTierOverride by viewModel.glassTierOverride.collectAsStateWithLifecycle()
@@ -626,7 +627,7 @@ internal fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .pressBounce { onLogout() }
+                            .pressBounce { showSignOutConfirm = true }
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                             .testTag("logout_button")
                     ) {
@@ -688,6 +689,32 @@ internal fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        if (showSignOutConfirm) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showSignOutConfirm = false },
+                title = { Text("Sign out?") },
+                text = {
+                    Text(
+                        "Signing out removes your local bookmarks, spaces, personal notes, and unsynced manual bookmarks from this device. Your X bookmarks will re-sync when you sign back in.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showSignOutConfirm = false
+                        onLogout()
+                    }) {
+                        Text("Sign out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSignOutConfirm = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         if (showPurgeConfirm) {

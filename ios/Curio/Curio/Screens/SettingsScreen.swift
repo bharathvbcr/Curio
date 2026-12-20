@@ -96,6 +96,7 @@ struct SettingsView: View {
     @State private var indexWhileCharging: Bool = SettingsView.readIndexWhileCharging()
     @State private var embeddingBackend: EmbeddingBackend = EmbeddingPreference.get()
     @State private var showPurgeConfirm: Bool = false
+    @State private var showSignOutConfirm: Bool = false
 
     private let sectionChips: [(label: String, id: String)] = [
         ("Look", "appearance"),
@@ -158,6 +159,18 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Clears cached bookmark lists and OCR records. Your X session and cloud sync are unaffected.")
+        }
+        .confirmationDialog(
+            "Sign out?",
+            isPresented: $showSignOutConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Sign out", role: .destructive) {
+                onLogout()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Signing out removes local bookmarks, spaces, saved research cards, personal notes, and any unsynced manual bookmarks from this device. Your bookmarks on X will re-sync when you sign back in, and your API keys and appearance preferences will be kept.")
         }
     }
 
@@ -329,7 +342,9 @@ struct SettingsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Button(action: onLogout) {
+                    Button {
+                        showSignOutConfirm = true
+                    } label: {
                         Text("LOG OUT")
                             .font(.system(size: 11, weight: .heavy))
                             .tracking(1.0)

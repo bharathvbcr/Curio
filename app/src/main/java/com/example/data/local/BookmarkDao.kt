@@ -58,6 +58,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE id = :id")
     suspend fun getBookmarkById(id: String): BookmarkEntity?
 
+    @Query("SELECT * FROM bookmarks WHERE id = :id AND userId = :userId")
+    suspend fun getBookmarkByIdForUser(id: String, userId: String): BookmarkEntity?
+
     @Query("SELECT * FROM bookmarks WHERE sourceId = :sourceId AND userId = :userId LIMIT 1")
     suspend fun getBookmarkBySourceId(sourceId: String, userId: String): BookmarkEntity?
 
@@ -205,11 +208,17 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET isFavorite = :isFavorite WHERE id = :id")
     suspend fun updateFavorite(id: String, isFavorite: Boolean)
 
+    @Query("UPDATE bookmarks SET isFavorite = :isFavorite WHERE id = :id AND userId = :userId")
+    suspend fun updateFavoriteForUser(id: String, userId: String, isFavorite: Boolean): Int
+
     @Query("UPDATE bookmarks SET isSavedForLater = :isSavedForLater WHERE id = :id")
     suspend fun updateSavedForLater(id: String, isSavedForLater: Boolean)
 
     @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id")
     suspend fun updateNotes(id: String, notes: String?)
+
+    @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id AND userId = :userId")
+    suspend fun updateNotesForUser(id: String, userId: String, notes: String?): Int
 }
 
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)

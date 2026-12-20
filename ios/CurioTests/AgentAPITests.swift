@@ -293,6 +293,70 @@ struct AgentAPITests {
         #expect(result.contains("research"))
     }
 
+    @Test("saved research cards are scoped to the signed-in user")
+    func researchCardOwnership() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "userA"
+        library.allowWrites = true
+        let api = LibraryAgentAPI(
+            library: library,
+            synthesizer: ScriptedSynthesizer(briefToReturn: ResearchBrief(answer: "", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "")),
+            privateContextBudget: 1_500
+        )
+        let saved = await api.call(
+            tool: "save_research",
+            argumentsJSON: #"{"question":"Private Brief","answer":"Secret synthesis","ids":["b1"]}"#
+        )
+        #expect(saved.contains("\"ok\":true") || saved.contains("\"ok\": true"))
+        let card = try #require(library.saved.first)
+        #expect(card.userId == "userA")
+
+        let ownRead = await api.call(
+            tool: "read_resource",
+            argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}"
+        )
+        #expect(ownRead.contains("\"ok\":true") || ownRead.contains("\"ok\": true"))
+        #expect(ownRead.contains("Secret synthesis"))
+
+        library.userId = "userB"
+        let crossUserRead = await api.call(
+            tool: "read_resource",
+            argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}"
+        )
+        #expect(crossUserRead.contains(AgentFailure.notFound.rawValue))
+        #expect(!crossUserRead.contains("Secret synthesis"))
+
+        library.userId = nil
+        let signedOutRead = await api.call(
+            tool: "read_resource",
+            argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}"
+        )
+        #expect(signedOutRead.contains(AgentFailure.notSignedIn.rawValue))
+        #expect(!signedOutRead.contains("Secret synthesis"))
+    }
+
+    @Test("research card file store wipes outgoing user cards and legacy unowned cards")
+    func researchCardStoreDeleteForUser() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/curio-cards-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ResearchCardFileStore(directory: dir)
+        let briefA = ResearchBrief(answer: "Body A", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved")
+        let briefB = ResearchBrief(answer: "Body B", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved")
+        let briefL = ResearchBrief(answer: "Legacy", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved")
+        let cardA = ResearchCard(id: "card-a", userId: "userA", question: "A", brief: briefA, createdAt: 1)
+        let cardB = ResearchCard(id: "card-b", userId: "userB", question: "B", brief: briefB, createdAt: 2)
+        let legacy = ResearchCard(id: "card-legacy", userId: nil, question: "L", brief: briefL, createdAt: 3)
+        try await store.save(cardA)
+        try await store.save(cardB)
+        try await store.save(legacy)
+
+        await store.deleteAll(forUser: "userA")
+        #expect(await store.load(id: "card-a") == nil)
+        #expect(await store.load(id: "card-legacy") == nil)
+        #expect(await store.load(id: "card-b")?.brief.answer == "Body B")
+        #expect(await store.load(id: "../card-b") == nil)
+    }
+
     @Test("live sources turn on xAI web search")
     func liveSourcesEnableSearch() {
         let on = CurioResearchSynthesizer.chatParts(question: "diffusion", bookmarks: [], sources: ["library", "web"])

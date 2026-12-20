@@ -124,6 +124,13 @@ actor SemanticCacheStore {
         try? modelContext.save()
     }
 
+    func clearForUser(userId: String) {
+        let d = FetchDescriptor<SemanticCacheEntry>(predicate: #Predicate { $0.userId == userId })
+        guard let rows = try? modelContext.fetch(d), !rows.isEmpty else { return }
+        for entry in rows { modelContext.delete(entry) }
+        try? modelContext.save()
+    }
+
     /// Drop the least-recently-used overflow for this user.
     private func enforceCap(userId: String, maxEntries: Int) {
         var d = FetchDescriptor<SemanticCacheEntry>(

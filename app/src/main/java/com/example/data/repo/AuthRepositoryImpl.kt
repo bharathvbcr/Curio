@@ -24,13 +24,15 @@ import java.util.UUID
 
 class AuthRepositoryImpl(
     private val api: XAuthApi,
-    private val tokenStore: TokenStore
+    private val tokenStore: TokenStore,
+    private val onLogoutCleanup: (suspend (String) -> Unit)? = null,
 ) : AuthRepository {
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.SignedOut)
     // IO, not Main: the boot block below reads the encrypted token DataStore (disk I/O +
     // Keystore decrypt). On Main that read can stall the UI thread during app launch.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bootJob: kotlinx.coroutines.Job
 
     companion object {
         private const val TAG = "AuthRepo"
@@ -38,7 +40,7 @@ class AuthRepositoryImpl(
 
     init {
         // Automatically check token status during boot and map authState
-        scope.launch {
+        bootJob = scope.launch {
             try {
                 val hasToken = tokenStore.hasTokens()
                 val userId = tokenStore.userIdFlow.firstOrNull()
@@ -133,7 +135,17 @@ class AuthRepositoryImpl(
     }
 
     override suspend fun logout() {
+        bootJob.cancel()
+        val outgoingUserId = tokenStore.userIdFlow.firstOrNull()
         tokenStore.clear()
+        if (outgoingUserId != null) {
+            try {
+                onLogoutCleanup?.invoke(outgoingUserId)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e(TAG, "Local user data cleanup failed during logout", e)
+            }
+        }
         _authState.value = AuthState.SignedOut
     }
 

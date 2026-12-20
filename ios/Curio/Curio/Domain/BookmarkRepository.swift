@@ -23,6 +23,8 @@ protocol BookmarkRepository: Sendable {
 
     func getBookmarkById(id: String) async -> Bookmark?
 
+    func getBookmarkById(id: String, userId: String) async -> Bookmark?
+
     /// Searches bookmarks by keyword across text, title, summary, and OCR content for `userId`.
     /// Returns all bookmarks ordered newest-first when `query` is blank.
     func searchBookmarks(userId: String, query: String) async -> [Bookmark]
@@ -34,6 +36,10 @@ protocol BookmarkRepository: Sendable {
     func syncBookmarks(userId: String, fetchNextPage: Bool) async throws
 
     func clearAll(userId: String) async
+
+    /// Cancels in-flight background sync/mirror work and removes all local bookmarks and spaces
+    /// belonging to `userId`.
+    func clearUserData(userId: String) async
 
     // MARK: Analysis / OCR
 
@@ -104,11 +110,15 @@ protocol BookmarkRepository: Sendable {
 
     func setFavorite(id: String, isFavorite: Bool) async
 
+    func setFavorite(id: String, userId: String, isFavorite: Bool) async
+
     func setSavedForLater(id: String, isSavedForLater: Bool) async
 
     /// Sets (or clears, when `notes` is nil/blank) the user's personal note. Local-only (never
     /// mirrored to cloud — CONVENTIONS Repository cross-cutting).
     func updateNotes(id: String, notes: String?) async
+
+    func updateNotes(id: String, userId: String, notes: String?) async
 
     // MARK: Spaces — user-created collections
 
@@ -188,6 +198,25 @@ protocol BookmarkRepository: Sendable {
 /// `entities`, `updateSourceInfo(... )` with `referenceCount` defaulted to 1, Space create/update
 /// with `description=""`, `rules=.empty`, `isPinned=false`).
 extension BookmarkRepository {
+
+    func getBookmarkById(id: String, userId: String) async -> Bookmark? {
+        guard let bookmark = await getBookmarkById(id: id), bookmark.userId == userId else { return nil }
+        return bookmark
+    }
+
+    func setFavorite(id: String, userId: String, isFavorite: Bool) async {
+        guard await getBookmarkById(id: id, userId: userId) != nil else { return }
+        await setFavorite(id: id, isFavorite: isFavorite)
+    }
+
+    func updateNotes(id: String, userId: String, notes: String?) async {
+        guard await getBookmarkById(id: id, userId: userId) != nil else { return }
+        await updateNotes(id: id, notes: notes)
+    }
+
+    func clearUserData(userId: String) async {
+        await clearAll(userId: userId)
+    }
 
     func syncBookmarks(userId: String) async throws {
         try await syncBookmarks(userId: userId, fetchNextPage: false)
