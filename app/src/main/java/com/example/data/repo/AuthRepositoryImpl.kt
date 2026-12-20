@@ -10,6 +10,7 @@ import com.example.domain.model.AuthState
 import com.example.domain.repo.AuthRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,16 +19,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 
 class AuthRepositoryImpl(
     private val api: XAuthApi,
-    private val tokenStore: TokenStore
+    private val tokenStore: TokenStore,
+    private val clock: () -> Long = System::currentTimeMillis
 ) : AuthRepository {
 
-    private val _authState = MutableStateFlow<AuthState>(AuthState.SignedOut)
+    private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     // IO, not Main: the boot block below reads the encrypted token DataStore (disk I/O +
     // Keystore decrypt). On Main that read can stall the UI thread during app launch.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -78,11 +81,30 @@ class AuthRepositoryImpl(
                 "&code_challenge=$challenge" +
                 "&code_challenge_method=S256"
 
+        tokenStore.savePendingPkce(
+            state = state,
+            codeVerifier = verifier,
+            createdAtMillis = clock()
+        )
+
         return AuthChallenge(
             authorizationUrl = authUrl,
             codeVerifier = verifier,
             state = state
         )
+    }
+
+    override suspend fun getPendingChallenge(): AuthChallenge? {
+        val pending = tokenStore.getPendingPkce(nowMillis = clock()) ?: return null
+        return AuthChallenge(
+            authorizationUrl = "",
+            codeVerifier = pending.codeVerifier,
+            state = pending.state
+        )
+    }
+
+    override suspend fun clearPendingChallenge() {
+        tokenStore.clearPendingPkce()
     }
 
     override suspend fun completeLogin(code: String, codeVerifier: String): Result<Unit> {
@@ -125,6 +147,10 @@ class AuthRepositoryImpl(
             Log.e(TAG, "Token exchange failed", e)
             _authState.value = AuthState.SignedOut
             Result.failure(e)
+        } finally {
+            withContext(NonCancellable) {
+                tokenStore.clearPendingPkce()
+            }
         }
     }
 

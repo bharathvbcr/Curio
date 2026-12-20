@@ -19,6 +19,16 @@ interface AuthRepository {
     suspend fun beginLogin(): AuthChallenge
 
     /**
+     * Returns the persisted pending PKCE challenge if present and unexpired, or null otherwise.
+     */
+    suspend fun getPendingChallenge(): AuthChallenge?
+
+    /**
+     * Clears any persisted pending PKCE challenge.
+     */
+    suspend fun clearPendingChallenge()
+
+    /**
      * Exchanges auth code using original code verifier from previous flow.
      */
     suspend fun completeLogin(code: String, codeVerifier: String): Result<Unit>

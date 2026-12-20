@@ -9,6 +9,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
@@ -51,6 +52,12 @@ class TokenStore(private val context: Context) {
         private val KEY_USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         private val KEY_THEME_SETTING = stringPreferencesKey("theme_setting")
         private val KEY_GLASS_TIER_OVERRIDE = stringPreferencesKey("glass_tier_override")
+        private val KEY_PKCE_STATE = stringPreferencesKey("pkce_state")
+        private val KEY_PKCE_CODE_VERIFIER = stringPreferencesKey("pkce_code_verifier_surface")
+        private val KEY_PKCE_CREATED_AT = longPreferencesKey("pkce_created_at")
+
+        /** Pending OAuth PKCE challenges expire after 10 minutes. */
+        const val PKCE_TTL_MS: Long = 10L * 60L * 1000L
 
         @Volatile private var debugFallbackKey: javax.crypto.SecretKey? = null
 
@@ -285,6 +292,74 @@ class TokenStore(private val context: Context) {
     }
 
     /**
+     * Pending OAuth PKCE challenge persisted across background process death.
+     */
+    data class PendingPkceChallenge(
+        val state: String,
+        val codeVerifier: String,
+        val createdAtMillis: Long
+    )
+
+    /**
+     * Persists a pending OAuth PKCE challenge with AES-GCM encryption for [codeVerifier].
+     */
+    suspend fun savePendingPkce(
+        state: String,
+        codeVerifier: String,
+        createdAtMillis: Long = System.currentTimeMillis()
+    ) {
+        val encryptedVerifier = encrypt(codeVerifier)
+        context.tokenDataStore.edit { preferences ->
+            preferences[KEY_PKCE_STATE] = state
+            preferences[KEY_PKCE_CODE_VERIFIER] = encryptedVerifier
+            preferences[KEY_PKCE_CREATED_AT] = createdAtMillis
+        }
+    }
+
+    /**
+     * Reads and decrypts the pending PKCE challenge if present and within [PKCE_TTL_MS].
+     * Automatically clears stale or unreadable challenges.
+     */
+    suspend fun getPendingPkce(nowMillis: Long = System.currentTimeMillis()): PendingPkceChallenge? {
+        val prefs = context.tokenDataStore.data.first()
+        val state = prefs[KEY_PKCE_STATE]
+        val encryptedVerifier = prefs[KEY_PKCE_CODE_VERIFIER]
+        val createdAt = prefs[KEY_PKCE_CREATED_AT]
+
+        if (state.isNullOrBlank() || encryptedVerifier.isNullOrBlank() || createdAt == null) {
+            return null
+        }
+
+        if (createdAt <= 0L || nowMillis - createdAt > PKCE_TTL_MS) {
+            clearPendingPkce()
+            return null
+        }
+
+        val verifier = decrypt(encryptedVerifier)
+        if (verifier.isNullOrBlank()) {
+            clearPendingPkce()
+            return null
+        }
+
+        return PendingPkceChallenge(
+            state = state,
+            codeVerifier = verifier,
+            createdAtMillis = createdAt
+        )
+    }
+
+    /**
+     * Clears any persisted pending OAuth PKCE challenge.
+     */
+    suspend fun clearPendingPkce() {
+        context.tokenDataStore.edit { preferences ->
+            preferences.remove(KEY_PKCE_STATE)
+            preferences.remove(KEY_PKCE_CODE_VERIFIER)
+            preferences.remove(KEY_PKCE_CREATED_AT)
+        }
+    }
+
+    /**
      * Purges all locally cached session elements completely.
      */
     suspend fun clear() {
@@ -295,6 +370,9 @@ class TokenStore(private val context: Context) {
             preferences.remove(KEY_USERNAME)
             preferences.remove(KEY_NAME)
             preferences.remove(KEY_PROFILE_IMAGE_URL)
+            preferences.remove(KEY_PKCE_STATE)
+            preferences.remove(KEY_PKCE_CODE_VERIFIER)
+            preferences.remove(KEY_PKCE_CREATED_AT)
         }
     }
 

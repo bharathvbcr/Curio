@@ -16,6 +16,20 @@ class LoginUseCase(private val authRepository: AuthRepository) {
     }
 
     /**
+     * Reads the persisted pending PKCE challenge if present and unexpired.
+     */
+    suspend fun getPendingChallenge(): AuthChallenge? {
+        return authRepository.getPendingChallenge()
+    }
+
+    /**
+     * Clears any persisted pending PKCE challenge.
+     */
+    suspend fun clearPendingChallenge() {
+        authRepository.clearPendingChallenge()
+    }
+
+    /**
      * Executes official endpoint code resolution handshake.
      */
     suspend fun completeLogin(code: String, codeVerifier: String): Result<Unit> {
