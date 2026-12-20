@@ -120,6 +120,28 @@ echo "--> Verifying code signature..."
 codesign --verify --deep --strict --verbose=2 "${BUILT_APP}"
 echo "Code signature successfully verified!"
 
+echo "--> Verifying signed entitlements..."
+verify_no_cs_bypass_entitlements() {
+    local target="$1"
+    local entitlements_xml
+    if ! entitlements_xml="$(codesign -d --entitlements - --xml "${target}" 2>/dev/null)"; then
+        echo "ERROR: Failed to inspect signed entitlements for ${target}" >&2
+        codesign -d --entitlements - --xml "${target}" >&2 || true
+        exit 1
+    fi
+    if grep -q 'com\.apple\.security\.cs\.' <<< "${entitlements_xml}"; then
+        echo "ERROR: Forbidden Hardened Runtime bypass entitlement (com.apple.security.cs.*) found in ${target}:" >&2
+        grep 'com\.apple\.security\.cs\.' <<< "${entitlements_xml}" >&2
+        exit 1
+    fi
+}
+
+verify_no_cs_bypass_entitlements "${BUILT_APP}"
+if [ -f "${HELPER_BIN}" ]; then
+    verify_no_cs_bypass_entitlements "${HELPER_BIN}"
+fi
+echo "Signed entitlements verified (no com.apple.security.cs.* bypasses present)!"
+
 if [ "${SIGNING_IDENTITY}" != "-" ]; then
     echo "Checking gatekeeper acceptance with spctl..."
     spctl --assess --type exec -v "${BUILT_APP}" || echo "Note: Gatekeeper validation pending notarization."
