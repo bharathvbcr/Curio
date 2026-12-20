@@ -53,7 +53,16 @@ interface BookmarkDao {
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>)
 
     @Query("DELETE FROM bookmarks WHERE userId = :userId")
-    suspend fun clearBookmarks(userId: String)
+    suspend fun deleteBookmarkRowsByUser(userId: String)
+
+    @Query("DELETE FROM bookmark_embeddings WHERE userId = :userId")
+    suspend fun deleteEmbeddingsByUser(userId: String)
+
+    @Transaction
+    suspend fun clearBookmarks(userId: String) {
+        deleteBookmarkRowsByUser(userId)
+        deleteEmbeddingsByUser(userId)
+    }
 
     @Query("SELECT * FROM bookmarks WHERE id = :id")
     suspend fun getBookmarkById(id: String): BookmarkEntity?
@@ -71,7 +80,17 @@ interface BookmarkDao {
     suspend fun updateOcr(id: String, ocrText: String?, isOcrScheduled: Boolean)
 
     @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
-    suspend fun deleteBookmarks(ids: List<String>)
+    suspend fun deleteBookmarkRows(ids: List<String>)
+
+    @Query("DELETE FROM bookmark_embeddings WHERE bookmarkId IN (:ids)")
+    suspend fun deleteEmbeddingsByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteBookmarks(ids: List<String>) {
+        if (ids.isEmpty()) return
+        deleteBookmarkRows(ids)
+        deleteEmbeddingsByIds(ids)
+    }
 
     @Query("UPDATE bookmarks SET category = :category WHERE id IN (:ids)")
     suspend fun updateCategoryForIds(ids: List<String>, category: String)
@@ -99,9 +118,15 @@ interface BookmarkDao {
         updateCreatedAt(id2, ts1)
     }
 
-    /** Every bookmark on the device, across users — only for the device-wide background sweep. */
+    /** Every bookmark on the device, across users — retained for diagnostics/testing. */
     @Query("SELECT * FROM bookmarks")
     suspend fun getAllBookmarksDirect(): List<BookmarkEntity>
+
+    /** Bounded `(id, url)` projection for background stale-link sweeps — avoids full-table scans. */
+    @Query(
+        "SELECT id, url FROM bookmarks WHERE url IS NOT NULL AND TRIM(url, ' ' || char(9) || char(10) || char(13)) != '' LIMIT :limit"
+    )
+    suspend fun getBookmarkUrlsForSweep(limit: Int): List<BookmarkUrlRow>
 
     /** One user's bookmarks (filter pushed into SQL instead of loading every row into memory). */
     @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
@@ -132,24 +157,41 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
     suspend fun incrementReferenceCount(sourceId: String, userId: String)
 
-    @Query("UPDATE bookmarks SET embedding = :embedding WHERE id = :id")
-    suspend fun updateEmbedding(id: String, embedding: ByteArray?)
+    @Query(
+        """
+        INSERT OR REPLACE INTO bookmark_embeddings (bookmarkId, userId, embedding)
+        SELECT id, userId, :embedding FROM bookmarks WHERE id = :id
+        """
+    )
+    suspend fun upsertEmbeddingForBookmark(id: String, embedding: ByteArray)
+
+    @Query("DELETE FROM bookmark_embeddings WHERE bookmarkId = :id")
+    suspend fun deleteEmbedding(id: String)
+
+    suspend fun updateEmbedding(id: String, embedding: ByteArray?) {
+        if (embedding == null) {
+            deleteEmbedding(id)
+        } else {
+            upsertEmbeddingForBookmark(id, embedding)
+        }
+    }
 
     /**
      * Bulk-write embeddings inside a single SQLite transaction (perf-14).
      * Amortises per-statement transaction overhead: N individual [updateEmbedding] calls each
      * open+commit their own transaction, whereas a single [@Transaction] wraps them all in one,
-     * cutting WAL flush overhead from O(N) to O(1).
+     * cutting WAL flush overhead from O(N) to O(1). Writes only to `bookmark_embeddings`, so
+     * `bookmarks` Flow observers are never invalidated.
      */
     @Transaction
     suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) {
-        updates.forEach { (id, vec) -> updateEmbedding(id, vec) }
+        updates.forEach { (id, vec) -> upsertEmbeddingForBookmark(id, vec) }
     }
 
     /**
      * Alternative batch API that takes parallel id and embedding lists (build-16 / Task 4).
-     * Delegates to [updateEmbedding] inside a single [@Transaction] — same O(1) WAL flush
-     * guarantee as [updateEmbeddings]. Callers that collect ids and embeddings as separate
+     * Delegates to [upsertEmbeddingForBookmark] inside a single [@Transaction] — same O(1) WAL
+     * flush guarantee as [updateEmbeddings]. Callers that collect ids and embeddings as separate
      * lists (e.g. [EmbeddingIndexWorker]) can use this directly.
      *
      * Fails loudly on length mismatch: zip() used to silently truncate, dropping embeddings
@@ -160,10 +202,10 @@ interface BookmarkDao {
         require(ids.size == embeddings.size) {
             "batchUpdateEmbeddings: ${ids.size} ids vs ${embeddings.size} embeddings"
         }
-        ids.zip(embeddings).forEach { (id, emb) -> updateEmbedding(id, emb) }
+        ids.zip(embeddings).forEach { (id, emb) -> upsertEmbeddingForBookmark(id, emb) }
     }
 
-    @Query("SELECT id, embedding FROM bookmarks WHERE userId = :userId AND embedding IS NOT NULL")
+    @Query("SELECT bookmarkId AS id, embedding FROM bookmark_embeddings WHERE userId = :userId")
     suspend fun getIdsAndEmbeddings(userId: String): List<IdEmbeddingRow>
 
     /**
@@ -172,11 +214,26 @@ interface BookmarkDao {
      * [SpaceEmbeddingRow.spaceId] marks an unfiled card (an organisation candidate); non-null rows
      * define each Space's semantic centroid.
      */
-    @Query("SELECT id, spaceId, embedding FROM bookmarks WHERE userId = :userId AND embedding IS NOT NULL")
+    @Query(
+        """
+        SELECT b.id, b.spaceId, e.embedding
+        FROM bookmarks b
+        INNER JOIN bookmark_embeddings e ON b.id = e.bookmarkId
+        WHERE b.userId = :userId
+        """
+    )
     suspend fun getSpaceEmbeddings(userId: String): List<SpaceEmbeddingRow>
 
     /** Analyzed bookmarks that still lack an embedding — the charging-time backfill work list. */
-    @Query("SELECT * FROM bookmarks WHERE isAnalyzed = 1 AND embedding IS NULL AND userId = :userId LIMIT 200")
+    @Query(
+        """
+        SELECT b.* FROM bookmarks b
+        WHERE b.isAnalyzed = 1
+          AND b.userId = :userId
+          AND NOT EXISTS (SELECT 1 FROM bookmark_embeddings e WHERE e.bookmarkId = b.id)
+        LIMIT 200
+        """
+    )
     suspend fun getUnembedded(userId: String): List<BookmarkEntity>
 
     /**
@@ -186,7 +243,14 @@ interface BookmarkDao {
      * the whole library rather than an arbitrary first-N window. Ordered newest-first for stable,
      * user-meaningful progress.
      */
-    @Query("SELECT * FROM bookmarks WHERE embedding IS NULL AND userId = :userId ORDER BY createdAt DESC")
+    @Query(
+        """
+        SELECT b.* FROM bookmarks b
+        WHERE b.userId = :userId
+          AND NOT EXISTS (SELECT 1 FROM bookmark_embeddings e WHERE e.bookmarkId = b.id)
+        ORDER BY b.createdAt DESC
+        """
+    )
     suspend fun getAllUnembedded(userId: String): List<BookmarkEntity>
 
     @Query("SELECT * FROM bookmarks WHERE id IN (:ids)")
@@ -196,7 +260,7 @@ interface BookmarkDao {
     suspend fun getUnfiledBookmarks(userId: String): List<BookmarkEntity>
 
     /** Drops every stored embedding — used when switching embedding model/dimensions. */
-    @Query("UPDATE bookmarks SET embedding = NULL")
+    @Query("DELETE FROM bookmark_embeddings")
     suspend fun clearAllEmbeddings()
 
     @Query("UPDATE bookmarks SET isDeepAnalyzed = :isDeepAnalyzed, deepSummary = :deepSummary WHERE id = :id")
@@ -215,3 +279,5 @@ interface BookmarkDao {
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)
 
 data class SpaceEmbeddingRow(val id: String, val spaceId: String?, val embedding: ByteArray?)
+
+data class BookmarkUrlRow(val id: String, val url: String)

@@ -148,7 +148,7 @@ class BookmarkRepositoryImpl(
          *   exceeds the local trigger-maintained stamp), the cloud side wins — except that
          *   [pick] never lets a blank winner erase real content. Otherwise the local side
          *   wins with gaps filled from the cloud.
-         * - embedding/spaceId/notes are local-only and always preserved.
+         * - spaceId/notes are local-only and always preserved (embeddings live in `bookmark_embeddings`).
          * - The merged row carries the newer of the two stamps.
          */
         internal fun mergeCloudPull(
@@ -192,7 +192,6 @@ class BookmarkRepositoryImpl(
                     deepSummary = pick(winner.deepSummary, loser.deepSummary),
                     isDeepAnalyzed = existing.isDeepAnalyzed || cloud.isDeepAnalyzed,
                     referenceCount = maxOf(existing.referenceCount, cloud.referenceCount),
-                    embedding = existing.embedding,
                     isFavorite = existing.isFavorite,
                     isSavedForLater = existing.isSavedForLater,
                     spaceId = existing.spaceId,
@@ -360,7 +359,6 @@ class BookmarkRepositoryImpl(
                                         sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
                                         referenceCount = existing.referenceCount, entities = existing.entities,
                                         isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
-                                        embedding = existing.embedding,
                                         isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
                                         spaceId = existing.spaceId, notes = existing.notes
                                     )
@@ -1020,7 +1018,6 @@ class BookmarkRepositoryImpl(
         sourceAbstract = sourceAbstract, sourceExtra = sourceExtra,
         referenceCount = referenceCount, entities = entities,
         isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
-        embedding = null,
         isFavorite = isFavorite, isSavedForLater = isSavedForLater,
         authorName = authorName, authorUsername = authorUsername,
         imageAltText = imageAltText, spaceId = spaceId, notes = notes

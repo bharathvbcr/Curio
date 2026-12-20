@@ -9,8 +9,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.BuildConfig
 
 @Database(
-    entities = [BookmarkEntity::class, SpaceEntity::class, SemanticCacheEntity::class],
-    version = 13,
+    entities = [
+        BookmarkEntity::class,
+        BookmarkEmbeddingEntity::class,
+        SpaceEntity::class,
+        SemanticCacheEntity::class
+    ],
+    version = 14,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -156,6 +161,131 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 → v14: extracts `embedding` out of `bookmarks` into a dedicated `bookmark_embeddings`
+         * table so primary `bookmarks` reads never pull multi-KB BLOBs through Android's
+         * `CursorWindow` and embedding writes do not invalidate `bookmarks` Flow observers.
+         *
+         * Copies existing non-null embeddings, rebuilds `bookmarks` without `embedding`, and
+         * recreates all six `bookmarks` indices plus both `bookmarks_touch_updated_at_*` triggers.
+         * Triggers are recreated after the table swap so existing `updatedAt` stamps are preserved.
+         */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bookmark_embeddings` (
+                        `bookmarkId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `embedding` BLOB NOT NULL,
+                        PRIMARY KEY(`bookmarkId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_bookmark_embeddings_userId` ON `bookmark_embeddings` (`userId`)"
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `bookmark_embeddings` (`bookmarkId`, `userId`, `embedding`)
+                    SELECT `id`, `userId`, `embedding` FROM `bookmarks` WHERE `embedding` IS NOT NULL
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bookmarks_new` (
+                        `id` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `title` TEXT,
+                        `url` TEXT,
+                        `summary` TEXT,
+                        `tags` TEXT,
+                        `category` TEXT,
+                        `imageUrl` TEXT,
+                        `ocrText` TEXT,
+                        `isOcrScheduled` INTEGER NOT NULL,
+                        `isAnalyzed` INTEGER NOT NULL,
+                        `sourceType` TEXT,
+                        `sourceId` TEXT,
+                        `sourceTitle` TEXT,
+                        `sourceAuthors` TEXT,
+                        `sourceAbstract` TEXT,
+                        `sourceExtra` TEXT,
+                        `referenceCount` INTEGER NOT NULL,
+                        `entities` TEXT,
+                        `isDeepAnalyzed` INTEGER NOT NULL,
+                        `deepSummary` TEXT,
+                        `isFavorite` INTEGER NOT NULL,
+                        `isSavedForLater` INTEGER NOT NULL,
+                        `authorName` TEXT,
+                        `authorUsername` TEXT,
+                        `imageAltText` TEXT,
+                        `spaceId` TEXT,
+                        `notes` TEXT,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `bookmarks_new` (
+                        `id`, `text`, `createdAt`, `userId`, `title`, `url`, `summary`, `tags`,
+                        `category`, `imageUrl`, `ocrText`, `isOcrScheduled`, `isAnalyzed`,
+                        `sourceType`, `sourceId`, `sourceTitle`, `sourceAuthors`, `sourceAbstract`,
+                        `sourceExtra`, `referenceCount`, `entities`, `isDeepAnalyzed`, `deepSummary`,
+                        `isFavorite`, `isSavedForLater`, `authorName`, `authorUsername`,
+                        `imageAltText`, `spaceId`, `notes`, `updatedAt`
+                    )
+                    SELECT
+                        `id`, `text`, `createdAt`, `userId`, `title`, `url`, `summary`, `tags`,
+                        `category`, `imageUrl`, `ocrText`, `isOcrScheduled`, `isAnalyzed`,
+                        `sourceType`, `sourceId`, `sourceTitle`, `sourceAuthors`, `sourceAbstract`,
+                        `sourceExtra`, `referenceCount`, `entities`, `isDeepAnalyzed`, `deepSummary`,
+                        `isFavorite`, `isSavedForLater`, `authorName`, `authorUsername`,
+                        `imageAltText`, `spaceId`, `notes`, `updatedAt`
+                    FROM `bookmarks`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `bookmarks`")
+                db.execSQL("ALTER TABLE `bookmarks_new` RENAME TO `bookmarks`")
+
+                // Recreate all six indices matching Room's exact naming convention.
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_userId_createdAt` ON `bookmarks` (`userId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_userId_sourceId` ON `bookmarks` (`userId`, `sourceId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_spaceId` ON `bookmarks` (`spaceId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_userId_category` ON `bookmarks` (`userId`, `category`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_isAnalyzed` ON `bookmarks` (`isAnalyzed`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_userId_isAnalyzed` ON `bookmarks` (`userId`, `isAnalyzed`)")
+
+                // Recreate both updatedAt maintenance triggers after the table swap.
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS bookmarks_touch_updated_at_update
+                    AFTER UPDATE ON bookmarks
+                    BEGIN
+                        UPDATE bookmarks SET updatedAt =
+                            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                        WHERE id = NEW.id;
+                    END
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS bookmarks_touch_updated_at_insert
+                    AFTER INSERT ON bookmarks
+                    BEGIN
+                        UPDATE bookmarks SET updatedAt =
+                            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                        WHERE id = NEW.id;
+                    END
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -165,7 +295,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
+                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14
                     )
                     .apply {
                         // Destructive fallback wipes the user's entire library on any schema
