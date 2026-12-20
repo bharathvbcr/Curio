@@ -166,6 +166,11 @@ class OnDeviceEmbeddingProvider(
             // Double-check: another coroutine may have initialised the model while we waited for
             // the lock, so skip redundant construction.
             if (model != null) return@withLock model
+            if (!modelManager.verifyIntegrity()) {
+                lastError = "On-device model integrity check failed — delete the model in Settings and re-download."
+                Log.e(TAG, lastError!!)
+                return@withLock null
+            }
             runCatching {
                 GemmaEmbeddingModel(
                     modelManager.modelFile().absolutePath,
