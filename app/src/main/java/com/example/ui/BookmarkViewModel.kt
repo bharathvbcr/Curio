@@ -26,6 +26,7 @@ import com.example.domain.repo.BookmarkRepository
 import com.example.ui.theme.GlassTier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1179,22 +1180,49 @@ class BookmarkViewModel(
             val engine = if (embeddingService.isOnDevice()) "on-device" else "xAI"
             var succeeded = 0
             var failed = 0
-            batch.forEachIndexed { index, bookmark ->
-                // Live progress: each embed is a model inference (on-device) or an xAI API round-trip,
-                // so a 50-item batch is slow enough that the user needs to see it advancing.
-                _syncState.value = SyncUiState.Loading(
-                    "Embedding ($engine)… ${index + 1}/${batch.size}"
-                )
-                try {
-                    val embedding = withContext(Dispatchers.IO) {
-                        embeddingService.embedDocument(bookmark)
-                    } ?: run { failed++; return@forEachIndexed }
-                    repository.updateEmbedding(bookmark.id, embedding.toByteArray())
+            val pendingUpdates = mutableListOf<Pair<String, ByteArray>>()
+            try {
+                batch.forEachIndexed { index, bookmark ->
+                    // Live progress: each embed is a model inference (on-device) or an xAI API round-trip,
+                    // so a 50-item batch is slow enough that the user needs to see it advancing.
+                    _syncState.value = SyncUiState.Loading(
+                        "Embedding ($engine)… ${index + 1}/${batch.size}"
+                    )
+                    val embedding = try {
+                        withContext(Dispatchers.IO) {
+                            embeddingService.embedDocument(bookmark)
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        failed++
+                        Log.w(TAG, "Embedding generation failed for ${bookmark.id}", e)
+                        return@forEachIndexed
+                    }
+                    if (embedding == null) {
+                        failed++
+                        return@forEachIndexed
+                    }
+                    pendingUpdates += bookmark.id to embedding.toByteArray()
                     succeeded++
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    failed++
-                    Log.w(TAG, "Embedding generation failed for ${bookmark.id}", e)
+                    if (pendingUpdates.size >= EMBED_FLUSH_BATCH_SIZE) {
+                        repository.updateEmbeddings(pendingUpdates.toList())
+                        pendingUpdates.clear()
+                    }
+                }
+                if (pendingUpdates.isNotEmpty()) {
+                    repository.updateEmbeddings(pendingUpdates.toList())
+                    pendingUpdates.clear()
+                }
+            } finally {
+                if (pendingUpdates.isNotEmpty()) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            repository.updateEmbeddings(pendingUpdates.toList())
+                        }.onFailure { e ->
+                            Log.w(TAG, "Failed to flush ${pendingUpdates.size} buffered embeddings", e)
+                        }
+                        pendingUpdates.clear()
+                    }
                 }
             }
             // Report the real outcome: if every item failed, the previous code still claimed
@@ -1376,6 +1404,7 @@ class BookmarkViewModel(
         private const val TAG = "BookmarkViewModel"
         private const val REDISCOVER_MIN_AGE_MS = 14L * 24 * 60 * 60 * 1000 // only resurface 2-week-old saves
         private const val REDISCOVER_BATCH = 3                              // picks shown at once
+        private const val EMBED_FLUSH_BATCH_SIZE = 25                       // bulk DB write chunk size
     }
 }
 

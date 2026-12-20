@@ -6,6 +6,11 @@ import com.example.data.remote.XAiApi
 import com.example.data.remote.XAiEmbeddingRequest
 import com.example.domain.model.Bookmark
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -26,13 +31,20 @@ class EmbeddingService(private val xAiApi: XAiApi) : EmbeddingProvider {
 
     // Cache the discovered model id for the process lifetime so we don't re-list on every chunk.
     @Volatile private var cachedModelId: String? = null
+    private val modelIdMutex = Mutex()
 
     override fun isOnDevice(): Boolean = false
 
     override suspend fun embedDocument(bookmark: Bookmark): FloatArray? {
         // Chunk + mean-pool; cloud accepts much longer inputs than the seq256 on-device model.
-        val vectors = EmbeddingText.chunksForDocument(bookmark, EmbeddingText.CLOUD_CHUNK_CHARS)
-            .mapNotNull { embed(it) }
+        // Chunks are bounded by EmbeddingText.MAX_CHUNKS (4), so dispatching them concurrently
+        // removes serial HTTP latency while keeping in-flight requests bounded.
+        val chunks = EmbeddingText.chunksForDocument(bookmark, EmbeddingText.CLOUD_CHUNK_CHARS)
+        val vectors = coroutineScope {
+            chunks.map { chunk -> async { embed(chunk) } }
+                .awaitAll()
+                .filterNotNull()
+        }
         return EmbeddingText.meanPool(vectors)
     }
 
@@ -45,19 +57,23 @@ class EmbeddingService(private val xAiApi: XAiApi) : EmbeddingProvider {
      */
     private suspend fun resolveModelId(apiKey: String): String {
         cachedModelId?.let { return it }
-        val discovered = try {
-            xAiApi.listEmbeddingModels("Bearer $apiKey").firstModelId()
-        } catch (e: retrofit2.HttpException) {
-            Log.w("EmbeddingService", "embedding-models list HTTP ${e.code()}: ${errorBody(e)}")
-            null
-        } catch (e: Exception) {
-            Log.w("EmbeddingService", "embedding-models list failed: ${e.message}")
-            null
+        return modelIdMutex.withLock {
+            cachedModelId?.let { return@withLock it }
+            val discovered = try {
+                xAiApi.listEmbeddingModels("Bearer $apiKey").firstModelId()
+            } catch (e: retrofit2.HttpException) {
+                Log.w("EmbeddingService", "embedding-models list HTTP ${e.code()}: ${errorBody(e)}")
+                null
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w("EmbeddingService", "embedding-models list failed: ${e.message}")
+                null
+            }
+            val id = discovered ?: com.example.data.remote.GrokModels.EMBEDDING
+            cachedModelId = id
+            if (discovered != null) Log.i("EmbeddingService", "Using discovered xAI embedding model: $id")
+            id
         }
-        val id = discovered ?: com.example.data.remote.GrokModels.EMBEDDING
-        cachedModelId = id
-        if (discovered != null) Log.i("EmbeddingService", "Using discovered xAI embedding model: $id")
-        return id
     }
 
     private suspend fun embed(text: String): FloatArray? = withContext(Dispatchers.IO) {
