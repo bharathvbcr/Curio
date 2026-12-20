@@ -127,4 +127,25 @@ struct SpaceRuleTests {
         #expect(SpaceRules.fromJson("not json") == SpaceRules.empty)
         #expect(SpaceRules.fromJson(#"{"m":"ANY","a":true,"r":[{"f":"BOGUS","o":"EQUALS","v":"x"}]}"#).rules.isEmpty)
     }
+
+    @Test("source rule matches both friendly display names and legacy enum tokens")
+    func sourceRuleMatchesFriendlyAndLegacyValues() {
+        let hfBookmark = bm(sourceType: .HUGGING_FACE)
+        let tweetBookmark = bm(sourceType: .TWEET)
+        let arxivBookmark = bm(sourceType: .ARXIV)
+
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "Hugging Face").matches(hfBookmark))
+        #expect(SpaceRule(field: .SOURCE, op: .CONTAINS, value: "Hugging Face").matches(hfBookmark))
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "X").matches(tweetBookmark))
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "arXiv").matches(arxivBookmark))
+
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "HUGGING_FACE").matches(hfBookmark))
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "TWEET").matches(tweetBookmark))
+        #expect(SpaceRule(field: .SOURCE, op: .EQUALS, value: "ARXIV").matches(arxivBookmark))
+
+        #expect(!SpaceRule(field: .SOURCE, op: .CONTAINS, value: "X").matches(arxivBookmark))
+        #expect(SpaceRule.parseSourceType("Hugging Face") == .HUGGING_FACE)
+        #expect(SpaceRule.parseSourceType("HUGGING_FACE") == .HUGGING_FACE)
+        #expect(SpaceRule.parseSourceType("X") == .TWEET)
+    }
 }

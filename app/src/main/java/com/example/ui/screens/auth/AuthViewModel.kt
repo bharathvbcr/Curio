@@ -91,13 +91,13 @@ class AuthViewModel(
         val challenge = activeChallenge
 
         if (code == null) {
-            val error = uri.getQueryParameter("error") ?: "Authentication cancelled"
+            val error = uri.getQueryParameter("error") ?: "Sign-in was cancelled."
             onResult(Result.failure(Exception(error)))
             return
         }
 
         if (challenge == null || challenge.state != stateParam) {
-            onResult(Result.failure(Exception("State parameters do not match of active security transaction")))
+            onResult(Result.failure(Exception("Sign-in session expired. Please try signing in again.")))
             return
         }
 

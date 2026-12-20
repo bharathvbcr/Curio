@@ -32,17 +32,17 @@ enum AuthError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .stateMismatch:
-            return "Login failed: security state mismatch. Please try again."
+            return "Sign-in session expired. Please try signing in again."
         case .cancelled:
-            return "Login cancelled."
+            return "Sign-in was cancelled."
         case .presentationFailed:
             return "Could not open the sign-in window. Bring Curio to the front and try again."
         case .timedOut:
             return "Sign-in timed out. Try again."
         case .missingCode:
-            return "Login failed: no authorization code returned."
+            return "Could not complete sign-in. Please try again."
         case let .exchangeFailed(error):
-            return "Login failed: \(error.localizedDescription)"
+            return "Could not sign in: \(error.localizedDescription)"
         }
     }
 }

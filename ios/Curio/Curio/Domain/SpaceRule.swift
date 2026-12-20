@@ -84,12 +84,47 @@ struct SpaceRule: Hashable, Sendable {
         case .CATEGORY:
             return b.category.map { test($0, needle) } ?? false
         case .SOURCE:
-            return b.sourceType.map { test($0.rawValue, needle) } ?? false
+            guard let source = b.sourceType else { return false }
+            if let parsed = Self.parseSourceType(needle) {
+                return parsed == source
+            }
+            return test(source.rawValue, needle) || test(Self.sourceDisplayName(source), needle)
         case .AUTHOR:
             let haystacks = [b.authorName, b.authorUsername, b.sourceAuthors].compactMap { $0 }
             return haystacks.contains { test($0, needle) }
         case .URL:
             return b.url.map { test($0, needle) } ?? false
+        }
+    }
+
+    /// Human-friendly display label for a `SourceType` shown in Smart Space rules.
+    static func sourceDisplayName(_ source: SourceType) -> String {
+        switch source {
+        case .ARXIV: return "arXiv"
+        case .GITHUB: return "GitHub"
+        case .HUGGING_FACE: return "Hugging Face"
+        case .TWEET: return "X"
+        case .DOI: return "DOI"
+        }
+    }
+
+    /// Resolves either a canonical enum token (e.g. `HUGGING_FACE`, `TWEET`) or a friendly
+    /// display name (e.g. `Hugging Face`, `X`, `Twitter`) to its `SourceType`.
+    static func parseSourceType(_ raw: String) -> SourceType? {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        if normalized.isEmpty { return nil }
+        switch normalized {
+        case "arxiv": return .ARXIV
+        case "github": return .GITHUB
+        case "huggingface", "hf": return .HUGGING_FACE
+        case "tweet", "x", "twitter", "xpost": return .TWEET
+        case "doi": return .DOI
+        default: return nil
         }
     }
 

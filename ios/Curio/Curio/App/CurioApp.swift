@@ -245,10 +245,9 @@ struct CurioApp: App {
         //     call every foreground — already-pending requests are left unchanged.
         background.ensureScheduled()
 
-        // (1a) Ask for notification permission once (for reminders + the Live Activity's alerts), and
-        //      clear any "digest ready" / error attention now that the user is back in the app
-        //      (mirrors Android `MainActivity.onResume` → `clearAttention()`).
-        await env.reminderScheduler.requestAuthorizationIfNeeded()
+        // (1a) Clear any "digest ready" / error attention now that the user is back in the app
+        //      (mirrors Android `MainActivity.onResume` → `clearAttention()`). Notification
+        //      permission is requested contextually when the user schedules a timed reminder.
         env.liveActivityManager.clearAttention()
 
         // (2) Load any user-supplied xAI key (Keychain) into the process-wide runtime slot, so the

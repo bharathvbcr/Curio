@@ -123,6 +123,14 @@ struct CurioStats: Sendable, Equatable {
 /// The Kotlin god-class delegated search/chat/curation/digest into four controllers; those are
 /// already ported (SearchController/ChatController/CurationController/DigestController). The VM
 /// constructs them with suppliers reading its live state and facades their public API verbatim.
+/// Contextual notification permission prompt shown when scheduling a timed read-later reminder.
+enum ReminderNotificationPrompt: String, Identifiable, Sendable {
+    case rationale
+    case deniedSettingsTip
+
+    var id: String { rawValue }
+}
+
 @MainActor
 @Observable
 final class BookmarkViewModel {
@@ -154,6 +162,18 @@ final class BookmarkViewModel {
     @ObservationIgnored private static let rediscoverMinAgeMs: Int64 = 14 * 24 * 60 * 60 * 1000
     /// Rediscovery picks shown at once. Port of `REDISCOVER_BATCH = 3`.
     @ObservationIgnored private static let rediscoverBatch = 3
+    @ObservationIgnored private static let notificationDeniedKey = "curio_notification_permission_denied"
+
+    private struct PendingReminder: Sendable {
+        let bookmarkId: String
+        let title: String?
+        let url: String
+        let remindAt: Int64
+        let label: String
+    }
+
+    private(set) var reminderNotificationPrompt: ReminderNotificationPrompt? = nil
+    @ObservationIgnored private var pendingReminder: PendingReminder? = nil
 
     // MARK: - Embedding model state (Settings card)
 
@@ -765,24 +785,85 @@ final class BookmarkViewModel {
         let bookmarkId = bookmark.id
         launch { [weak self] in
             guard let self else { return }
-            // Primary: Curio's own scheduled local reminder.
-            if let remindAt {
-                await self.reminderScheduler.schedule(
-                    bookmarkId: bookmarkId, title: title, url: url, atEpochMillis: remindAt
-                )
-            }
             // Optional mirror to ChronosFlow (only if installed). Best-effort; failures are ignored.
+            // Runs regardless of notification permission so the read-later action stays intact.
             if self.chronosFlowInstalled {
                 try? await self.chronosFlowBridge.sendToReadingList(
                     url: url, title: title, reminderAtEpochMillis: remindAt, notes: notes
                 )
             }
-            self.setTransientSyncState(.success(
-                choice == .none
-                    ? "Saved to read later"
-                    : "Curio will remind you \(choice.label.lowercased())"
-            ))
+            guard let remindAt else {
+                self.setTransientSyncState(.success("Saved to read later"))
+                return
+            }
+
+            let status = await self.reminderScheduler.authorizationStatus()
+            switch status {
+            case .authorized:
+                UserDefaults.standard.set(false, forKey: Self.notificationDeniedKey)
+                await self.reminderScheduler.schedule(
+                    bookmarkId: bookmarkId, title: title, url: url, atEpochMillis: remindAt
+                )
+                self.setTransientSyncState(.success("Curio will remind you \(choice.label.lowercased())"))
+            case .notDetermined:
+                if UserDefaults.standard.bool(forKey: Self.notificationDeniedKey) {
+                    self.reminderNotificationPrompt = .deniedSettingsTip
+                    self.setTransientSyncState(.success("Saved to read later"))
+                } else {
+                    self.pendingReminder = PendingReminder(
+                        bookmarkId: bookmarkId,
+                        title: title,
+                        url: url,
+                        remindAt: remindAt,
+                        label: choice.label
+                    )
+                    self.reminderNotificationPrompt = .rationale
+                }
+            case .denied:
+                self.reminderNotificationPrompt = .deniedSettingsTip
+                self.setTransientSyncState(.success("Saved to read later"))
+            }
         }
+    }
+
+    /// Called when the user taps "Allow notifications" in the contextual reminder pre-prompt.
+    func confirmReminderNotificationRationale() {
+        let pending = pendingReminder
+        pendingReminder = nil
+        reminderNotificationPrompt = nil
+        launch { [weak self] in
+            guard let self else { return }
+            let granted = await self.reminderScheduler.requestAuthorization()
+            if granted {
+                UserDefaults.standard.set(false, forKey: Self.notificationDeniedKey)
+                if let pending {
+                    await self.reminderScheduler.schedule(
+                        bookmarkId: pending.bookmarkId,
+                        title: pending.title,
+                        url: pending.url,
+                        atEpochMillis: pending.remindAt
+                    )
+                    self.setTransientSyncState(.success("Curio will remind you \(pending.label.lowercased())"))
+                }
+            } else {
+                UserDefaults.standard.set(true, forKey: Self.notificationDeniedKey)
+                self.setTransientSyncState(.success("Saved to read later. Turn on notifications in Settings for reminder alerts."))
+            }
+        }
+    }
+
+    /// Called when the user declines or dismisses the contextual reminder pre-prompt.
+    func dismissReminderNotificationRationale() {
+        pendingReminder = nil
+        reminderNotificationPrompt = nil
+        UserDefaults.standard.set(true, forKey: Self.notificationDeniedKey)
+        setTransientSyncState(.success("Saved to read later"))
+    }
+
+    /// Dismisses the settings tip prompt after a prior denial.
+    func dismissReminderNotificationPrompt() {
+        pendingReminder = nil
+        reminderNotificationPrompt = nil
     }
 
     /// Drops `bookmark` into ChronosFlow's quick-capture inbox. Port of `captureToChronosFlowInbox`.

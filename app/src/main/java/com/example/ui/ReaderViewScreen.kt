@@ -88,6 +88,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +117,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import android.content.Intent
 import kotlinx.coroutines.launch
 import com.example.MainActivity
+import com.example.R
 import com.example.domain.model.AuthState
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
@@ -235,19 +238,23 @@ fun ReaderViewScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
-                            contentDescription = "Go back to bookmarks",
+                            contentDescription = stringResource(R.string.reader_back_cd),
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
                     Text(
-                        text = "READER VIEW",
+                        text = stringResource(R.string.reader_header),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary,
-                            letterSpacing = 1.5.sp
+                            letterSpacing = 1.sp
                         )
                     )
+
+                    val zoomOutCd = stringResource(R.string.reader_zoom_out_cd)
+                    val zoomResetCd = stringResource(R.string.reader_zoom_reset_cd)
+                    val zoomInCd = stringResource(R.string.reader_zoom_in_cd)
 
                     // Font Sizing adjusters
                     Row(
@@ -255,13 +262,13 @@ fun ReaderViewScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "A-",
+                            text = stringResource(R.string.reader_zoom_out_label),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = if (fontScale == 0.85f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .semantics {
                                     role = androidx.compose.ui.semantics.Role.Button
-                                    contentDescription = "Decrease font size"
+                                    contentDescription = zoomOutCd
                                 }
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
@@ -274,13 +281,13 @@ fun ReaderViewScreen(
                                 .testTag("reader_zoom_out")
                         )
                         Text(
-                            text = "A",
+                            text = stringResource(R.string.reader_zoom_reset_label),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                             color = if (fontScale == 1.0f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .semantics {
                                     role = androidx.compose.ui.semantics.Role.Button
-                                    contentDescription = "Reset font size"
+                                    contentDescription = zoomResetCd
                                 }
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
@@ -293,13 +300,13 @@ fun ReaderViewScreen(
                                 .testTag("reader_zoom_reset")
                         )
                         Text(
-                            text = "A+",
+                            text = stringResource(R.string.reader_zoom_in_label),
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                             color = if (fontScale == 1.25f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .semantics {
                                     role = androidx.compose.ui.semantics.Role.Button
-                                    contentDescription = "Increase font size"
+                                    contentDescription = zoomInCd
                                 }
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
@@ -336,7 +343,7 @@ fun ReaderViewScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = (bookmark.category ?: "Uncategorized").uppercase(),
+                                text = (bookmark.category ?: stringResource(R.string.reader_uncategorized)).uppercase(),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Black,
                                     color = MaterialTheme.colorScheme.primary
@@ -358,8 +365,9 @@ fun ReaderViewScreen(
                     }
 
                     // Title
+                    val untitledLabel = stringResource(R.string.reader_untitled)
                     Text(
-                        text = bookmark.title?.ifBlank { "Untitled Curio" } ?: "Untitled Curio",
+                        text = bookmark.title?.ifBlank { untitledLabel } ?: untitledLabel,
                         // Title tracks the reader's own A-/A/A+ scale so hierarchy holds at every size.
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.Black,
@@ -371,6 +379,7 @@ fun ReaderViewScreen(
                     )
 
                     // URL or domain link
+                    val linkOpenError = stringResource(R.string.reader_link_open_error)
                     bookmark.url?.ifBlank { null }?.let { urlString ->
                         Text(
                             text = urlString,
@@ -383,7 +392,7 @@ fun ReaderViewScreen(
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString))
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
-                                    CurioNotifier.notify(context, "Couldn't open link")
+                                    CurioNotifier.notify(context, linkOpenError)
                                 }
                             }
                         )
@@ -415,7 +424,11 @@ fun ReaderViewScreen(
                             }
                             if (bookmark.referenceCount > 1) {
                                 Text(
-                                    text = "Mentioned in ${bookmark.referenceCount} bookmarks",
+                                    text = pluralStringResource(
+                                        R.plurals.reader_mentioned_in_bookmarks,
+                                        bookmark.referenceCount,
+                                        bookmark.referenceCount
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = srcColor.copy(alpha = 0.7f)
                                 )
@@ -423,7 +436,7 @@ fun ReaderViewScreen(
                             if (!bookmark.sourceAbstract.isNullOrBlank()) {
                                 androidx.compose.material3.HorizontalDivider(color = srcColor.copy(alpha = 0.15f))
                                 Text(
-                                    text = "ABSTRACT",
+                                    text = stringResource(R.string.reader_abstract_header),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Black, color = srcColor, letterSpacing = 1.sp
                                     )
@@ -447,7 +460,7 @@ fun ReaderViewScreen(
                         androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            "DEEP ANALYSIS",
+                            text = stringResource(R.string.reader_deep_analysis_header),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.tertiary,
@@ -468,7 +481,7 @@ fun ReaderViewScreen(
 
                     // Summarized contents block with optimized typography
                     Text(
-                        text = bookmark.summary ?: "No Summary available. Execute AI analysis to generate a cognitive outline.",
+                        text = bookmark.summary ?: stringResource(R.string.reader_no_summary),
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = (16 * fontScale).sp,
                             lineHeight = (26 * fontScale).sp,
@@ -484,7 +497,7 @@ fun ReaderViewScreen(
                     if (bookmark.tags.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            "TAGS",
+                            text = stringResource(R.string.reader_tags_header),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
                                 fontWeight = FontWeight.Bold,
@@ -521,7 +534,7 @@ fun ReaderViewScreen(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
-                            "RAW TEXT TRANSCRIPTION",
+                            text = stringResource(R.string.reader_ocr_header),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Black,

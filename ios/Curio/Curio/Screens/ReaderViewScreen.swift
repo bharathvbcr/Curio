@@ -142,9 +142,9 @@ struct ReaderView: View {
 
             Spacer()
 
-            Text("READER VIEW")
+            Text("Reader")
                 .font(.system(size: 14, weight: .heavy))
-                .tracking(1.5)
+                .tracking(0.5)
                 .foregroundStyle(colors.primary)
 
             Spacer()
@@ -239,7 +239,7 @@ struct ReaderView: View {
         // `bookmark.title?.ifBlank { "Untitled Curio" } ?: "Untitled Curio"`.
         let title: String = {
             if let t = bookmark.title, !t.isBlank { return t }
-            return "Untitled Curio"
+            return "Untitled bookmark"
         }()
         Text(title)
             .font(.system(size: 32, weight: .black))
@@ -297,15 +297,19 @@ struct ReaderView: View {
                         .foregroundStyle(colors.onSurface.opacity(0.65))
                 }
                 if bookmark.referenceCount > 1 {
-                    Text("Mentioned in \(bookmark.referenceCount) bookmarks")
+                    Text(
+                        bookmark.referenceCount == 1
+                            ? "Mentioned in 1 bookmark"
+                            : "Mentioned in \(bookmark.referenceCount) bookmarks"
+                    )
                         .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(srcColor.opacity(0.7))
                 }
                 if let sourceAbstract = bookmark.sourceAbstract, !sourceAbstract.isBlank {
                     Divider().overlay(srcColor.opacity(0.15))
-                    Text("ABSTRACT")
+                    Text("Abstract")
                         .font(.system(size: 11, weight: .black))
-                        .tracking(1.0)
+                        .tracking(0.6)
                         .foregroundStyle(srcColor)
                     Text(sourceAbstract)
                         .font(.system(size: 14 * fontScale, weight: .regular, design: .serif))
@@ -326,9 +330,9 @@ struct ReaderView: View {
         if bookmark.isDeepAnalyzed, let deep = bookmark.deepSummary, !deep.isBlank {
             Divider().overlay(colors.tertiary.opacity(0.2))
             Spacer().frame(height: 8)
-            Text("DEEP ANALYSIS")
+            Text("Deep summary")
                 .font(.system(size: 11, weight: .black))
-                .tracking(1.0)
+                .tracking(0.6)
                 .foregroundStyle(colors.tertiary)
             Text(deep)
                 .font(.system(size: 14 * fontScale, weight: .regular))
@@ -343,7 +347,7 @@ struct ReaderView: View {
     @ViewBuilder
     private func summaryBlock(colors: CurioColorScheme) -> some View {
         // `bookmark.summary ?: "No Summary available. …"`.
-        let summary = bookmark.summary ?? "No Summary available. Execute AI analysis to generate a cognitive outline."
+        let summary = bookmark.summary ?? "No summary yet. Use Generate summary from the bookmark menu to create one."
         Text(summary)
             .font(.system(size: 16 * fontScale, weight: .regular, design: .serif))
             .lineSpacing((26 - 16) * fontScale)
@@ -358,9 +362,9 @@ struct ReaderView: View {
     private func tagsBlock(colors: CurioColorScheme) -> some View {
         if !bookmark.tags.isEmpty {
             Spacer().frame(height: 16)
-            Text("TAGS")
+            Text("Tags")
                 .font(.system(size: 11, weight: .bold))
-                .tracking(1.0)
+                .tracking(0.6)
                 .foregroundStyle(colors.onSurface.opacity(0.4))
             FlowLayout(spacing: 8) {
                 ForEach(bookmark.tags, id: \.self) { tag in
@@ -385,9 +389,9 @@ struct ReaderView: View {
             Divider().overlay(colors.onSurface.opacity(0.1))
             Spacer().frame(height: 16)
 
-            Text("RAW TEXT TRANSCRIPTION")
+            Text("Text from image")
                 .font(.system(size: 11, weight: .black))
-                .tracking(1.0)
+                .tracking(0.6)
                 .foregroundStyle(colors.primary)
 
             Text(ocr)

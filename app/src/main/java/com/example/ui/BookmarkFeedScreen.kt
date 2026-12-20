@@ -1,10 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -95,7 +97,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import com.example.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
@@ -217,7 +222,14 @@ internal fun BookmarkFeedScreen(
     val spaces by viewModel.spaces.collectAsStateWithLifecycle()
     val spaceSuggestions by viewModel.spaceSuggestions.collectAsStateWithLifecycle()
     val selectedSpaceId by viewModel.selectedSpaceId.collectAsStateWithLifecycle()
+    val reminderNotificationPrompt by viewModel.reminderNotificationPrompt.collectAsStateWithLifecycle()
     val activeSpace = remember(spaces, selectedSpaceId) { spaces.firstOrNull { it.id == selectedSpaceId } }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onNotificationPermissionResult(granted)
+    }
 
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showBulkSpaceDialog by remember { mutableStateOf(false) }
@@ -1332,6 +1344,11 @@ internal fun BookmarkFeedScreen(
 
     if (showExportDialog) {
         val selectedBookmarks = bookmarks.filter { selectedIds.contains(it.id) }
+        val copiedAndSharedMessage = stringResource(R.string.export_copied_and_shared)
+        val bibtexLabel = stringResource(R.string.export_bibtex_label)
+        val risLabel = stringResource(R.string.export_format_ris)
+        val cslJsonLabel = stringResource(R.string.export_format_csl_json)
+        val markdownLabel = stringResource(R.string.export_format_markdown)
         SlideUpCard(
             onDismissRequest = { showExportDialog = false },
             tier = tier,
@@ -1340,16 +1357,20 @@ internal fun BookmarkFeedScreen(
         ) {
                     val dismiss = LocalSlideUpDismiss.current
                     Text(
-                        text = "EXPORT ARCHIVE",
+                        text = stringResource(R.string.export_dialog_title),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.secondary,
-                            letterSpacing = 1.sp
+                            letterSpacing = 0.4.sp
                         )
                     )
 
                     Text(
-                        text = "Export ${selectedIds.size} bookmarks to JSON, CSV, or BibTeX citation format.",
+                        text = pluralStringResource(
+                            R.plurals.export_bookmarks_description,
+                            selectedIds.size,
+                            selectedIds.size
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1369,13 +1390,16 @@ internal fun BookmarkFeedScreen(
                                     val json = exportBackupJson(selectedBookmarks)
                                     copyToClipboard(context, json, notify = false)
                                     shareBookmark(context, json, notify = false)
-                                    CurioNotifier.notify(context, "Copied & share sheet opened")
+                                    CurioNotifier.notify(context, copiedAndSharedMessage)
                                     selectedIds = emptySet()
                                     dismiss()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("JSON", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Black))
+                            Text(
+                                stringResource(R.string.export_format_json),
+                                style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Black)
+                            )
                         }
 
                         // Export CSV button
@@ -1388,13 +1412,16 @@ internal fun BookmarkFeedScreen(
                                     val csv = exportBackupCsv(selectedBookmarks)
                                     copyToClipboard(context, csv, notify = false)
                                     shareBookmark(context, csv, notify = false)
-                                    CurioNotifier.notify(context, "Copied & share sheet opened")
+                                    CurioNotifier.notify(context, copiedAndSharedMessage)
                                     selectedIds = emptySet()
                                     dismiss()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("CSV", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSecondary, fontWeight = FontWeight.Black))
+                            Text(
+                                stringResource(R.string.export_format_csv),
+                                style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSecondary, fontWeight = FontWeight.Black)
+                            )
                         }
 
                         // Export BibTeX button
@@ -1405,15 +1432,18 @@ internal fun BookmarkFeedScreen(
                                 .background(Color(0xFFB71C1C), RoundedCornerShape(14.dp))
                                 .clickable {
                                     val bib = viewModel.exportBibtex(selectedBookmarks)
-                                    copyToClipboard(context, bib, "BibTeX citations", notify = false)
+                                    copyToClipboard(context, bib, bibtexLabel, notify = false)
                                     shareBookmark(context, bib, notify = false)
-                                    CurioNotifier.notify(context, "Copied & share sheet opened")
+                                    CurioNotifier.notify(context, copiedAndSharedMessage)
                                     selectedIds = emptySet()
                                     dismiss()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("BIBTEX", style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontWeight = FontWeight.Black))
+                            Text(
+                                stringResource(R.string.export_format_bibtex),
+                                style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontWeight = FontWeight.Black)
+                            )
                         }
                     }
 
@@ -1423,9 +1453,9 @@ internal fun BookmarkFeedScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            Triple("RIS", Color(0xFF455A64), { viewModel.exportRis(selectedBookmarks) }),
-                            Triple("CSL-JSON", Color(0xFF5E35B1), { viewModel.exportCslJson(selectedBookmarks) }),
-                            Triple("MARKDOWN", Color(0xFF00695C), { viewModel.exportMarkdown(selectedBookmarks) })
+                            Triple(risLabel, Color(0xFF455A64), { viewModel.exportRis(selectedBookmarks) }),
+                            Triple(cslJsonLabel, Color(0xFF5E35B1), { viewModel.exportCslJson(selectedBookmarks) }),
+                            Triple(markdownLabel, Color(0xFF00695C), { viewModel.exportMarkdown(selectedBookmarks) })
                         ).forEach { (label, color, build) ->
                             Box(
                                 modifier = Modifier
@@ -1434,9 +1464,14 @@ internal fun BookmarkFeedScreen(
                                     .background(color, RoundedCornerShape(14.dp))
                                     .clickable {
                                         val out = build()
-                                        copyToClipboard(context, out, "$label citations", notify = false)
+                                        copyToClipboard(
+                                            context,
+                                            out,
+                                            context.getString(R.string.export_citations_label, label),
+                                            notify = false
+                                        )
                                         shareBookmark(context, out, notify = false)
-                                        CurioNotifier.notify(context, "Copied & share sheet opened")
+                                        CurioNotifier.notify(context, copiedAndSharedMessage)
                                         selectedIds = emptySet()
                                         dismiss()
                                     },
@@ -1455,7 +1490,10 @@ internal fun BookmarkFeedScreen(
                             .clickable { dismiss() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("CANCEL", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)))
+                        Text(
+                            stringResource(R.string.action_cancel),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        )
                     }
         }
     }
@@ -1605,6 +1643,154 @@ internal fun BookmarkFeedScreen(
                 selectedIds = emptySet()
             }
         )
+    }
+
+    reminderNotificationPrompt?.let { prompt ->
+        SlideUpCard(
+            onDismissRequest = {
+                when (prompt) {
+                    is BookmarkViewModel.ReminderNotificationPrompt.Rationale -> viewModel.onNotificationPermissionDismissed()
+                    is BookmarkViewModel.ReminderNotificationPrompt.DeniedSettingsTip -> viewModel.dismissReminderNotificationPrompt()
+                }
+            },
+            tier = tier,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            when (prompt) {
+                is BookmarkViewModel.ReminderNotificationPrompt.Rationale -> {
+                    Text(
+                        text = stringResource(R.string.reminder_permission_title),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        ),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = stringResource(R.string.reminder_permission_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
+                                .clickable { viewModel.onNotificationPermissionDismissed() }
+                                .testTag("reminder_permission_not_now"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.reminder_permission_not_now),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        viewModel.onNotificationPermissionResult(true)
+                                    }
+                                }
+                                .testTag("reminder_permission_allow"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.reminder_permission_allow),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+                }
+
+                is BookmarkViewModel.ReminderNotificationPrompt.DeniedSettingsTip -> {
+                    Text(
+                        text = stringResource(R.string.reminder_permission_denied_title),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.secondary
+                        ),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = stringResource(R.string.reminder_permission_denied_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
+                                .clickable { viewModel.dismissReminderNotificationPrompt() }
+                                .testTag("reminder_permission_done"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.reminder_permission_done),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(settingsIntent) }
+                                        .onFailure {
+                                            val fallback = Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                            runCatching { context.startActivity(fallback) }
+                                        }
+                                    viewModel.dismissReminderNotificationPrompt()
+                                }
+                                .testTag("reminder_permission_open_settings"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.reminder_permission_open_settings),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
     }
 }

@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +119,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import android.content.Intent
 import kotlinx.coroutines.launch
 import com.example.MainActivity
+import com.example.R
 import com.example.domain.model.AuthState
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
@@ -299,17 +301,18 @@ fun ManualAddBookmarkDialog(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
                 val dismiss = LocalSlideUpDismiss.current
+                val emptyErrorMessage = stringResource(R.string.manual_add_empty_error)
                 Text(
-                    text = "ADD SNIPPET OR URL",
+                    text = stringResource(R.string.manual_add_title),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary,
-                        letterSpacing = 1.sp
+                        letterSpacing = 0.5.sp
                     )
                 )
 
                 Text(
-                    text = "Enter a URL link or a plain text snippet. You can instantly preview the summary before committing the bookmark database save.",
+                    text = stringResource(R.string.manual_add_description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     textAlign = TextAlign.Center
@@ -323,7 +326,7 @@ fun ManualAddBookmarkDialog(
                     },
                     placeholder = {
                         Text(
-                            text = "https://example.com/article\n\nOr type/paste your snippet to analyze here...",
+                            text = stringResource(R.string.manual_add_placeholder),
                             style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                         )
                     },
@@ -353,7 +356,11 @@ fun ManualAddBookmarkDialog(
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text("Architecting cognitive preview...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = stringResource(R.string.manual_add_preview_loading),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
                 previewSummary?.let { summary ->
@@ -365,7 +372,7 @@ fun ManualAddBookmarkDialog(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "INSTANT AI PREVIEW",
+                                text = stringResource(R.string.manual_add_preview_header),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
                             )
                             Text(
@@ -395,7 +402,7 @@ fun ManualAddBookmarkDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "PREVIEW COGNITIVE SUMMARY",
+                            text = stringResource(R.string.manual_add_preview_button),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.secondary)
                         )
                     }
@@ -417,7 +424,7 @@ fun ManualAddBookmarkDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "CANCEL",
+                            text = stringResource(R.string.action_cancel),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -435,7 +442,7 @@ fun ManualAddBookmarkDialog(
                             )
                             .pressBounce {
                                 if (textInput.isBlank()) {
-                                    errorText = "Field cannot be empty"
+                                    errorText = emptyErrorMessage
                                 } else {
                                     onAddBookmark(textInput)
                                     dismiss()
@@ -445,7 +452,7 @@ fun ManualAddBookmarkDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "PROCESS & ADD",
+                            text = stringResource(R.string.manual_add_submit_button),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onPrimary
@@ -478,16 +485,18 @@ fun NotesEditorDialog(
     ) {
                 val dismiss = LocalSlideUpDismiss.current
                 Text(
-                    text = if (existingNote.isNullOrBlank()) "ADD A NOTE" else "EDIT NOTE",
+                    text = stringResource(
+                        if (existingNote.isNullOrBlank()) R.string.notes_add_title else R.string.notes_edit_title
+                    ),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.tertiary,
-                        letterSpacing = 1.sp
+                        letterSpacing = 0.5.sp
                     )
                 )
 
                 Text(
-                    text = "Your private annotation for this entry — thoughts, why you saved it, follow-ups. Stays on this device.",
+                    text = stringResource(R.string.notes_description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     textAlign = TextAlign.Center
@@ -498,7 +507,7 @@ fun NotesEditorDialog(
                     onValueChange = { noteInput = it },
                     placeholder = {
                         Text(
-                            text = "Type your note here…",
+                            text = stringResource(R.string.notes_placeholder),
                             style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                         )
                     },
@@ -530,7 +539,7 @@ fun NotesEditorDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "CANCEL",
+                            text = stringResource(R.string.action_cancel),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -551,7 +560,9 @@ fun NotesEditorDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (noteInput.isBlank() && !existingNote.isNullOrBlank()) "CLEAR" else "SAVE",
+                            text = stringResource(
+                                if (noteInput.isBlank() && !existingNote.isNullOrBlank()) R.string.notes_clear else R.string.notes_save
+                            ),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onTertiary
@@ -613,7 +624,7 @@ fun CurioEmptyState(tier: GlassTier, onActionClick: () -> Unit = {}) {
                 ) {
                     Icon(
                         imageVector = Icons.Default.Bookmarks,
-                        contentDescription = "No bookmarks",
+                        contentDescription = stringResource(R.string.empty_state_icon_cd),
                         modifier = Modifier.size(28.dp),
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -625,15 +636,15 @@ fun CurioEmptyState(tier: GlassTier, onActionClick: () -> Unit = {}) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "YOUR CURIO ARCHIVE IS EMPTY",
+                    text = stringResource(R.string.empty_state_title),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        letterSpacing = 1.sp
+                        letterSpacing = 0.5.sp
                     )
                 )
                 Text(
-                    text = "Sync down recent bookmarks from your X timeline, or manually input text snippets and web links to build your curated, searchable database.",
+                    text = stringResource(R.string.empty_state_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     textAlign = TextAlign.Center,
@@ -654,11 +665,10 @@ fun CurioEmptyState(tier: GlassTier, onActionClick: () -> Unit = {}) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "INITIALIZE RETRIEVAL SYNC",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        letterSpacing = 0.5.sp
+                    text = stringResource(R.string.empty_state_action),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                 )
             }

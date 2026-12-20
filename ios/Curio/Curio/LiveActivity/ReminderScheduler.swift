@@ -5,6 +5,13 @@ import os
 import UIKit
 #endif
 
+/// Simplified notification permission state used to drive contextual reminder prompts.
+enum NotificationAuthorizationStatus: Sendable, Equatable {
+    case authorized
+    case notDetermined
+    case denied
+}
+
 /// Schedules Curio-owned "remind me to read later" notifications in-house.
 ///
 /// Reminders used to be delegated entirely to the companion ChronosFlow app (`ChronosFlowBridge`);
@@ -20,13 +27,32 @@ final class ReminderScheduler: Sendable {
 
     init() {}
 
+    /// Returns the current notification authorization status without prompting the user.
+    func authorizationStatus() async -> NotificationAuthorizationStatus {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return .authorized
+        case .notDetermined:
+            return .notDetermined
+        case .denied:
+            return .denied
+        @unknown default:
+            return .denied
+        }
+    }
+
+    /// Requests notification authorization and returns whether the user granted it.
+    func requestAuthorization() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
     /// Requests notification authorization once (no-op if already asked). Best-effort: a denial just
     /// means reminders (and the Live Activity's alerts) stay silent.
     func requestAuthorizationIfNeeded() async {
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .notDetermined else { return }
-        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        guard await authorizationStatus() == .notDetermined else { return }
+        _ = await requestAuthorization()
     }
 
     /// Schedules a reminder for `bookmarkId` at `atEpochMillis`. A time already in the past fires a

@@ -135,12 +135,12 @@ struct ManualAddBookmarkDialog: View {
 
     var body: some View {
         SlideUpCard(tier: tier, spacing: 16, horizontalAlignment: .center) {
-            Text("ADD SNIPPET OR URL")
+            Text("Add link or note")
                 .font(.system(size: 18, weight: .heavy))
-                .tracking(1.0)
+                .tracking(0.4)
                 .foregroundStyle(colors.primary)
 
-            Text("Enter a URL link or a plain text snippet. You can instantly preview the summary before committing the bookmark database save.")
+            Text("Paste a link or write a note. You can preview a summary before saving it to your library.")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -152,7 +152,7 @@ struct ManualAddBookmarkDialog: View {
                 .padding(8)
                 .overlay(alignment: .topLeading) {
                     if textInput.isEmpty {
-                        Text("https://example.com/article\n\nOr type/paste your snippet to analyze here...")
+                        Text("https://example.com/article\n\nOr paste a note or quote to save…")
                             .font(.system(size: 14, weight: .regular))
                             .foregroundStyle(colors.onSurface.opacity(0.4))
                             .padding(12)
@@ -181,17 +181,17 @@ struct ManualAddBookmarkDialog: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(colors.primary)
-                Text("Architecting cognitive preview...")
+                Text("Generating summary preview…")
                     .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .tracking(0.4)
                     .foregroundStyle(colors.primary)
             }
 
             if let summary = previewSummary {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("INSTANT AI PREVIEW")
+                    Text("Summary preview")
                         .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .tracking(0.4)
                         .foregroundStyle(colors.primary)
                     Text(summary)
                         .font(.system(size: 12, weight: .regular))
@@ -216,7 +216,7 @@ struct ManualAddBookmarkDialog: View {
                         previewSummary = preview
                     }
                 } label: {
-                    Text("PREVIEW COGNITIVE SUMMARY")
+                    Text("Preview summary")
                         .font(.system(size: 14, weight: .heavy))
                         .tracking(0.1)
                         .foregroundStyle(colors.secondary)
@@ -231,7 +231,7 @@ struct ManualAddBookmarkDialog: View {
 
             HStack(spacing: 12) {
                 Button { dismissCard() } label: {
-                    Text("CANCEL")
+                    Text("Cancel")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .frame(maxWidth: .infinity)
@@ -243,13 +243,13 @@ struct ManualAddBookmarkDialog: View {
 
                 Button {
                     if textInput.isBlank {
-                        errorText = "Field cannot be empty"
+                        errorText = "Enter a link or note to save"
                     } else {
                         onAddBookmark(textInput)
                         dismissCard()
                     }
                 } label: {
-                    Text("PROCESS & ADD")
+                    Text("Save bookmark")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onPrimary)
                         .frame(maxWidth: .infinity)
@@ -295,12 +295,12 @@ struct NotesEditorDialog: View {
             spacing: 16,
             horizontalAlignment: .center
         ) {
-            Text(existingIsBlank ? "ADD A NOTE" : "EDIT NOTE")
+            Text(existingIsBlank ? "Add a note" : "Edit note")
                 .font(.system(size: 18, weight: .heavy))
-                .tracking(1.0)
+                .tracking(0.4)
                 .foregroundStyle(colors.tertiary)
 
-            Text("Your private annotation for this entry — thoughts, why you saved it, follow-ups. Stays on this device.")
+            Text("Your private note for this bookmark — thoughts, why you saved it, or follow-ups. Stays on this device.")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -327,7 +327,7 @@ struct NotesEditorDialog: View {
 
             HStack(spacing: 12) {
                 Button { dismissCard() } label: {
-                    Text("CANCEL")
+                    Text("Cancel")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .frame(maxWidth: .infinity)
@@ -342,7 +342,7 @@ struct NotesEditorDialog: View {
                     let trimmed = noteInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     onSave(trimmed.isEmpty ? nil : trimmed)
                 } label: {
-                    Text(noteInput.isBlank && !existingIsBlank ? "CLEAR" : "SAVE")
+                    Text(noteInput.isBlank && !existingIsBlank ? "Clear" : "Save")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onTertiary)
                         .frame(maxWidth: .infinity)
@@ -402,11 +402,11 @@ struct CurioEmptyState: View {
             }
 
             VStack(spacing: 8) {
-                Text("YOUR CURIO ARCHIVE IS EMPTY")
+                Text("No bookmarks yet")
                     .font(.system(size: 18, weight: .heavy))
-                    .tracking(1.0)
+                    .tracking(0.4)
                     .foregroundStyle(colors.onSurface)
-                Text("Sync down recent bookmarks from your X timeline, or manually input text snippets and web links to build your curated, searchable database.")
+                Text("Sync your recent X bookmarks, or add links and notes to start building your searchable library.")
                     .font(.system(size: 12, weight: .regular))
                     .lineSpacing(18 - 12)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
@@ -415,9 +415,9 @@ struct CurioEmptyState: View {
             }
 
             Button(action: onActionClick) {
-                Text("INITIALIZE RETRIEVAL SYNC")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(0.5)
+                Text("Sync X bookmarks")
+                    .font(.system(size: 12, weight: .black))
+                    .tracking(0.3)
                     .foregroundStyle(colors.onPrimary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)

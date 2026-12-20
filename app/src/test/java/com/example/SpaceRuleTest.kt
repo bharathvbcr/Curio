@@ -126,4 +126,28 @@ class SpaceRuleTest {
         assertEquals(SpaceRules.EMPTY, SpaceRules.fromJson("not json"))
         assertTrue(SpaceRules.fromJson("""{"m":"ANY","a":true,"r":[{"f":"BOGUS","o":"EQUALS","v":"x"}]}""").rules.isEmpty())
     }
+
+    @Test
+    fun `source rule matches both friendly display names and legacy enum tokens`() {
+        val hfBookmark = bm(sourceType = SourceType.HUGGING_FACE)
+        val tweetBookmark = bm(sourceType = SourceType.TWEET)
+        val arxivBookmark = bm(sourceType = SourceType.ARXIV)
+
+        // Friendly names work without migration
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "Hugging Face").matches(hfBookmark))
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.CONTAINS, "Hugging Face").matches(hfBookmark))
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "X").matches(tweetBookmark))
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "arXiv").matches(arxivBookmark))
+
+        // Legacy persisted enum values keep matching
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "HUGGING_FACE").matches(hfBookmark))
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "TWEET").matches(tweetBookmark))
+        assertTrue(SpaceRule(RuleField.SOURCE, RuleOp.EQUALS, "ARXIV").matches(arxivBookmark))
+
+        // Friendly "X" matches TWEET only and does not false-positive on ARXIV
+        assertFalse(SpaceRule(RuleField.SOURCE, RuleOp.CONTAINS, "X").matches(arxivBookmark))
+        assertEquals(SourceType.HUGGING_FACE, SpaceRule.parseSourceType("Hugging Face"))
+        assertEquals(SourceType.HUGGING_FACE, SpaceRule.parseSourceType("HUGGING_FACE"))
+        assertEquals(SourceType.TWEET, SpaceRule.parseSourceType("X"))
+    }
 }
