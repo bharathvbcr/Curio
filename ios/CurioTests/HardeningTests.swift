@@ -144,6 +144,109 @@ struct HardeningTests {
         #expect(mirror.deleted.isEmpty)
     }
 
+    @Test("Public vs private IP classification blocks loopback, RFC 1918, link-local, CGNAT, and ULA")
+    func ipClassificationBlocksNonPublicRanges() {
+        let blocked = [
+            "127.0.0.1", "127.255.255.254",
+            "10.0.0.1", "10.255.255.255",
+            "172.16.0.1", "172.31.255.254",
+            "192.168.1.1", "192.168.0.1",
+            "169.254.169.254", "169.254.0.1",
+            "100.64.0.1", "100.127.255.254",
+            "0.0.0.0", "224.0.0.1", "255.255.255.255",
+            "::1", "::", "fc00::1", "fd12:3456::1",
+            "fe80::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1",
+        ]
+        for ip in blocked {
+            #expect(!LinkSweeper.isPublicIPAddress(ip), "Expected \(ip) to be blocked")
+        }
+
+        let allowed = [
+            "93.184.216.34", "8.8.8.8", "1.1.1.1",
+            "100.63.255.255", "100.128.0.1",
+            "172.15.255.255", "172.32.0.1",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ]
+        for ip in allowed {
+            #expect(LinkSweeper.isPublicIPAddress(ip), "Expected \(ip) to be allowed")
+        }
+    }
+
+    @Test("Loopback, private IP, non-HTTP scheme, and private-DNS URLs are blocked without requests")
+    func privateAndNonHttpUrlsBlockedWithoutNetworkHits() async throws {
+        let store = try makeStore()
+        await store.insertBookmarks([
+            bookmark("loopback4", url: "http://127.0.0.1:8080/marker-direct"),
+            bookmark("localhost", url: "http://localhost:8080/marker-localhost"),
+            bookmark("loopback6", url: "http://[::1]:8080/marker-ipv6"),
+            bookmark("rfc1918_10", url: "http://10.0.0.1/internal"),
+            bookmark("rfc1918_192", url: "http://192.168.1.1/admin"),
+            bookmark("imds", url: "http://169.254.169.254/latest/meta-data/"),
+            bookmark("file_scheme", url: "file:///etc/passwd"),
+            bookmark("ftp_scheme", url: "ftp://example.com/archive.tar.gz"),
+            bookmark("dns_private", url: "https://intranet.example/secret"),
+        ])
+
+        let hits = OSAllocatedUnfairLock(initialState: [String]())
+        StubURLProtocol.handler = { request in
+            hits.withLock { $0.append(request.url?.absoluteString ?? "") }
+            return .status(404)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy()
+        let sweeper = LinkSweeper(
+            store: store,
+            cloudMirror: mirror,
+            session: Self.stubbedSession(),
+            hostResolver: { host in
+                host == "intranet.example" ? ["10.0.0.5"] : ["93.184.216.34"]
+            }
+        )
+        await sweeper.runOneCycle()
+
+        #expect(hits.withLock { $0 }.isEmpty, "No HTTP requests should be sent to blocked URLs")
+        let all = await store.getAllBookmarksDirect()
+        #expect(all.count == 9, "Blocked URLs must be preserved, never deleted")
+        #expect(mirror.deleted.isEmpty)
+    }
+
+    @Test("302 redirect to loopback target is blocked and bookmark is preserved")
+    func redirectToLoopbackIsBlocked() async throws {
+        let store = try makeStore()
+        await store.insertBookmarks([
+            bookmark("redir1", url: "https://public.example/start-redirect"),
+        ])
+
+        let hits = OSAllocatedUnfairLock(initialState: [String]())
+        StubURLProtocol.handler = { request in
+            let urlStr = request.url?.absoluteString ?? ""
+            hits.withLock { $0.append(urlStr) }
+            if urlStr.contains("/start-redirect"),
+               let target = URL(string: "http://127.0.0.1:8080/marker-redirect") {
+                return .redirect(302, target)
+            }
+            return .status(404)
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let mirror = MirrorSpy()
+        let sweeper = LinkSweeper(
+            store: store,
+            cloudMirror: mirror,
+            session: Self.stubbedSession(),
+            hostResolver: { _ in ["93.184.216.34"] }
+        )
+        await sweeper.runOneCycle()
+
+        let recordedHits = hits.withLock { $0 }
+        #expect(recordedHits == ["https://public.example/start-redirect"])
+        #expect(!recordedHits.contains { $0.contains("127.0.0.1") || $0.contains("marker-redirect") })
+        let all = await store.getAllBookmarksDirect()
+        #expect(all.contains { $0.id == "redir1" })
+        #expect(mirror.deleted.isEmpty)
+    }
+
     private static func stubbedSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubURLProtocol.self]
@@ -161,6 +264,7 @@ final class StubURLProtocol: URLProtocol {
 
     enum Reply {
         case status(Int)
+        case redirect(Int, URL)
         case fail(URLError) // transport failure
     }
 
@@ -194,6 +298,19 @@ final class StubURLProtocol: URLProtocol {
             )
             client?.urlProtocol(self, didReceive: response!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocolDidFinishLoading(self)
+        case .redirect(let code, let location):
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let response = HTTPURLResponse(
+                url: url, statusCode: code, httpVersion: "HTTP/1.1",
+                headerFields: ["Location": location.absoluteString, "Content-Length": "0"]
+            )
+            var nextRequest = URLRequest(url: location)
+            nextRequest.httpMethod = request.httpMethod
+            client?.urlProtocol(self, wasRedirectedTo: nextRequest, redirectResponse: response!)
             client?.urlProtocolDidFinishLoading(self)
         }
     }
