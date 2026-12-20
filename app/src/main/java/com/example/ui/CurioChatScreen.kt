@@ -415,7 +415,7 @@ internal fun CurioChatScreen(
                 enabled = !isLoading
             )
             Box(modifier = Modifier.fillMaxWidth().glassSurface(tier = tier, shape = RoundedCornerShape(24.dp)).padding(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.TextField(
                         value = textInput,
                         onValueChange = { textInput = it },
@@ -430,7 +430,19 @@ internal fun CurioChatScreen(
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent
                         ),
-                        singleLine = true
+                        minLines = 1,
+                        maxLines = 4,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Send
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onSend = {
+                                if (textInput.isNotBlank() && !isLoading) {
+                                    viewModel.sendChatMessage(textInput)
+                                    textInput = ""
+                                }
+                            }
+                        )
                     )
                     val sendEnabled = textInput.isNotBlank() && !isLoading
                     Box(

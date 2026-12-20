@@ -50,6 +50,7 @@ struct BookmarkFeedView: View {
     var onDismissLoginSuccess: () -> Void = {}
 
     @Environment(\.curioColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // MARK: - Local UI state (Compose `remember { mutableStateOf(...) }`)
 
@@ -62,6 +63,13 @@ struct BookmarkFeedView: View {
     @State private var showModelDialog = false
     /// Two-step bulk-delete arming. Port of `var confirmingBulkDelete by remember { … false }`.
     @State private var confirmingBulkDelete = false
+    /// Collapses secondary header rows (stats, quick filters, space chips) while scrolling down.
+    @State private var isHeaderCollapsed = false
+
+    private struct FeedScrollMetrics: Equatable, Sendable {
+        let offsetY: CGFloat
+        let canCollapse: Bool
+    }
 
     // MARK: - Derived reads (mirror the Kotlin `collectAsState` snapshots)
 
@@ -93,22 +101,41 @@ struct BookmarkFeedView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // The Compose `PullToRefreshBox` → SwiftUI `.refreshable` on the scroll view.
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    headerItem
-                    loginSuccessBanner
-                    byokSetupBanner
-                    syncStatusBanner
-                    analysisErrorBanner
-                    listSection
-                    // `item { Spacer(modifier = Modifier.height(80.dp)) }`.
-                    Spacer().frame(height: 80)
+            VStack(spacing: 0) {
+                headerItem
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+
+                // The Compose `PullToRefreshBox` → SwiftUI `.refreshable` on the scroll view.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        activeSpaceBanner
+                        activeFilterBanner
+                        unifiedStatusBanner
+                        listSection
+                        // Clear LiquidGlassFab + GlassBottomBar cleanly.
+                        Spacer().frame(height: 120)
+                    }
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 16)
-            }
-            .refreshable {
-                viewModel.syncBookmarks(fetchNextPage: false)
+                .onScrollGeometryChange(for: FeedScrollMetrics.self) { geometry in
+                    FeedScrollMetrics(
+                        offsetY: max(0, geometry.contentOffset.y + geometry.contentInsets.top),
+                        canCollapse: geometry.contentSize.height > geometry.containerSize.height + 160
+                    )
+                } action: { oldMetrics, newMetrics in
+                    let delta = newMetrics.offsetY - oldMetrics.offsetY
+                    if newMetrics.offsetY <= 4 {
+                        if isHeaderCollapsed { isHeaderCollapsed = false }
+                    } else if newMetrics.canCollapse && delta > 8 && newMetrics.offsetY > 32 {
+                        if !isHeaderCollapsed { isHeaderCollapsed = true }
+                    } else if delta < -12 {
+                        if isHeaderCollapsed { isHeaderCollapsed = false }
+                    }
+                }
+                .refreshable {
+                    viewModel.syncBookmarks(fetchNextPage: false)
+                }
             }
 
             // Floating bulk operations action bar (overlaid at the bottom).
@@ -124,6 +151,13 @@ struct BookmarkFeedView: View {
                 CurioNotifier.notify(message)
             }
         }
+        .task(id: loginSuccessMessage) {
+            guard let msg = loginSuccessMessage, !msg.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if loginSuccessMessage == msg {
+                onDismissLoginSuccess()
+            }
+        }
         .task(id: viewModel.syncState) {
             if case .success = viewModel.syncState {
                 try? await Task.sleep(for: .seconds(5))
@@ -132,7 +166,11 @@ struct BookmarkFeedView: View {
                 }
             }
         }
-        .animation(CurioMotion.liquid, value: selectedIds.isEmpty)
+        .onChange(of: bookmarks.isEmpty) { _, isEmpty in
+            if isEmpty && isHeaderCollapsed { isHeaderCollapsed = false }
+        }
+        .animation(CurioMotion.resolved(CurioMotion.liquid, reduceMotion: reduceMotion), value: selectedIds.isEmpty)
+        .animation(CurioMotion.resolved(CurioMotion.gentle, reduceMotion: reduceMotion), value: isHeaderCollapsed)
         // Reset the delete-confirm arming whenever the selection changes underneath it.
         // Port of `LaunchedEffect(selectedIds) { confirmingBulkDelete = false }`.
         .onChange(of: selectedIds) { _, _ in
@@ -150,12 +188,15 @@ struct BookmarkFeedView: View {
 
     private var headerItem: some View {
         VStack(alignment: .leading, spacing: 11) {
-            searchRow          // Row 1
-            statControlStrip   // Row 2
-            quickFilterRow     // Row 3
-            spaceChipsRow      // Row 4
-            activeSpaceBanner
-            activeFilterBanner
+            searchRow          // Row 1 (always visible)
+            if !isHeaderCollapsed {
+                VStack(alignment: .leading, spacing: 11) {
+                    statControlStrip   // Row 2
+                    quickFilterRow     // Row 3
+                    spaceChipsRow      // Row 4
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
         }
         // `Modifier.statusBarsPadding().padding(top = 6.dp)` — the status-bar inset is provided by
         // the scroll view's safe area; the explicit top padding is carried.
@@ -592,41 +633,89 @@ struct BookmarkFeedView: View {
     }
 
     // ========================================================================
-    // 0b. BYOK SETUP BANNER — shown until the user saves an xAI key in Settings
+    // CONSOLIDATED STATUS SLOT — at most one banner renders above listSection
+    // Priority: syncError > analysisError > rateLimited > syncLoading >
+    //           syncSuccess > loginSuccess > byokSetup
+    // ========================================================================
+
+    private enum FeedStatusSlot {
+        case syncError
+        case analysisError
+        case rateLimited
+        case syncLoading
+        case syncSuccess
+        case loginSuccess
+        case byokSetup
+    }
+
+    private var hasGlobalAnalysisError: Bool {
+        if case let .error(_, bookmarkId) = viewModel.analysisState {
+            return bookmarkId == nil || !bookmarks.contains(where: { $0.id == bookmarkId })
+        }
+        return false
+    }
+
+    private var activeStatusSlot: FeedStatusSlot? {
+        if case .error = viewModel.syncState { return .syncError }
+        if hasGlobalAnalysisError { return .analysisError }
+        if case .rateLimited = viewModel.syncState { return .rateLimited }
+        if case .loading = viewModel.syncState { return .syncLoading }
+        if case .success = viewModel.syncState { return .syncSuccess }
+        if let msg = loginSuccessMessage, !msg.isEmpty { return .loginSuccess }
+        if !viewModel.xaiKeyConfigured { return .byokSetup }
+        return nil
+    }
+
+    @ViewBuilder
+    private var unifiedStatusBanner: some View {
+        switch activeStatusSlot {
+        case .syncError, .rateLimited, .syncLoading, .syncSuccess:
+            syncStatusBanner
+        case .analysisError:
+            analysisErrorBanner
+        case .loginSuccess:
+            loginSuccessBanner
+        case .byokSetup:
+            byokSetupBanner
+        case nil:
+            EmptyView()
+        }
+    }
+
+    // ========================================================================
+    // 0b. BYOK SETUP NOTICE — compact single-line prompt until an xAI key is saved
     // ========================================================================
 
     @ViewBuilder
     private var byokSetupBanner: some View {
         if !viewModel.xaiKeyConfigured {
-            // NOT a Button: a Button label swallows every tap, which would make the console.x.ai
-            // Markdown link dead (it would route to Settings). A container tap gesture reproduces
-            // the Android `ClickableText` annotation split instead — the link region handles its
-            // own tap (opens the browser); everywhere else bubbles to the gesture → Settings.
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(colors.tertiary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Add your xAI API key to enable AI features")
-                        .font(.system(size: 14, weight: .bold))
+            Button(action: onNavigateToSettings) {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(colors.tertiary)
+                        .accessibilityHidden(true)
+                    Text("Add xAI API key for AI features")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(colors.onSurface)
-                        .multilineTextAlignment(.leading)
-                    Text(.init(
-                        "Auto-tagging, chat, and weekly digests need a key from " +
-                        "[console.x.ai](https://console.x.ai). Tap to set up in Settings."
-                    ))
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(colors.onSurface.opacity(0.65))
-                    .tint(colors.primary)
-                    .multilineTextAlignment(.leading)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text("Set up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(colors.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(colors.primary)
+                        .accessibilityHidden(true)
                 }
-                Spacer(minLength: 0)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassSurface(tier: tier, tint: colors.tertiaryContainer.opacity(0.35))
+                .contentShape(Rectangle())
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onNavigateToSettings)
-            .glassSurface(tier: tier, tint: colors.tertiaryContainer.opacity(0.35))
+            .buttonStyle(.curioPressBounce)
             .accessibilityIdentifier("byok_setup_banner")
         }
     }
@@ -656,15 +745,6 @@ struct BookmarkFeedView: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.25))
-            .task(id: loginSuccessMessage) {
-                // `loginSuccessMessage` is already the non-optional, non-empty value unwrapped by the
-                // enclosing `if let` shorthand at the top of this banner.
-                let msg = loginSuccessMessage
-                try? await Task.sleep(for: .seconds(5))
-                if loginSuccessMessage == msg {
-                    onDismissLoginSuccess()
-                }
-            }
         }
     }
 
