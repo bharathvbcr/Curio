@@ -133,6 +133,7 @@ import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.tappable
 import com.example.ui.theme.bounceScale
+import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.curioAccentBrush
 import com.example.ui.theme.CurioColors
 import coil.compose.AsyncImage
@@ -372,21 +373,27 @@ fun ReaderViewScreen(
 
                     // URL or domain link
                     bookmark.url?.ifBlank { null }?.let { urlString ->
-                        Text(
-                            text = urlString,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
-                            ),
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.tappable {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString))
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    CurioNotifier.notify(context, "Couldn't open link")
-                                }
-                            }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .minTouchTarget(48.dp)
+                                .tappable {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString))
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        CurioNotifier.notify(context, "Couldn't open link")
+                                    }
+                                },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = urlString,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                                ),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))

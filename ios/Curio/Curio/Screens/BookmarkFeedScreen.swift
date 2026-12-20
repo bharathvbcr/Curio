@@ -219,6 +219,7 @@ struct BookmarkFeedView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(colors.onSurface.opacity(0.5))
                             .frame(width: 18, height: 18)
+                            .minTouchTarget(44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear raw query")
@@ -650,10 +651,12 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.25))
             .task(id: loginSuccessMessage) {
@@ -701,10 +704,12 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.primaryContainer.opacity(0.2))
 
@@ -737,6 +742,7 @@ struct BookmarkFeedView: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(colors.primary)
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Retry sync")
@@ -746,11 +752,13 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.errorContainer.opacity(0.15))
 
@@ -778,11 +786,13 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassSurface(tier: tier, tint: colors.errorContainer.opacity(0.15))
             }

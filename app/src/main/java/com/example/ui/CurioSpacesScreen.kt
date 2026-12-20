@@ -93,6 +93,7 @@ import com.example.domain.model.SpaceRules
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.glassSurface
+import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.CurioColors
 
@@ -669,16 +670,20 @@ private fun SpaceRulesEditor(
                         rules[index] = rule.copy(op = op)
                     }
                     Box(modifier = Modifier.weight(1f))
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "Remove rule",
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                    Box(
                         modifier = Modifier
-                            .size(20.dp)
+                            .minTouchTarget(48.dp)
                             .clip(CircleShape)
-                            .pressBounce { rules.removeAt(index) }
-                            .padding(2.dp)
-                    )
+                            .pressBounce { rules.removeAt(index) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Remove rule",
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 androidx.compose.material3.OutlinedTextField(
                     value = rule.value,
