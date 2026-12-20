@@ -36,6 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -48,6 +53,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.motionSpec
+import com.example.ui.theme.rememberFocusOnlyIndication
 import com.example.ui.theme.tappable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -173,6 +179,17 @@ internal fun SwipeRevealActions(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                if (revealProgress > 0.05f && event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                    scope.launch {
+                        offsetX.animateTo(0f, settleSpec)
+                        onRevealChange(false)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             .then(
                 if (gesturesEnabled) {
                     Modifier.draggable(
@@ -295,9 +312,11 @@ internal fun SwipeRevealActions(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
+                        .semantics { contentDescription = "Close swipe actions" }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                            indication = rememberFocusOnlyIndication(shape = RoundedCornerShape(22.dp)),
+                            role = Role.Button,
                             onClick = {
                                 scope.launch {
                                     offsetX.animateTo(0f, settleSpec)

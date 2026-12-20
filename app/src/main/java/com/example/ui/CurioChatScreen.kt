@@ -112,6 +112,7 @@ import com.example.MainActivity
 import com.example.domain.model.AuthState
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
+import com.example.ui.components.CurioGlassButton
 import com.example.ui.components.GlassBottomBar
 import com.example.ui.components.GlassNavigationItem
 import com.example.ui.components.GlassScaffold
@@ -261,8 +262,12 @@ internal fun CurioChatScreen(
                             Text("Connect your xAI key", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black), textAlign = TextAlign.Center)
                             Text("Add your API key in Settings to chat with Grok about your saved research.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
                             Spacer(Modifier.height(16.dp))
-                            Box(
-                                modifier = Modifier.glassSurface(tier = tier, shape = RoundedCornerShape(16.dp)).pressBounce(onClick = onNavigateToSettings).padding(horizontal = 20.dp, vertical = 12.dp)
+                            CurioGlassButton(
+                                onClick = onNavigateToSettings,
+                                tier = tier,
+                                shape = RoundedCornerShape(16.dp),
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp)
                             ) {
                                 Text("OPEN SETTINGS", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.primary)
                             }
@@ -271,8 +276,12 @@ internal fun CurioChatScreen(
                             Text("Your index is empty", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black), textAlign = TextAlign.Center)
                             Text("Sync bookmarks from X first, then ask Curio to summarize or explore them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
                             Spacer(Modifier.height(16.dp))
-                            Box(
-                                modifier = Modifier.glassSurface(tier = tier, shape = RoundedCornerShape(16.dp)).pressBounce(onClick = onNavigateToBookmarks).padding(horizontal = 20.dp, vertical = 12.dp)
+                            CurioGlassButton(
+                                onClick = onNavigateToBookmarks,
+                                tier = tier,
+                                shape = RoundedCornerShape(16.dp),
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp)
                             ) {
                                 Text("GO TO BOOKMARKS", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.primary)
                             }

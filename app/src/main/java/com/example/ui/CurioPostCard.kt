@@ -139,6 +139,7 @@ import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
 import com.example.domain.model.CategorySpaces
 import com.example.domain.model.SourceType
+import com.example.ui.components.CurioGlassSurface
 import com.example.ui.components.GlassBottomBar
 import com.example.ui.components.GlassNavigationItem
 import com.example.ui.components.GlassScaffold
@@ -153,6 +154,7 @@ import com.example.ui.theme.rememberGlassTier
 import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
+import com.example.ui.theme.rememberFocusOnlyIndication
 import com.example.ui.theme.rememberReduceMotion
 import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.tappable
@@ -257,9 +259,6 @@ internal fun CurioPostCard(
         }
     }
 
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.975f else 1f, CurioMotion.snappy(), label = "cardPressScale")
     val chevronRotation by animateFloatAsState(if (isExpanded) 180f else 0f, CurioMotion.liquid(), label = "chevronRot")
 
     // The Space a bookmark is filed in drives its accent + footer pill; categories now seed Spaces
@@ -278,27 +277,21 @@ internal fun CurioPostCard(
     // Permalink back to the original X post (null for manual/non-tweet entries).
     val tweetLink = tweetUrl(bookmark)
 
-    Box(
+    CurioGlassSurface(
+        tier = tier,
+        shape = RoundedCornerShape(22.dp),
+        tint = when {
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            bookmark.isAnalyzed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f)
+            else -> null
+        },
+        borderColor = if (isSelected) MaterialTheme.colorScheme.primary else null,
+        pressedScale = 0.975f,
+        haptic = false,
+        onLongClick = { if (inSelectionMode) onToggleSelect() else showOptions = true },
+        onClick = { if (inSelectionMode) onToggleSelect() else isExpanded = !isExpanded },
         modifier = Modifier
             .fillMaxWidth()
-            .scale(pressScale)
-            .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onLongClick = { if (inSelectionMode) onToggleSelect() else showOptions = true },
-                onClick = { if (inSelectionMode) onToggleSelect() else isExpanded = !isExpanded }
-            )
-            .glassSurface(
-                tier = tier,
-                shape = RoundedCornerShape(22.dp),
-                tint = when {
-                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    bookmark.isAnalyzed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f)
-                    else -> null
-                },
-                borderColor = if (isSelected) MaterialTheme.colorScheme.primary else null
-            )
             .testTag("bookmark_card_${bookmark.id}")
     ) {
         // Category accent edge — a vivid left stripe that makes categories scannable.
@@ -336,7 +329,7 @@ internal fun CurioPostCard(
                             .toggleable(
                                 value = isSelected,
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                                indication = rememberFocusOnlyIndication(shape = CircleShape),
                                 role = Role.Checkbox,
                                 onValueChange = { onToggleSelect() }
                             )
