@@ -114,6 +114,7 @@ targets:
       - path: ../ios/CurioTests/SemanticOrganizerTests.swift
       - path: ../ios/CurioTests/SpaceRuleTests.swift
       - path: ../ios/CurioTests/VectorSearchTests.swift
+      - path: ../ios/CurioTests/VectorSearchActorTests.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.curio.mac.tests
