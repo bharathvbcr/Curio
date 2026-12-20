@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 interface BookmarkRepository {
     fun getBookmarksFlow(userId: String): Flow<List<Bookmark>>
     suspend fun getBookmarkById(id: String): Bookmark?
+    suspend fun getBookmarkById(id: String, userId: String): Bookmark?
     /** Searches bookmarks by keyword across text, title, summary, and OCR content for [userId].
      *  Returns all bookmarks ordered newest-first when [query] is blank. */
     suspend fun searchBookmarks(userId: String, query: String): List<Bookmark>
@@ -65,9 +66,11 @@ interface BookmarkRepository {
 
     // Phase 12: personal curation
     suspend fun setFavorite(id: String, isFavorite: Boolean)
+    suspend fun setFavorite(id: String, userId: String, isFavorite: Boolean)
     suspend fun setSavedForLater(id: String, isSavedForLater: Boolean)
     /** Sets (or clears, when [notes] is null/blank) the user's personal note on an entry. Local-only. */
     suspend fun updateNotes(id: String, notes: String?)
+    suspend fun updateNotes(id: String, userId: String, notes: String?)
 
     // Spaces: user-created collections
     fun getSpacesFlow(userId: String): Flow<List<Space>>

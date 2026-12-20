@@ -293,6 +293,50 @@ struct AgentAPITests {
         #expect(result.contains("research"))
     }
 
+    @Test("curio://research resource enforces signed-in user ownership and rejects legacy unowned cards")
+    func researchResourceOwnership() async throws {
+        let library = FakeAgentLibrary()
+        library.userId = "user-A"
+        library.allowWrites = true
+        let api = LibraryAgentAPI(library: library, synthesizer: ScriptedSynthesizer(briefToReturn: ResearchBrief(answer: "", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "")), privateContextBudget: 1_500)
+
+        let savedJSON = await api.call(tool: "save_research", argumentsJSON: "{\"question\":\"What is RLHF?\",\"answer\":\"Reinforcement learning from human feedback.\",\"ids\":[]}")
+        let savedEnvelope = try #require(JSONSerialization.jsonObject(with: Data(savedJSON.utf8)) as? [String: Any])
+        #expect(savedEnvelope["ok"] as? Bool == true)
+        let card = try #require(library.saved.first)
+        #expect(card.userId == "user-A")
+
+        // Owner can read the saved research card.
+        let ownerRead = await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}")
+        let ownerEnvelope = try #require(JSONSerialization.jsonObject(with: Data(ownerRead.utf8)) as? [String: Any])
+        #expect(ownerEnvelope["ok"] as? Bool == true)
+        #expect((ownerEnvelope["payload"] as? String)?.contains("Reinforcement learning from human feedback.") == true)
+
+        // Signed-out caller receives not_signed_in.
+        library.userId = nil
+        let signedOutRead = await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}")
+        let signedOutEnvelope = try #require(JSONSerialization.jsonObject(with: Data(signedOutRead.utf8)) as? [String: Any])
+        #expect(signedOutEnvelope["ok"] as? Bool == false)
+        #expect(signedOutEnvelope["code"] as? String == AgentFailure.notSignedIn.rawValue)
+
+        // Cross-account caller receives not_found.
+        library.userId = "user-B"
+        let crossAccountRead = await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/\(card.id)\"}")
+        let crossAccountEnvelope = try #require(JSONSerialization.jsonObject(with: Data(crossAccountRead.utf8)) as? [String: Any])
+        #expect(crossAccountEnvelope["ok"] as? Bool == false)
+        #expect(crossAccountEnvelope["code"] as? String == AgentFailure.notFound.rawValue)
+
+        // Legacy saved JSON without userId decodes safely with userId == nil and is not exposed cross-account.
+        let legacyJSON = #"{"id":"research_legacy","question":"Legacy?","brief":{"answer":"Old answer","claimBookmarkIds":[],"caveats":"","readingList":[],"citationURLs":[],"tier":"saved"},"createdAt":1}"#
+        let legacyCard = try JSONDecoder().decode(ResearchCard.self, from: Data(legacyJSON.utf8))
+        #expect(legacyCard.userId == nil)
+        library.saved.append(legacyCard)
+        let legacyRead = await api.call(tool: "read_resource", argumentsJSON: "{\"uri\":\"curio://research/research_legacy\"}")
+        let legacyEnvelope = try #require(JSONSerialization.jsonObject(with: Data(legacyRead.utf8)) as? [String: Any])
+        #expect(legacyEnvelope["ok"] as? Bool == false)
+        #expect(legacyEnvelope["code"] as? String == AgentFailure.notFound.rawValue)
+    }
+
     @Test("live sources turn on xAI web search")
     func liveSourcesEnableSearch() {
         let on = CurioResearchSynthesizer.chatParts(question: "diffusion", bookmarks: [], sources: ["library", "web"])

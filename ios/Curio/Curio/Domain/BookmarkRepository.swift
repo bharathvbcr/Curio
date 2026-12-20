@@ -23,6 +23,8 @@ protocol BookmarkRepository: Sendable {
 
     func getBookmarkById(id: String) async -> Bookmark?
 
+    func getBookmarkById(id: String, userId: String) async -> Bookmark?
+
     /// Searches bookmarks by keyword across text, title, summary, and OCR content for `userId`.
     /// Returns all bookmarks ordered newest-first when `query` is blank.
     func searchBookmarks(userId: String, query: String) async -> [Bookmark]
@@ -104,11 +106,15 @@ protocol BookmarkRepository: Sendable {
 
     func setFavorite(id: String, isFavorite: Bool) async
 
+    func setFavorite(id: String, userId: String, isFavorite: Bool) async
+
     func setSavedForLater(id: String, isSavedForLater: Bool) async
 
     /// Sets (or clears, when `notes` is nil/blank) the user's personal note. Local-only (never
     /// mirrored to cloud — CONVENTIONS Repository cross-cutting).
     func updateNotes(id: String, notes: String?) async
+
+    func updateNotes(id: String, userId: String, notes: String?) async
 
     // MARK: Spaces — user-created collections
 

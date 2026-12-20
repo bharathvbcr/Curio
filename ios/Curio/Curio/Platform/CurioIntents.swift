@@ -19,12 +19,10 @@ import AppIntents
 //     registered once at launch via `AppDependencyManager.shared.add { … }` in `CurioApp.init`.
 //
 // PORTED SEMANTICS (faithful to `CurioFunctions.kt`, CONVENTIONS §9):
-//   - **Signed-in gate** (`requireUserId()`): every function that needs a user reads the current X
-//     userId and throws a `LocalizedError` with the EXACT Android message
-//     ("Not signed in. Open the Curio app and sign in with X to use these functions.") when absent.
-//     `searchBookmarks`/`addBookmark`/`getBookmarkDetail` gate on it (matching current Android);
-//     `addNoteToBookmark`/`toggleFavorite`/`exportCitation` operate on a `bookmarkId` and do NOT
-//     call `requireUserId()` — that distinction is preserved.
+//   - **Signed-in gate** (`requireUserId()`): every intent reads the current X userId and throws a
+//     `LocalizedError` with the EXACT Android message ("Not signed in. Open the Curio app and sign
+//     in with X to use these functions.") when absent, and verifies `bookmark.userId == userId`
+//     before reading, mutating, exporting, or forwarding any bookmark by ID.
 //   - **Agent-write gate** (`requireAgentWritesAllowed`): Android replaced its old caller allowlist
 //     with a user-controlled Settings toggle ("Allow assistants to modify my bookmarks", persisted in
 //     `TokenStore`), because the platform does not expose the calling package to function code. The
@@ -276,10 +274,12 @@ struct GetBookmarkDetailIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkDetail?> {
-        // Android: `requireUserId()` (signed-in gate; the returned id itself is unused here).
-        _ = try await requireUserId(tokenStore)
-        let detail = await bookmarkRepository.getBookmarkById(id: bookmarkId).map { BookmarkDetail.from($0) }
-        return .result(value: detail)
+        let userId = try await requireUserId(tokenStore)
+        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              bookmark.userId == userId else {
+            return .result(value: nil)
+        }
+        return .result(value: BookmarkDetail.from(bookmark))
     }
 }
 
@@ -324,14 +324,16 @@ struct AddNoteToBookmarkIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkSummary?> {
+        let userId = try await requireUserId(tokenStore)
         try await requireAgentWritesAllowed(tokenStore)
-        // Android: `val stored = getBookmarkById(bookmarkId) ?: return@withContext null`.
-        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        // Android: `val stored = getBookmarkById(bookmarkId, userId) ?: return@withContext null`.
+        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              stored.userId == userId else {
             return .result(value: nil)
         }
         // `note.takeIf { it.isNotBlank() }` — blank (whitespace-only) clears to nil.
         let cleaned = note.isBlankNote ? nil : note
-        await bookmarkRepository.updateNotes(id: bookmarkId, notes: cleaned)
+        await bookmarkRepository.updateNotes(id: bookmarkId, userId: userId, notes: cleaned)
         // `stored.copy(notes = cleaned).toSummary()` — note is not part of the summary projection, but
         // the copy is faithfully reproduced so any future summary field derived from notes stays correct.
         let updated = stored.copyingNotes(cleaned)
@@ -379,11 +381,13 @@ struct ToggleFavoriteIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<BookmarkSummary?> {
+        let userId = try await requireUserId(tokenStore)
         try await requireAgentWritesAllowed(tokenStore)
-        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let stored = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              stored.userId == userId else {
             return .result(value: nil)
         }
-        await bookmarkRepository.setFavorite(id: bookmarkId, isFavorite: favorite)
+        await bookmarkRepository.setFavorite(id: bookmarkId, userId: userId, isFavorite: favorite)
         // `stored.copy(isFavorite = favorite).toSummary()`.
         let updated = stored.copyingFavorite(favorite)
         return .result(value: BookmarkSummary.from(updated))
@@ -419,12 +423,15 @@ struct ExportCitationIntent: AppIntent {
     var bookmarkId: String
 
     @Dependency private var bookmarkRepository: any BookmarkRepository
+    @Dependency private var tokenStore: TokenStore
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
-        // Android: `val bookmark = getBookmarkById(bookmarkId) ?: return@withContext null;
+        let userId = try await requireUserId(tokenStore)
+        // Android: `val bookmark = getBookmarkById(bookmarkId, userId) ?: return@withContext null;
         //           BibtexExporter.toBibtex(bookmark)`.
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              bookmark.userId == userId else {
             return .result(value: nil)
         }
         return .result(value: BibtexExporter.toBibtex(bookmark))
@@ -500,9 +507,11 @@ struct RemindToReadLaterIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
+        let userId = try await requireUserId(tokenStore)
         try await requireAgentWritesAllowed(tokenStore)
         try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              bookmark.userId == userId else {
             return .result(value: nil)
         }
         guard let url = chronosBestUrl(bookmark) else {
@@ -564,9 +573,11 @@ struct CaptureToChronosInboxIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
+        let userId = try await requireUserId(tokenStore)
         try await requireAgentWritesAllowed(tokenStore)
         try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              bookmark.userId == userId else {
             return .result(value: nil)
         }
         // Android: `listOfNotNull(bestTitle, bestUrl ?: text).distinct().joinToString("\n").ifBlank { text }`.
@@ -620,9 +631,11 @@ struct CreateChronosTaskIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String?> {
+        let userId = try await requireUserId(tokenStore)
         try await requireAgentWritesAllowed(tokenStore)
         try requireChronosFlow()
-        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId) else {
+        guard let bookmark = await bookmarkRepository.getBookmarkById(id: bookmarkId, userId: userId),
+              bookmark.userId == userId else {
             return .result(value: nil)
         }
         // Android: `title?.trim()?.takeIf { it.isNotEmpty() } ?: bestTitle() ?: text.take(80)`.
@@ -665,11 +678,14 @@ struct BookmarkSummaryQuery: EntityStringQuery {
 
     @Dependency private var bookmarkRepository: any BookmarkRepository
 
-    /// Resolve by exact `id` (`EntityQuery` requirement). Skips ids with no stored bookmark.
+    /// Resolve by exact `id` (`EntityQuery` requirement). Scoped to the signed-in user; returns empty
+    /// when signed out and skips ids not owned by the active user.
     func entities(for identifiers: [BookmarkSummary.ID]) async throws -> [BookmarkSummary] {
+        guard let userId = await tokenStore.getUserId() else { return [] }
         var found: [BookmarkSummary] = []
         for id in identifiers {
-            if let bookmark = await bookmarkRepository.getBookmarkById(id: id) {
+            if let bookmark = await bookmarkRepository.getBookmarkById(id: id, userId: userId),
+               bookmark.userId == userId {
                 found.append(BookmarkSummary.from(bookmark))
             }
         }
@@ -694,9 +710,11 @@ struct BookmarkDetailQuery: EntityStringQuery {
     @Dependency private var bookmarkRepository: any BookmarkRepository
 
     func entities(for identifiers: [BookmarkDetail.ID]) async throws -> [BookmarkDetail] {
+        guard let userId = await tokenStore.getUserId() else { return [] }
         var found: [BookmarkDetail] = []
         for id in identifiers {
-            if let bookmark = await bookmarkRepository.getBookmarkById(id: id) {
+            if let bookmark = await bookmarkRepository.getBookmarkById(id: id, userId: userId),
+               bookmark.userId == userId {
                 found.append(BookmarkDetail.from(bookmark))
             }
         }

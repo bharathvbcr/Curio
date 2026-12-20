@@ -210,6 +210,10 @@ class BookmarkRepositoryImpl(
         dao.getBookmarkById(id)?.toDomain()
     }
 
+    override suspend fun getBookmarkById(id: String, userId: String): Bookmark? = withContext(Dispatchers.IO) {
+        dao.getBookmarkById(id, userId)?.toDomain()
+    }
+
     override suspend fun searchBookmarks(userId: String, query: String): List<Bookmark> =
         withContext(Dispatchers.IO) {
             val entities = if (query.isBlank()) {
@@ -610,6 +614,13 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
+    override suspend fun setFavorite(id: String, userId: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        if (dao.updateFavorite(id, userId, isFavorite) > 0) {
+            mirrorToCloud(id)
+        }
+        Unit
+    }
+
     override suspend fun setSavedForLater(id: String, isSavedForLater: Boolean) = withContext(Dispatchers.IO) {
         dao.updateSavedForLater(id, isSavedForLater)
         mirrorToCloud(id)
@@ -619,6 +630,13 @@ class BookmarkRepositoryImpl(
     override suspend fun updateNotes(id: String, notes: String?) = withContext(Dispatchers.IO) {
         // Blank in → cleared (null) so an empty editor removes the note rather than storing "".
         dao.updateNotes(id, notes?.trim()?.takeIf { it.isNotEmpty() })
+        // Local-only annotation — intentionally not mirrored to the cloud.
+        Unit
+    }
+
+    override suspend fun updateNotes(id: String, userId: String, notes: String?) = withContext(Dispatchers.IO) {
+        // Blank in → cleared (null) so an empty editor removes the note rather than storing "".
+        dao.updateNotes(id, userId, notes?.trim()?.takeIf { it.isNotEmpty() })
         // Local-only annotation — intentionally not mirrored to the cloud.
         Unit
     }

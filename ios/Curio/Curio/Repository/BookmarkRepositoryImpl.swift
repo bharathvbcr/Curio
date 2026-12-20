@@ -140,6 +140,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         await store.getBookmarkById(id: id)
     }
 
+    func getBookmarkById(id: String, userId: String) async -> Bookmark? {
+        await store.getBookmarkById(id: id, userId: userId)
+    }
+
     /// Searches across text/title/summary/OCR for `userId`. Blank query ⇒ all bookmarks newest-first
     /// (the store treats blank as "all", matching the Kotlin `if (query.isBlank()) getBookmarks else
     /// search`). Plain `suspend` (no `Result`) ⇒ `async` (no throws).
@@ -575,6 +579,13 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(forBookmarkId: id)
     }
 
+    func setFavorite(id: String, userId: String, isFavorite: Bool) async {
+        guard await store.getBookmarkById(id: id, userId: userId) != nil else { return }
+        await store.updateFavorite(id: id, userId: userId, isFavorite: isFavorite)
+        mirrorToCloud(id)
+        notifyChange(userId: userId)
+    }
+
     func setSavedForLater(id: String, isSavedForLater: Bool) async {
         await store.updateSavedForLater(id: id, isSavedForLater: isSavedForLater)
         mirrorToCloud(id)
@@ -589,6 +600,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
         await store.updateNotes(id: id, notes: normalized)
         notifyChange(forBookmarkId: id)
+    }
+
+    func updateNotes(id: String, userId: String, notes: String?) async {
+        guard await store.getBookmarkById(id: id, userId: userId) != nil else { return }
+        // Blank in → cleared (nil) so an empty editor removes the note rather than storing "".
+        let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        await store.updateNotes(id: id, userId: userId, notes: normalized)
+        notifyChange(userId: userId)
     }
 
     // MARK: - Spaces

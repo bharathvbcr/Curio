@@ -14,6 +14,7 @@ struct ResearchCard: Sendable, Equatable, Codable {
     var question: String
     var brief: ResearchBrief
     var createdAt: Int64
+    var userId: String? = nil
 }
 
 /// Decisions that do not need the database. Tests lock these so a missing embedding index cannot
@@ -423,6 +424,7 @@ struct LibraryAgentAPI: Sendable {
 
     private func saveResearch(question: String, answer: String, ids: [String]) async -> AgentToolResult {
         if let denied = await requireWrites() { return denied }
+        guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
         guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure(.invalidArguments, payload: "answer is empty")
         }
@@ -430,7 +432,7 @@ struct LibraryAgentAPI: Sendable {
             return .failure(.invalidArguments, payload: "question or answer is too long")
         }
         let brief = ResearchBrief(answer: answer, claimBookmarkIds: ids, caveats: "", readingList: [], citationURLs: [], tier: "saved")
-        let card = ResearchCard(id: "research_\(UUID().uuidString)", question: question, brief: brief, createdAt: Int64(Date().timeIntervalSince1970 * 1000))
+        let card = ResearchCard(id: "research_\(UUID().uuidString)", question: question, brief: brief, createdAt: Int64(Date().timeIntervalSince1970 * 1000), userId: userId)
         do {
             try await library.saveResearch(card)
             return .success(card.jsonText())
@@ -469,8 +471,11 @@ struct LibraryAgentAPI: Sendable {
             return await listSpace(id: String(uri.dropFirst("curio://space/".count)))
         }
         if uri.hasPrefix("curio://research/") {
-            let id = String(uri.dropFirst("curio://research/".count))
-            guard let card = await library.researchCard(id: id) else { return .failure(.notFound, payload: "not_found") }
+            guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
+            let id = String(uri.dropFirst("curio://research/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, let card = await library.researchCard(id: id), card.userId == userId else {
+                return .failure(.notFound, payload: "not_found")
+            }
             return .success(card.jsonText())
         }
         return .failure(.unknownTool, payload: uri)

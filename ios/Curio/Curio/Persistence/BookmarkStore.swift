@@ -122,6 +122,11 @@ actor BookmarkStore {
         firstModel(id: id)?.toDomain()
     }
 
+    /// `SELECT * FROM bookmarks WHERE id = ? AND userId = ?` (single, user-scoped).
+    func getBookmarkById(id: String, userId: String) -> Bookmark? {
+        firstModel(id: id, userId: userId)?.toDomain()
+    }
+
     /// `SELECT * … WHERE sourceId = ? AND userId = ? LIMIT 1`.
     func getBookmarkBySourceId(sourceId: String, userId: String) -> Bookmark? {
         var descriptor = FetchDescriptor<BookmarkModel>(
@@ -437,6 +442,13 @@ actor BookmarkStore {
         try? modelContext.save()
     }
 
+    /// `UPDATE … SET isFavorite WHERE id = ? AND userId = ?`.
+    func updateFavorite(id: String, userId: String, isFavorite: Bool) {
+        guard let row = firstModel(id: id, userId: userId) else { return }
+        row.isFavorite = isFavorite
+        try? modelContext.save()
+    }
+
     /// `UPDATE … SET isSavedForLater WHERE id = ?`.
     func updateSavedForLater(id: String, isSavedForLater: Bool) {
         guard let row = firstModel(id: id) else { return }
@@ -451,12 +463,28 @@ actor BookmarkStore {
         try? modelContext.save()
     }
 
+    /// `UPDATE … SET notes WHERE id = ? AND userId = ?` (local-only; nil/blank clears at the repository boundary).
+    func updateNotes(id: String, userId: String, notes: String?) {
+        guard let row = firstModel(id: id, userId: userId) else { return }
+        row.notes = notes
+        try? modelContext.save()
+    }
+
     // MARK: - Private helpers
 
     /// Fetches the single model with the given unique `id` (nil when absent).
     private func firstModel(id: String) -> BookmarkModel? {
         var descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.id == id }
+        )
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    /// Fetches the single model with the given unique `id` owned by `userId` (nil when absent or owned by another user).
+    private func firstModel(id: String, userId: String) -> BookmarkModel? {
+        var descriptor = FetchDescriptor<BookmarkModel>(
+            predicate: #Predicate { $0.id == id && $0.userId == userId }
         )
         descriptor.fetchLimit = 1
         return try? modelContext.fetch(descriptor).first
