@@ -155,6 +155,8 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import java.text.SimpleDateFormat
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Compact relative timestamp, X-style ("now", "5m", "3h", "2d", then date). */
 internal fun relativeTime(epochMs: Long): String {
@@ -277,29 +279,20 @@ internal fun shareBookmark(context: android.content.Context, text: String, notif
 }
 
 internal fun exportBackupJson(bookmarks: List<Bookmark>): String {
-    val s = java.lang.StringBuilder()
-    s.append("[\n")
-    bookmarks.forEachIndexed { i, b ->
-        val cleanText = b.text.replace("\"", "\\\"").replace("\n", " ")
-        val cleanOcr = (b.ocrText ?: "").replace("\"", "\\\"").replace("\n", " ")
-        val cleanSummary = (b.summary ?: "").replace("\"", "\\\"").replace("\n", " ")
-        val cleanCategory = b.category ?: ""
-        val tagsJoined = b.tags.joinToString(",") { "\"$it\"" }
-
-        s.append("  {\n")
-        s.append("    \"id\": \"${b.id}\",\n")
-        s.append("    \"text\": \"$cleanText\",\n")
-        s.append("    \"createdAt\": ${b.createdAt},\n")
-        s.append("    \"ocrText\": \"$cleanOcr\",\n")
-        s.append("    \"summary\": \"$cleanSummary\",\n")
-        s.append("    \"category\": \"$cleanCategory\",\n")
-        s.append("    \"tags\": [$tagsJoined]\n")
-        s.append("  }")
-        if (i < bookmarks.size - 1) s.append(",")
-        s.append("\n")
+    val array = JSONArray()
+    bookmarks.forEach { b ->
+        val obj = JSONObject().apply {
+            put("id", b.id)
+            put("text", b.text)
+            put("createdAt", b.createdAt)
+            put("ocrText", b.ocrText ?: "")
+            put("summary", b.summary ?: "")
+            put("category", b.category ?: "")
+            put("tags", JSONArray().apply { b.tags.forEach { put(it) } })
+        }
+        array.put(obj)
     }
-    s.append("]")
-    return s.toString()
+    return array.toString(2)
 }
 
 internal fun exportBackupCsv(bookmarks: List<Bookmark>): String {

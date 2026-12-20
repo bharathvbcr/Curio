@@ -24,7 +24,7 @@
 //    `UIApplication.open`; Toasts are dropped at this layer (the call sites surface a transient
 //    SwiftUI overlay per CONVENTIONS §"Clipboard / Share / Open URL"). The functions return a
 //    `Bool`/optional where the Kotlin signalled success via a Toast so callers can drive the
-//    overlay. Exact backup byte-formats (`exportBackupJson`/`exportBackupCsv`) are preserved.
+//    overlay. Backup exports use standard JSON (`exportBackupJson`) and byte-faithful CSV (`exportBackupCsv`).
 //
 
 import Foundation
@@ -316,41 +316,41 @@ enum CurioFormat {
     }
     #endif
 
-    // MARK: - Backup exports (byte-faithful)
+    // MARK: - Backup exports
 
-    /// Exports the library as a hand-rolled JSON array. **Byte-faithful** port of
-    /// `exportBackupJson(bookmarks)` (CONVENTIONS §10 export byte-fidelity).
-    ///
-    /// The escaping is exactly the Kotlin's: `"` → `\"`, newlines → space, for text/ocr/summary;
-    /// `category` is emitted raw (empty string when nil); tags are quoted and comma-joined. The
-    /// whitespace/indentation/trailing-comma layout is preserved character-for-character.
+    private struct BackupBookmarkDTO: Encodable, Sendable {
+        let id: String
+        let text: String
+        let createdAt: Int64
+        let ocrText: String
+        let summary: String
+        let category: String
+        let tags: [String]
+    }
+
+    /// Exports the library as an RFC 8259-compliant pretty-printed JSON array matching
+    /// Android's `exportBackupJson(bookmarks)` schema (`id`, `text`, `createdAt`, `ocrText`,
+    /// `summary`, `category`, `tags`). Nil `ocrText`, `summary`, and `category` default to
+    /// empty strings (`""`), and empty `tags` serialize as `[]`.
     static func exportBackupJson(_ bookmarks: [Bookmark]) -> String {
-        var s = ""
-        s.append("[\n")
-        for (i, b) in bookmarks.enumerated() {
-            let cleanText = b.text.replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanOcr = (b.ocrText ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanSummary = (b.summary ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: " ")
-            let cleanCategory = b.category ?? ""
-            let tagsJoined = b.tags.map { "\"\($0)\"" }.joined(separator: ",")
-
-            s.append("  {\n")
-            s.append("    \"id\": \"\(b.id)\",\n")
-            s.append("    \"text\": \"\(cleanText)\",\n")
-            s.append("    \"createdAt\": \(b.createdAt),\n")
-            s.append("    \"ocrText\": \"\(cleanOcr)\",\n")
-            s.append("    \"summary\": \"\(cleanSummary)\",\n")
-            s.append("    \"category\": \"\(cleanCategory)\",\n")
-            s.append("    \"tags\": [\(tagsJoined)]\n")
-            s.append("  }")
-            if i < bookmarks.count - 1 { s.append(",") }
-            s.append("\n")
+        let dtos = bookmarks.map { b in
+            BackupBookmarkDTO(
+                id: b.id,
+                text: b.text,
+                createdAt: b.createdAt,
+                ocrText: b.ocrText ?? "",
+                summary: b.summary ?? "",
+                category: b.category ?? "",
+                tags: b.tags
+            )
         }
-        s.append("]")
-        return s
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        guard let data = try? encoder.encode(dtos),
+              let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
     }
 
     /// Exports the library as CSV. **Byte-faithful** port of `exportBackupCsv(bookmarks)`.
