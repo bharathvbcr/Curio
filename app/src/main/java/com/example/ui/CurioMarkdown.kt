@@ -36,6 +36,9 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.net.URI
+import java.net.URISyntaxException
+import java.util.Locale
 
 /**
  * Lightweight markdown renderer for AI-generated copy (deep analysis, chat).
@@ -216,7 +219,11 @@ private fun parseInline(text: String, accent: Color, codeColor: Color): Annotate
                     if (urlEnd != -1) {
                         val label = text.substring(i + 1, close)
                         val url = text.substring(open + 1, urlEnd).trim()
-                        withLink(LinkAnnotation.Url(url, linkStyles)) { append(label) }
+                        if (isSafeMarkdownUrl(url)) {
+                            withLink(LinkAnnotation.Url(url, linkStyles)) { append(label) }
+                        } else {
+                            append(label)
+                        }
                         i = urlEnd + 1
                     } else { append(text[i]); i++ }
                 } else { append(text[i]); i++ }
@@ -240,4 +247,22 @@ private fun parseInline(text: String, accent: Color, codeColor: Color): Annotate
             else -> { append(text[i]); i++ }
         }
     }
+}
+
+/**
+ * Returns true only for well-formed `http` or `https` URIs with a non-blank host and no
+ * whitespace or control characters, preventing arbitrary URI schemes (e.g. `curio-oauth:`,
+ * `tel:`, `intent:`, `file:`, `javascript:`) from becoming clickable link annotations.
+ */
+internal fun isSafeMarkdownUrl(url: String): Boolean {
+    if (url.isEmpty()) return false
+    if (url.any { it.isWhitespace() || it.isISOControl() }) return false
+    val uri = try {
+        URI(url)
+    } catch (_: URISyntaxException) {
+        return false
+    }
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+    if (scheme != "http" && scheme != "https") return false
+    return !uri.host.isNullOrBlank()
 }
