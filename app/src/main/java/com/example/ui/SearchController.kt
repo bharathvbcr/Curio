@@ -1,18 +1,23 @@
 package com.example.ui
 
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.example.data.embedding.EmbeddingProvider
 import com.example.data.embedding.VectorSearch
 import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.domain.model.Bookmark
 import com.example.domain.repo.BookmarkRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the feed's search/filter INPUT state — query, mode, semantic results, category/tag/quick/space
@@ -28,7 +33,8 @@ internal class SearchController(
     private val embeddingService: EmbeddingProvider,
     private val repository: BookmarkRepository,
     private val rawBookmarks: () -> List<Bookmark>,
-    private val currentUserId: () -> String?
+    private val currentUserId: () -> String?,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -108,21 +114,25 @@ internal class SearchController(
         _libraryFilter.value = LibraryFilter.ALL
     }
 
-    private suspend fun runSemanticSearch(query: String) {
+    @VisibleForTesting
+    internal suspend fun runSemanticSearch(query: String) {
         val uid = currentUserId() ?: return
         _isSemanticLoading.value = true
         try {
             val queryEmbedding = embeddingService.embedQuery(query) ?: return
-            val allEmbeddings = repository.getBookmarksWithEmbeddings(uid)
-                .map { (id, bytes) -> id to bytes.toFloatArray() }
+            val rawEmbeddings = repository.getBookmarksWithEmbeddings(uid)
+            if (rawEmbeddings.isEmpty()) return
 
-            if (allEmbeddings.isEmpty()) return
-
-            val topIds = VectorSearch.topK(queryEmbedding, allEmbeddings, k = 20).toSet()
-            val bookmarkMap = rawBookmarks().associateBy { it.id }
-            _semanticResults.value = topIds.mapNotNull { bookmarkMap[it] }
+            val bookmarksSnapshot = rawBookmarks()
+            val results = withContext(computeDispatcher) {
+                val allEmbeddings = rawEmbeddings.map { (id, bytes) -> id to bytes.toFloatArray() }
+                val topIds = VectorSearch.topK(queryEmbedding, allEmbeddings, k = 20).toSet()
+                val bookmarkMap = bookmarksSnapshot.associateBy { it.id }
+                topIds.mapNotNull { bookmarkMap[it] }
+            }
+            _semanticResults.value = results
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is CancellationException) throw e
             Log.w(TAG, "Semantic search failed for query \"$query\"", e)
         } finally {
             _isSemanticLoading.value = false

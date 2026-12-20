@@ -7,6 +7,7 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.data.local.SemanticCacheDao
 import com.example.data.local.SemanticCacheEntity
 import com.example.domain.model.Bookmark
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -35,7 +36,8 @@ class OnDeviceSemanticLayer(
     private val router: ComplexityRouter = ComplexityRouter(),
     private val compressor: RagCompressor = RagCompressor(),
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
-    private val maxEntriesPerUser: Int = DEFAULT_MAX_ENTRIES
+    private val maxEntriesPerUser: Int = DEFAULT_MAX_ENTRIES,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     fun isEnabled(): Boolean = SemanticPreference.isEnabled(context)
 
@@ -45,9 +47,14 @@ class OnDeviceSemanticLayer(
     fun route(query: String): RouteDecision = router.route(query)
 
     /** MMR-compress retrieved RAG context. No-op passthrough when the query wasn't embedded. */
-    fun compress(queryEmbedding: FloatArray?, scored: List<Pair<Bookmark, FloatArray>>): List<Bookmark> {
+    suspend fun compress(
+        queryEmbedding: FloatArray?,
+        scored: List<Pair<Bookmark, FloatArray>>
+    ): List<Bookmark> {
         if (queryEmbedding == null || queryEmbedding.isEmpty()) return scored.map { it.first }
-        return compressor.compress(queryEmbedding, scored)
+        return withContext(computeDispatcher) {
+            compressor.compress(queryEmbedding, scored)
+        }
     }
 
     /** Returns a cached answer for a semantically-equivalent past query, or null. */
