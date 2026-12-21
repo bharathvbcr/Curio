@@ -3,8 +3,7 @@ import SwiftData
 import Testing
 @testable import Curio
 
-/// In-memory persistence-layer test covering the query surface added for the checklist
-/// (search / byCategory / categories / unenriched) plus upsert + round-trip.
+/// In-memory persistence-layer test covering the active query surface (search) plus upsert + round-trip.
 ///
 /// Port of `app/src/test/java/com/example/BookmarkDaoTest.kt` (JUnit + Robolectric + in-memory
 /// Room). The mapping:
@@ -90,31 +89,5 @@ struct BookmarkStoreTests {
         #expect(await store.search(userId: uid, query: "Mamba").map(\.id) == ["1"])
         #expect(await store.search(userId: uid, query: "FlashAttention").map(\.id) == ["2"])
         #expect(await store.search(userId: uid, query: "PagedAttention").map(\.id) == ["3"])
-    }
-
-    /// Kotlin: `byCategory and categories`.
-    @Test("byCategory and categories")
-    func byCategoryAndCategories() async {
-        await store.insertBookmarks([
-            entity("1", category: "training"),
-            entity("2", category: "training"),
-            entity("3", category: "inference-opt"),
-            entity("4", category: nil)
-        ])
-        #expect(await store.byCategory(userId: uid, category: "training").count == 2)
-        #expect(await store.categories(userId: uid) == ["inference-opt", "training"])
-    }
-
-    /// Kotlin: `unenriched returns only un-analyzed or un-summarized`.
-    @Test("unenriched returns only un-analyzed or un-summarized")
-    func unenrichedReturnsOnlyUnAnalyzedOrUnSummarized() async {
-        await store.insertBookmarks([
-            entity("1", summary: "done", isAnalyzed: true),
-            entity("2", isAnalyzed: false),
-            entity("3", summary: nil, isAnalyzed: true)
-        ])
-        let ids = Set(await store.unenriched(userId: uid).map(\.id))
-        #expect(ids == Set(["2", "3"]))
-        #expect(!ids.contains("1"))
     }
 }

@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,8 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * In-memory Room DAO test covering the query surface added for the checklist
- * (search / byCategory / categories / unenriched / observeAll) plus upsert + round-trip.
+ * In-memory Room DAO test covering the active query surface (search) plus upsert + round-trip.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -77,33 +75,5 @@ class BookmarkDaoTest {
         assertEquals(listOf("1"), dao.search(uid, "Mamba").first().map { it.id })
         assertEquals(listOf("2"), dao.search(uid, "FlashAttention").first().map { it.id })
         assertEquals(listOf("3"), dao.search(uid, "PagedAttention").first().map { it.id })
-    }
-
-    @Test
-    fun `byCategory and categories`() = runTest {
-        dao.insertBookmarks(
-            listOf(
-                entity("1", category = "training"),
-                entity("2", category = "training"),
-                entity("3", category = "inference-opt"),
-                entity("4", category = null)
-            )
-        )
-        assertEquals(2, dao.byCategory(uid, "training").first().size)
-        assertEquals(listOf("inference-opt", "training"), dao.categories(uid).first())
-    }
-
-    @Test
-    fun `unenriched returns only un-analyzed or un-summarized`() = runTest {
-        dao.insertBookmarks(
-            listOf(
-                entity("1", isAnalyzed = true, summary = "done"),
-                entity("2", isAnalyzed = false),
-                entity("3", isAnalyzed = true, summary = null)
-            )
-        )
-        val ids = dao.unenriched(uid).map { it.id }.toSet()
-        assertEquals(setOf("2", "3"), ids)
-        assertTrue("1" !in ids)
     }
 }

@@ -78,13 +78,6 @@ actor SpaceStore {
         try? modelContext.save()
     }
 
-    /// `UPDATE spaces SET sortIndex = ? WHERE id = ?`.
-    func setSortIndex(id: String, sortIndex: Int) {
-        guard let row = firstModel(id: id) else { return }
-        row.sortIndex = sortIndex
-        try? modelContext.save()
-    }
-
     // MARK: - Private
 
     private func firstModel(id: String) -> SpaceModel? {

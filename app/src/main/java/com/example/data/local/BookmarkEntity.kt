@@ -9,10 +9,10 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["userId", "createdAt"]),
         Index(value = ["userId", "sourceId"]),
-        // Speeds up Space membership clears (clearSpace) and category filtering (byCategory).
+        // Speeds up Space membership clears (clearSpace) and category-indexed lookups.
         Index(value = ["spaceId"]),
         Index(value = ["userId", "category"]),
-        // Speeds up embedding backfill queries (getUnembedded) and enrichment queries (unenriched).
+        // Speeds up embedding backfill queries (getUnembedded) and analysis-state queries.
         Index(value = ["isAnalyzed"]),
         Index(value = ["userId", "isAnalyzed"])
     ]
