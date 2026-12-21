@@ -470,6 +470,9 @@ struct LibraryAgentAPI: Sendable {
         }
         if uri.hasPrefix("curio://research/") {
             let id = String(uri.dropFirst("curio://research/".count))
+            guard ResearchCardFileStore.isValidID(id) else {
+                return .failure(.invalidArguments, payload: "invalid_research_id")
+            }
             guard let card = await library.researchCard(id: id) else { return .failure(.notFound, payload: "not_found") }
             return .success(card.jsonText())
         }

@@ -4,6 +4,17 @@ import FoundationModels
 #endif
 
 actor ResearchCardFileStore {
+    enum StoreError: Error, LocalizedError, Sendable, Equatable {
+        case invalidIdentifier(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidIdentifier:
+                return "Invalid research card identifier"
+            }
+        }
+    }
+
     private let directory: URL
 
     init(directory: URL) {
@@ -11,16 +22,47 @@ actor ResearchCardFileStore {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    /// Strict single-component allowlist matching `research_<UUID>` identifiers.
+    static func isValidID(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        return id.utf8.allSatisfy { byte in
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+                || byte == 0x2D
+                || byte == 0x5F
+        }
+    }
+
     func save(_ card: ResearchCard) throws {
-        let url = directory.appendingPathComponent("\(card.id).json")
+        guard let url = fileURL(for: card.id) else {
+            throw StoreError.invalidIdentifier(card.id)
+        }
         let data = try JSONEncoder().encode(card)
         try data.write(to: url, options: .atomic)
     }
 
     func load(id: String) -> ResearchCard? {
-        let url = directory.appendingPathComponent("\(id).json")
+        guard let url = fileURL(for: id) else { return nil }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(ResearchCard.self, from: data)
+    }
+
+    private func fileURL(for id: String) -> URL? {
+        guard Self.isValidID(id) else { return nil }
+        let baseDirectory = directory.standardizedFileURL
+        let candidate = baseDirectory
+            .appendingPathComponent("\(id).json", isDirectory: false)
+            .standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == baseDirectory.path else { return nil }
+        if let type = (try? FileManager.default.attributesOfItem(atPath: candidate.path))?[.type] as? FileAttributeType,
+           type == .typeSymbolicLink {
+            return nil
+        }
+        let resolvedBase = baseDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard resolvedCandidate.deletingLastPathComponent().path == resolvedBase.path else { return nil }
+        return resolvedCandidate
     }
 }
 
