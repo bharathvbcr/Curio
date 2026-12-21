@@ -95,7 +95,6 @@ struct CurioPostCard: View {
     @State private var showSpacePicker = false
     @State private var showNewSpaceForCard = false
     @State private var showNotesEditor = false
-    @State private var isPressed = false
     @State private var ocrPickerItem: PhotosPickerItem? = nil
     @State private var showOcrPicker = false
 
@@ -142,23 +141,65 @@ struct CurioPostCard: View {
             // Category accent edge — a vivid left stripe.
             cardBody
         }
-        .scaleEffect(isPressed ? 0.975 : 1.0)
-        .animation(CurioMotion.resolved(CurioMotion.snappy, reduceMotion: reduceMotion), value: isPressed)
         .glassSurface(
             tier: tier,
             shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
             tint: cardTint,
             borderColor: isSelected ? colors.primary : nil
         )
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .onTapGesture {
-            if inSelectionMode { onToggleSelect() } else { withAnimation(CurioMotion.liquid) { isExpanded.toggle() } }
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contextMenu {
+            Button {
+                showOptions = true
+            } label: {
+                Label("Open Options", systemImage: "ellipsis.circle")
+            }
+            Button {
+                onBookmarkClick()
+            } label: {
+                Label("Reader", systemImage: "book")
+            }
+            Button {
+                actions.onToggleFavorite()
+            } label: {
+                Label(
+                    bookmark.isFavorite ? "Unfavorite" : "Favorite",
+                    systemImage: bookmark.isFavorite ? "heart.slash" : "heart"
+                )
+            }
+            Button {
+                actions.onToggleSavedForLater()
+            } label: {
+                Label(
+                    bookmark.isSavedForLater ? "Remove from Read Later" : "Save for Later",
+                    systemImage: "clock"
+                )
+            }
+            Divider()
+            Button(role: .destructive) {
+                actions.onDelete()
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
-        .onLongPressGesture(minimumDuration: 0.4, pressing: { pressing in
-            isPressed = pressing
-        }, perform: {
-            if inSelectionMode { onToggleSelect() } else { showOptions = true }
-        })
+        .accessibilityAction(named: isExpanded ? "Collapse details" : "Expand details") {
+            withAnimation(CurioMotion.liquid) { isExpanded.toggle() }
+        }
+        .accessibilityAction(named: isSelected ? "Deselect bookmark" : "Select bookmark") {
+            onToggleSelect()
+        }
+        .accessibilityAction(named: "Open Options") {
+            showOptions = true
+        }
+        .accessibilityAction(named: "Reader") {
+            onBookmarkClick()
+        }
+        .accessibilityAction(named: bookmark.isFavorite ? "Unfavorite" : "Favorite") {
+            actions.onToggleFavorite()
+        }
+        .accessibilityAction(named: bookmark.isSavedForLater ? "Remove from Read Later" : "Save for Later") {
+            actions.onToggleSavedForLater()
+        }
         .accessibilityIdentifier("bookmark_card_\(bookmark.id)")
         .onChange(of: isExpanded) { _, expanded in
             // Close any open child dialogs when the card collapses.
@@ -251,8 +292,26 @@ struct CurioPostCard: View {
                 if isAnalysisError, let analysisErrorMessage, !analysisErrorMessage.isEmpty {
                     analysisErrorStrip(message: analysisErrorMessage)
                 }
-                titleBlock
-                snippetBlock
+                Button {
+                    if inSelectionMode {
+                        onToggleSelect()
+                    } else {
+                        withAnimation(CurioMotion.liquid) { isExpanded.toggle() }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 11) {
+                        titleBlock
+                        snippetBlock
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(
+                    inSelectionMode
+                        ? (isSelected ? "Deselect bookmark" : "Select bookmark")
+                        : (isExpanded ? "Collapse details" : "Expand details")
+                )
                 mediaBlock
                 tagPreviewBlock
                 footer
@@ -285,6 +344,7 @@ struct CurioPostCard: View {
             }
             .buttonStyle(.plain)
             .bounceScale(active: isSelected)
+            .accessibilityLabel(isSelected ? "Deselect bookmark" : "Select bookmark")
             .accessibilityIdentifier("bookmark_select_checkbox_\(bookmark.id)")
 
             // Author avatar — gradient disc with initial or source glyph.
@@ -332,7 +392,7 @@ struct CurioPostCard: View {
                                 .frame(width: 26, height: 26)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Expand")
+                        .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
                         .accessibilityIdentifier("expand_button_\(bookmark.id)")
                     }
                 }

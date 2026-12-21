@@ -22,9 +22,11 @@
 //    Kotlin `val resolvedTier = rememberGlassTier(glassTierOverride)` hoist.
 //  - §4 "Async pattern": `setUserId` runs in `.task(id:)` when the signed-in user id changes,
 //    mirroring the Android `LaunchedEffect(signedInState.userId) { setUserId(...) }`.
-//  - The Android `ModalNavigationDrawer` becomes a custom side-drawer overlay so the EXACT drawer
-//    content (brand header, "WORKSPACE" label, four nav rows, divider, X account
-//    card) and its user-facing strings are preserved verbatim (CONVENTIONS §4).
+//  - Workspace navigation uses native SwiftUI containers: `NavigationSplitView` on regular
+//    horizontal size classes (iPad / macOS) and a native `.sheet` with a toolbar Close button on
+//    compact horizontal size classes (iPhone), preserving `DrawerContent`'s user-facing strings
+//    verbatim (CONVENTIONS §4) while delegating modal focus containment, Escape dismissal, and
+//    offscreen pruning to UIKit/SwiftUI.
 //  - The bookmarks feed embeds its own merged search header, so the shared `GlassTopBar` is skipped
 //    on the Bookmarks route exactly like the Kotlin `if (currentRoute != Bookmarks)` guard.
 //
@@ -58,8 +60,10 @@ struct BookmarkApp: View {
     /// The bookmark opened in the full-screen reader, or `nil` when closed. Port of
     /// `activeReaderBookmark`. Drives `.fullScreenCover(item:)`.
     @State private var activeReaderBookmark: Bookmark? = nil
-    /// Whether the workspace side drawer is open. Replaces the Compose `DrawerState`.
+    /// Whether the compact workspace navigation sheet is presented.
     @State private var isDrawerOpen: Bool = false
+    /// Sidebar visibility for `NavigationSplitView` on regular horizontal size classes (iPad / macOS).
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     /// Global transient feedback (ports Android `CurioNotifier` + `SnackbarHost`).
     @State private var globalToast: String?
 
@@ -68,6 +72,19 @@ struct BookmarkApp: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     /// System color scheme — the `isSystemInDarkTheme()` analogue for the SYSTEM theme setting.
     @Environment(\.colorScheme) private var systemColorScheme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    /// Uses `NavigationSplitView` on regular horizontal size classes (iPad) and macOS; uses a
+    /// native `.sheet` on compact horizontal size classes (iPhone).
+    private var usesSplitView: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .regular
+        #else
+        true
+        #endif
+    }
 
     // MARK: - Derived theme + tier
 
@@ -138,22 +155,84 @@ struct BookmarkApp: View {
         .modifier(ReaderCover(bookmark: $activeReaderBookmark, tier: resolvedTier, darkTheme: isDark))
     }
 
-    // MARK: - Signed-in shell (scaffold + drawer)
+    // MARK: - Signed-in shell (NavigationSplitView on regular / .sheet on compact)
 
     @ViewBuilder
     private func signedInShell(userId: String, username: String?, name: String?) -> some View {
-        ZStack(alignment: .leading) {
-            // Aesthetic layered radial color effect for premium background depth — the Compose
-            // `Brush.verticalGradient(background → inverseOnSurface@0.5)`.
-            backgroundGradient
-                .ignoresSafeArea()
+        Group {
+            if usesSplitView {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    DrawerContent(
+                        currentRoute: $currentRoute,
+                        tier: resolvedTier,
+                        userId: userId,
+                        username: username,
+                        name: name,
+                        onNavigate: { dest in
+                            currentRoute = dest
+                        }
+                    )
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+                    .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 340)
+                } detail: {
+                    ZStack {
+                        // Aesthetic layered radial color effect for premium background depth — the Compose
+                        // `Brush.verticalGradient(background → inverseOnSurface@0.5)`.
+                        backgroundGradient
+                            .ignoresSafeArea()
 
-            scaffold(userId: userId, username: username, name: name)
+                        scaffold(userId: userId, username: username, name: name)
+                    }
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+                }
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                ZStack {
+                    // Aesthetic layered radial color effect for premium background depth — the Compose
+                    // `Brush.verticalGradient(background → inverseOnSurface@0.5)`.
+                    backgroundGradient
+                        .ignoresSafeArea()
 
-            // Side drawer overlay (the `ModalNavigationDrawer` analogue): a dimming scrim + the
-            // sliding 310pt sheet. Kept inside the shell so it floats above the scaffold but below
-            // the reader cover.
-            drawerOverlay(userId: userId, username: username, name: name)
+                    scaffold(userId: userId, username: username, name: name)
+                }
+                .sheet(isPresented: $isDrawerOpen) {
+                    NavigationStack {
+                        DrawerContent(
+                            currentRoute: $currentRoute,
+                            tier: resolvedTier,
+                            userId: userId,
+                            username: username,
+                            name: name,
+                            onNavigate: { dest in
+                                currentRoute = dest
+                                closeDrawer()
+                            }
+                        )
+                        .navigationTitle("Workspace")
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.inline)
+                        #endif
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") {
+                                    closeDrawer()
+                                }
+                                .accessibilityIdentifier("drawer_close_button")
+                            }
+                        }
+                    }
+                    .curioTheme(darkTheme: darkThemeOverride)
+                }
+            }
+        }
+        .onChange(of: usesSplitView) { _, isSplit in
+            if isSplit && isDrawerOpen {
+                isDrawerOpen = false
+            }
         }
         // The manual-add dialog is presented as a slide-up sheet (CONVENTIONS §8 dialogs). Port of
         // the Compose `if (showInputForm) ManualAddBookmarkDialog(...)`.
@@ -234,7 +313,7 @@ struct BookmarkApp: View {
                                 openDrawer()
                             } label: {
                                 Image(systemName: "line.3.horizontal")
-                                    .accessibilityLabel("Open side workspace menu")
+                                    .accessibilityLabel(usesSplitView ? "Toggle workspace sidebar" : "Open side workspace menu")
                             }
                             .buttonStyle(.curioPressBounce)
                             .tint(.primary)
@@ -324,52 +403,20 @@ struct BookmarkApp: View {
         }
     }
 
-    // MARK: - Drawer overlay (ModalNavigationDrawer analogue)
-
-    @ViewBuilder
-    private func drawerOverlay(userId: String, username: String?, name: String?) -> some View {
-        // Dimming scrim — tap to close. Only hit-testable while open.
-        Color.black
-            .opacity(isDrawerOpen ? 0.4 : 0.0)
-            .ignoresSafeArea()
-            .allowsHitTesting(isDrawerOpen)
-            .onTapGesture { closeDrawer() }
-            .animation(CurioMotion.fade, value: isDrawerOpen)
-
-        // The sliding 310pt sheet.
-        DrawerContent(
-            currentRoute: $currentRoute,
-            tier: resolvedTier,
-            userId: userId,
-            username: username,
-            name: name,
-            onNavigate: { dest in
-                currentRoute = dest
-                closeDrawer()
-            }
-        )
-        .frame(width: 310)
-        .frame(maxHeight: .infinity)
-        // Slide in from the leading edge.
-        .offset(x: isDrawerOpen ? 0 : -340)
-        .animation(CurioMotion.liquid, value: isDrawerOpen)
-        // Edge drag-to-close gesture (a lightweight `DrawerState.close()` analogue).
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onEnded { value in
-                    if value.translation.width < -40 { closeDrawer() }
-                }
-        )
-    }
-
-    // MARK: - Drawer open/close
+    // MARK: - Workspace sidebar / sheet open & close
 
     private func openDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = true }
+        if usesSplitView {
+            withAnimation(CurioMotion.liquid) {
+                columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+            }
+        } else {
+            isDrawerOpen = true
+        }
     }
 
     private func closeDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = false }
+        isDrawerOpen = false
     }
 
     // MARK: - Keyboard visibility

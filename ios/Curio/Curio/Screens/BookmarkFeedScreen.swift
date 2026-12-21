@@ -598,34 +598,56 @@ struct BookmarkFeedView: View {
     @ViewBuilder
     private var byokSetupBanner: some View {
         if !viewModel.xaiKeyConfigured {
-            // NOT a Button: a Button label swallows every tap, which would make the console.x.ai
-            // Markdown link dead (it would route to Settings). A container tap gesture reproduces
-            // the Android `ClickableText` annotation split instead — the link region handles its
-            // own tap (opens the browser); everywhere else bubbles to the gesture → Settings.
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(colors.tertiary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Add your xAI API key to enable AI features")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(colors.onSurface)
-                        .multilineTextAlignment(.leading)
-                    Text(.init(
-                        "Auto-tagging, chat, and weekly digests need a key from " +
-                        "[console.x.ai](https://console.x.ai). Tap to set up in Settings."
-                    ))
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(colors.onSurface.opacity(0.65))
-                    .tint(colors.primary)
-                    .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(colors.tertiary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Add your xAI API key to enable AI features")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(colors.onSurface)
+                            .multilineTextAlignment(.leading)
+                        Text("Auto-tagging, chat, and weekly digests need a key from console.x.ai.")
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(colors.onSurface.opacity(0.65))
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+
+                HStack(spacing: 10) {
+                    Button(action: onNavigateToSettings) {
+                        Text("Open Settings")
+                            .font(.system(size: 12, weight: .black))
+                            .foregroundStyle(colors.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(colors.primary.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.curioPressBounce)
+                    .accessibilityIdentifier("byok_open_settings_button")
+
+                    if let consoleUrl = URL(string: "https://console.x.ai") {
+                        Link(destination: consoleUrl) {
+                            HStack(spacing: 4) {
+                                Text("console.x.ai")
+                                    .font(.system(size: 12, weight: .bold))
+                                Image(systemName: "arrow.up.forward.square")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(colors.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(colors.onSurface.opacity(0.06), in: Capsule())
+                        }
+                        .accessibilityIdentifier("byok_console_link")
+                    }
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onNavigateToSettings)
             .glassSurface(tier: tier, tint: colors.tertiaryContainer.opacity(0.35))
             .accessibilityIdentifier("byok_setup_banner")
         }

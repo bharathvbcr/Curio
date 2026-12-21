@@ -140,10 +140,21 @@ struct LoginView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(colors.error)
+                        .accessibilityHidden(true)
                     Text(errorMessage)
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(colors.error)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: onDismissError) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(colors.error.opacity(0.8))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss login error")
+                    .accessibilityIdentifier("login_error_dismiss_button")
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,8 +164,6 @@ struct LoginView: View {
                     tint: colors.errorContainer.opacity(0.35),
                     borderColor: colors.error.opacity(0.3)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .onTapGesture(perform: onDismissError)
                 .accessibilityIdentifier("login_error_banner")
             }
 

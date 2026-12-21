@@ -31,9 +31,6 @@
 //
 
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#endif
 
 /// The Research Assistant (RAG chat) screen. Direct port of the `@Composable fun CurioChatScreen(...)`.
 ///
@@ -510,6 +507,14 @@ private struct ChatBubbleView: View {
         return isAi ? Color.clear : colors.primary.opacity(0.35)
     }
 
+    private func copyMessage() {
+        if CurioFormat.copyToClipboard(text) {
+            CurioNotifier.notify("Copied to clipboard")
+        } else {
+            CurioNotifier.notify("Failed to copy")
+        }
+    }
+
     var body: some View {
         MarkdownText(
             markdown: text,
@@ -524,15 +529,16 @@ private struct ChatBubbleView: View {
             tint: bubbleTint,
             borderColor: bubbleBorder
         )
-        // Long-press to copy the message text (Compose `onLongClick`).
-        .onLongPressGesture {
-            #if canImport(UIKit)
-            if CurioFormat.copyToClipboard(text) {
-                CurioNotifier.notify("Copied to clipboard")
-            } else {
-                CurioNotifier.notify("Failed to copy")
+        .contentShape(.contextMenuPreview, bubbleShape)
+        .contextMenu {
+            Button {
+                copyMessage()
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
             }
-            #endif
+        }
+        .accessibilityAction(named: "Copy message") {
+            copyMessage()
         }
     }
 }
