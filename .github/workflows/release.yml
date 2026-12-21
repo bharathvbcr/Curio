@@ -103,12 +103,16 @@ jobs:
 
       - name: Determine Release Tag
         id: release_info
+        env:
+          INPUT_TAG_NAME: ${{ github.event.inputs.tag_name }}
         run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "tag=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          TAG="${INPUT_TAG_NAME:-${GITHUB_REF#refs/tags/}}"
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "Error: Invalid release tag format: '$TAG'. Expected semantic version tag (e.g. v1.0.1 or v1.2.3-rc.1)." >&2
+            exit 1
           fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
