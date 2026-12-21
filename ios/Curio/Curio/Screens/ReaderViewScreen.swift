@@ -260,8 +260,7 @@ struct ReaderView: View {
                 .underline()
                 .foregroundStyle(colors.secondary)
                 .onTapGesture {
-                    // try { startActivity(ACTION_VIEW, url) } catch { /* ignored */ }
-                    if let url = URL(string: raw) {
+                    if let url = CurioFormat.safeWebURL(raw) {
                         openURL(url)
                     }
                 }

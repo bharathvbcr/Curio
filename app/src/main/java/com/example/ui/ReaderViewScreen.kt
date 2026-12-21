@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
@@ -112,7 +111,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.AutoAwesome
-import android.content.Intent
 import kotlinx.coroutines.launch
 import com.example.MainActivity
 import com.example.domain.model.AuthState
@@ -379,12 +377,7 @@ fun ReaderViewScreen(
                             ),
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.tappable {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString))
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    CurioNotifier.notify(context, "Couldn't open link")
-                                }
+                                openUrl(context, urlString)
                             }
                         )
                     }

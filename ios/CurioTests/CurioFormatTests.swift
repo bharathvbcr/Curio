@@ -85,4 +85,65 @@ struct CurioFormatTests {
         #expect(CurioFormat.displayAuthor(bm(authorName: "Ada Lovelace")) == "Ada Lovelace")
         #expect(CurioFormat.displayAuthor(bm(sourceType: .GITHUB)) == "GitHub")
     }
+
+    @Test("safeWebURL allows http and https with non-empty host and blocks non-web schemes")
+    func safeWebURLAllowlist() {
+        #expect(CurioFormat.safeWebURL("https://example.com/a?b=1")?.absoluteString == "https://example.com/a?b=1")
+        #expect(CurioFormat.safeWebURL(" http://example.com ")?.absoluteString == "http://example.com")
+        #expect(CurioFormat.safeWebURL("HTTPS://example.com/upper")?.scheme?.lowercased() == "https")
+        #expect(CurioFormat.safeWebURL("example.com") == nil)
+
+        let hostile: [String?] = [
+            nil,
+            "",
+            "   ",
+            "https://",
+            "http://",
+            "https:example.com",
+            "curio-test-scheme://example/action",
+            "tel:5550100",
+            "tel:911",
+            "file:///etc/passwd",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ftp://x.test",
+            "x-apple.systempreferences:",
+            "curio-oauth://callback"
+        ]
+        for candidate in hostile {
+            #expect(CurioFormat.safeWebURL(candidate) == nil, "Expected nil for \(String(describing: candidate))")
+        }
+    }
+
+    @Test("resolveOpenableWebURL normalizes bare hosts and host:port while blocking non-HTTP(S) schemes")
+    func resolveOpenableWebURLBehavior() {
+        #expect(CurioFormat.resolveOpenableWebURL("https://example.com/a?b=1")?.absoluteString == "https://example.com/a?b=1")
+        #expect(CurioFormat.resolveOpenableWebURL("  HTTPS://example.com/path  ")?.scheme?.lowercased() == "https")
+        #expect(CurioFormat.resolveOpenableWebURL("example.com")?.absoluteString == "https://example.com")
+        #expect(CurioFormat.resolveOpenableWebURL("example.com/a?b=c:d")?.absoluteString == "https://example.com/a?b=c:d")
+        #expect(CurioFormat.resolveOpenableWebURL("example.com:8080/path")?.absoluteString == "https://example.com:8080/path")
+        #expect(CurioFormat.resolveOpenableWebURL("localhost:3000/docs")?.absoluteString == "https://localhost:3000/docs")
+
+        let hostile: [String?] = [
+            nil,
+            "",
+            "   ",
+            "https://",
+            "https:example.com",
+            "curio-test-scheme://example/action",
+            "tel:5550100",
+            "tel:911",
+            "file:///etc/passwd",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ftp://x.test",
+            "x-apple.systempreferences:",
+            "not a url"
+        ]
+        for candidate in hostile {
+            #expect(CurioFormat.resolveOpenableWebURL(candidate) == nil, "Expected nil for \(String(describing: candidate))")
+        }
+    }
 }

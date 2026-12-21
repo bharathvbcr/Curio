@@ -247,15 +247,59 @@ internal fun tweetUrl(bookmark: Bookmark): String? {
     return "https://x.com/$handle/status/$id"
 }
 
-/** Opens a URL in the device browser, normalising a bare host to https. */
+/**
+ * Validates that [rawUrl] is an explicit `http` or `https` URI with a non-blank host.
+ * Matches iOS `CurioFormat.safeWebURL` and macOS `MacDeskLibrary.safeWebURL`.
+ */
+internal fun safeWebUri(rawUrl: String?): Uri? {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val uri = runCatching { Uri.parse(trimmed).normalizeScheme() }.getOrNull() ?: return null
+    val scheme = uri.scheme
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host
+    if (host.isNullOrBlank() || host.any { it.isWhitespace() }) return null
+    return uri
+}
+
+/**
+ * Resolves [rawUrl] into a validated `http` or `https` [Uri], allowing bare-host normalization
+ * (e.g. `example.com` or `example.com:8080/path`) while rejecting explicit non-HTTP(S) schemes.
+ */
+internal fun resolveOpenableWebUri(rawUrl: String?): Uri? {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    safeWebUri(trimmed)?.let { return it }
+
+    val firstDelimiter = trimmed.indexOfAny(charArrayOf('/', '?', '#'))
+    val authorityCandidate = if (firstDelimiter == -1) trimmed else trimmed.substring(0, firstDelimiter)
+    if (authorityCandidate.isEmpty() || authorityCandidate.any { it.isWhitespace() }) return null
+
+    val colonIdx = authorityCandidate.indexOf(':')
+    if (colonIdx >= 0) {
+        val hostPart = authorityCandidate.substring(0, colonIdx)
+        val portPart = authorityCandidate.substring(colonIdx + 1)
+        val port = portPart.toIntOrNull()
+        val isHostPort = port != null &&
+            port in 1..65535 &&
+            portPart.all { it in '0'..'9' } &&
+            (hostPart.contains('.') || hostPart.equals("localhost", ignoreCase = true))
+        if (!isHostPort) return null
+    }
+
+    return safeWebUri("https://$trimmed")
+}
+
+/** Opens a validated http(s) URL in the device browser, normalising a bare host to https. */
 internal fun openUrl(context: android.content.Context, rawUrl: String?) {
-    val url = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: run {
         CurioNotifier.notify(context, "No link on this bookmark")
         return
     }
-    val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+    val uri = resolveOpenableWebUri(trimmed) ?: run {
+        CurioNotifier.notify(context, "Couldn't open link")
+        return
+    }
     try {
-        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(normalized))
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     } catch (e: Exception) {
