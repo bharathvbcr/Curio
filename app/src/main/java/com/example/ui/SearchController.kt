@@ -3,14 +3,11 @@ package com.example.ui
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.example.data.embedding.EmbeddingProvider
-import com.example.data.embedding.VectorSearch
-import com.example.data.embedding.VectorSearch.toFloatArray
+import com.example.data.embedding.SemanticRetrievalEngine
 import com.example.domain.model.Bookmark
-import com.example.domain.repo.BookmarkRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +28,10 @@ import kotlinx.coroutines.withContext
 internal class SearchController(
     private val scope: CoroutineScope,
     private val embeddingService: EmbeddingProvider,
-    private val repository: BookmarkRepository,
+    private val retrievalEngine: SemanticRetrievalEngine,
     private val rawBookmarks: () -> List<Bookmark>,
     private val currentUserId: () -> String?,
-    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val computeDispatcher: CoroutineDispatcher = retrievalEngine.computeDispatcher
 ) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -120,13 +117,16 @@ internal class SearchController(
         _isSemanticLoading.value = true
         try {
             val queryEmbedding = embeddingService.embedQuery(query) ?: return
-            val rawEmbeddings = repository.getBookmarksWithEmbeddings(uid)
-            if (rawEmbeddings.isEmpty()) return
+            val topIds = retrievalEngine.topKIds(uid, queryEmbedding, k = 20)
+            if (topIds.isEmpty()) {
+                if (retrievalEngine.hasEmbeddings(uid)) {
+                    _semanticResults.value = emptyList()
+                }
+                return
+            }
 
             val bookmarksSnapshot = rawBookmarks()
             val results = withContext(computeDispatcher) {
-                val allEmbeddings = rawEmbeddings.map { (id, bytes) -> id to bytes.toFloatArray() }
-                val topIds = VectorSearch.topK(queryEmbedding, allEmbeddings, k = 20).toSet()
                 val bookmarkMap = bookmarksSnapshot.associateBy { it.id }
                 topIds.mapNotNull { bookmarkMap[it] }
             }

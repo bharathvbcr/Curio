@@ -46,7 +46,7 @@ class OnDeviceSemanticLayer(
     /** Complexity → xAI reasoning effort + display tier. */
     fun route(query: String): RouteDecision = router.route(query)
 
-    /** MMR-compress retrieved RAG context. No-op passthrough when the query wasn't embedded. */
+    /** MMR-compress retrieved RAG context on [computeDispatcher]. No-op passthrough when the query wasn't embedded. */
     suspend fun compress(
         queryEmbedding: FloatArray?,
         scored: List<Pair<Bookmark, FloatArray>>

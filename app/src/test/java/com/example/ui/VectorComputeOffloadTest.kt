@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.XAiAnalyzer
 import com.example.data.embedding.EmbeddingProvider
+import com.example.data.embedding.SemanticRetrievalEngine
 import com.example.data.embedding.VectorSearch
 import com.example.data.embedding.VectorSearch.toByteArray
 import com.example.data.embedding.VectorSearch.toFloatArray
@@ -63,8 +64,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 
 /**
- * Verifies that CPU-bound vector decoding ([ByteArray.toFloatArray]), similarity scoring
- * ([VectorSearch.topK], [VectorSearch.topKScored]), bookmark lookup mapping, and MMR compression
+ * Verifies that CPU-bound vector decoding ([ByteArray.toFloatArray]) and similarity scoring
+ * ([VectorSearch.topKScored]) inside [SemanticRetrievalEngine], bookmark lookup mapping, and MMR compression
  * ([RagCompressor.compress]) are offloaded to the injected `computeDispatcher` rather than
  * blocking the caller (`Dispatchers.Main`) thread, while preserving exact ranking order,
  * `MutableStateFlow` updates on the caller scope, and prompt cancellation.
@@ -122,7 +123,7 @@ class VectorComputeOffloadTest {
             val controller = SearchController(
                 scope = this,
                 embeddingService = FakeEmbeddingProvider(corpus.queryEmbedding),
-                repository = FakeBookmarkRepository(corpus.rawEmbeddings),
+                retrievalEngine = retrievalEngine(FakeBookmarkRepository(corpus.rawEmbeddings), computeDispatcher),
                 rawBookmarks = {
                     rawBookmarksThreads.add(Thread.currentThread().name)
                     corpus.bookmarks
@@ -142,8 +143,8 @@ class VectorComputeOffloadTest {
             collectorJob.cancel()
 
             assertEquals(
-                "SearchController.runSemanticSearch must dispatch compute block onto computeDispatcher",
-                1,
+                "SearchController.runSemanticSearch must dispatch cold-cache decode, scoring, and mapping onto computeDispatcher",
+                COLD_SEARCH_COMPUTE_DISPATCHES,
                 computeDispatcher.dispatchCount.get()
             )
             assertTrue(
@@ -186,7 +187,7 @@ class VectorComputeOffloadTest {
                 scope = this,
                 aiAnalyzer = XAiAnalyzer(FakeXAiApi()),
                 embeddingService = FakeEmbeddingProvider(corpus.queryEmbedding),
-                repository = FakeBookmarkRepository(corpus.rawEmbeddings),
+                retrievalEngine = retrievalEngine(FakeBookmarkRepository(corpus.rawEmbeddings), computeDispatcher),
                 semanticLayer = semanticLayer,
                 rawBookmarks = {
                     rawBookmarksThreads.add(Thread.currentThread().name)
@@ -199,8 +200,8 @@ class VectorComputeOffloadTest {
             val result = controller.retrieveRagContextScored(corpus.queryEmbedding, "user-1")
 
             assertEquals(
-                "ChatController.retrieveRagContextScored must dispatch compute block onto computeDispatcher",
-                1,
+                "ChatController.retrieveRagContextScored must dispatch cold-cache decode, scoring, and mapping onto computeDispatcher",
+                COLD_SEARCH_COMPUTE_DISPATCHES,
                 computeDispatcher.dispatchCount.get()
             )
             assertTrue(
@@ -287,7 +288,7 @@ class VectorComputeOffloadTest {
                 scope = scope,
                 aiAnalyzer = XAiAnalyzer(FakeXAiApi()),
                 embeddingService = FakeEmbeddingProvider(corpus.queryEmbedding),
-                repository = FakeBookmarkRepository(corpus.rawEmbeddings),
+                retrievalEngine = retrievalEngine(FakeBookmarkRepository(corpus.rawEmbeddings), chatComputeDispatcher),
                 semanticLayer = semanticLayer,
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
@@ -310,7 +311,7 @@ class VectorComputeOffloadTest {
 
             assertEquals(
                 "ChatController.send must offload retrieveRagContextScored onto computeDispatcher",
-                1,
+                COLD_SEARCH_COMPUTE_DISPATCHES,
                 chatComputeDispatcher.dispatchCount.get()
             )
             assertEquals(
@@ -338,7 +339,7 @@ class VectorComputeOffloadTest {
             val searchController = SearchController(
                 scope = this,
                 embeddingService = FakeEmbeddingProvider(corpus.queryEmbedding),
-                repository = cancellingRepo,
+                retrievalEngine = retrievalEngine(cancellingRepo, computeDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
                 computeDispatcher = computeDispatcher
@@ -368,7 +369,7 @@ class VectorComputeOffloadTest {
                 scope = this,
                 aiAnalyzer = XAiAnalyzer(FakeXAiApi()),
                 embeddingService = FakeEmbeddingProvider(corpus.queryEmbedding),
-                repository = cancellingChatRepo,
+                retrievalEngine = retrievalEngine(cancellingChatRepo, computeDispatcher),
                 semanticLayer = OnDeviceSemanticLayer(
                     context = context,
                     cacheDao = db.semanticCacheDao(),
@@ -409,7 +410,7 @@ class VectorComputeOffloadTest {
                         if (query == "final query") latestQueryEmbedding else firstQueryEmbedding
                     override fun isOnDevice(): Boolean = true
                 },
-                repository = FakeBookmarkRepository(corpus.rawEmbeddings),
+                retrievalEngine = retrievalEngine(FakeBookmarkRepository(corpus.rawEmbeddings), computeDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
                 computeDispatcher = computeDispatcher
@@ -439,8 +440,8 @@ class VectorComputeOffloadTest {
             )
             assertEquals(expectedLatestIds, controller.semanticResults.value.map { it.id })
             assertEquals(
-                "Debounced rapid edits should only run compute once for the latest query",
-                1,
+                "Debounced rapid edits should only run one (cold-cache) search for the latest query",
+                COLD_SEARCH_COMPUTE_DISPATCHES,
                 computeDispatcher.dispatchCount.get()
             )
         }
@@ -463,7 +464,7 @@ class VectorComputeOffloadTest {
             val searchBaselineController = SearchController(
                 scope = this,
                 embeddingService = embedder,
-                repository = repo,
+                retrievalEngine = retrievalEngine(repo, callerDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
                 computeDispatcher = callerDispatcher // simulates pre-fix Main-thread execution
@@ -471,7 +472,7 @@ class VectorComputeOffloadTest {
             val searchOffloadedController = SearchController(
                 scope = this,
                 embeddingService = embedder,
-                repository = repo,
+                retrievalEngine = retrievalEngine(repo, computeDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
                 computeDispatcher = computeDispatcher
@@ -504,7 +505,7 @@ class VectorComputeOffloadTest {
                 scope = this,
                 aiAnalyzer = xAi,
                 embeddingService = embedder,
-                repository = repo,
+                retrievalEngine = retrievalEngine(repo, callerDispatcher),
                 semanticLayer = OnDeviceSemanticLayer(context, db.semanticCacheDao(), computeDispatcher = callerDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
@@ -514,7 +515,7 @@ class VectorComputeOffloadTest {
                 scope = this,
                 aiAnalyzer = xAi,
                 embeddingService = embedder,
-                repository = repo,
+                retrievalEngine = retrievalEngine(repo, computeDispatcher),
                 semanticLayer = OnDeviceSemanticLayer(context, db.semanticCacheDao(), computeDispatcher = computeDispatcher),
                 rawBookmarks = { corpus.bookmarks },
                 currentUserId = { "user-1" },
@@ -616,6 +617,20 @@ class VectorComputeOffloadTest {
     }
 
     // ---- Test Helpers ----
+
+    /**
+     * Builds a [SemanticRetrievalEngine] over [repository] whose decode/scoring runs on [compute].
+     * The (fake, in-memory) repository read runs inline on the caller dispatcher so dispatch counts
+     * on [compute] reflect only CPU-bound vector work.
+     */
+    private fun retrievalEngine(
+        repository: BookmarkRepository,
+        compute: CoroutineDispatcher
+    ): SemanticRetrievalEngine = SemanticRetrievalEngine(
+        repository = repository,
+        ioDispatcher = callerDispatcher,
+        computeDispatcher = compute
+    )
 
     private class RecordingDispatcher(
         private val delegate: CoroutineDispatcher
@@ -765,5 +780,8 @@ class VectorComputeOffloadTest {
     private companion object {
         const val CALLER_THREAD_NAME = "caller-main-thread"
         const val COMPUTE_THREAD_NAME = "compute-worker-thread"
+
+        /** Cold-cache query: corpus decode + top-K scoring (engine) + bookmark mapping (controller). */
+        const val COLD_SEARCH_COMPUTE_DISPATCHES = 3
     }
 }

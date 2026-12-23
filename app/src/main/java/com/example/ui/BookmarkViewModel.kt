@@ -133,7 +133,9 @@ class BookmarkViewModel(
     private val chronosFlowBridge: com.example.interop.ChronosFlowBridge,
     private val curioActivityController: com.example.notifications.CurioActivityController,
     private val reminderScheduler: com.example.notifications.ReminderScheduler,
-    private val semanticLayer: com.example.data.semantic.OnDeviceSemanticLayer
+    private val semanticLayer: com.example.data.semantic.OnDeviceSemanticLayer,
+    private val retrievalEngine: com.example.data.embedding.SemanticRetrievalEngine =
+        com.example.data.embedding.SemanticRetrievalEngine(repository)
 ) : ViewModel() {
 
     /** Download state of the on-device EmbeddingGemma model (for the Settings card). */
@@ -196,6 +198,7 @@ class BookmarkViewModel(
             try {
                 _spaceSuggestions.value = emptyMap()
                 repository.clearAllEmbeddings()
+                retrievalEngine.clear()
                 setTransientSyncState(SyncUiState.Success("Embeddings cleared — tap Embed All to rebuild"))
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -213,7 +216,7 @@ class BookmarkViewModel(
     private val searchController = SearchController(
         scope = viewModelScope,
         embeddingService = embeddingService,
-        repository = repository,
+        retrievalEngine = retrievalEngine,
         rawBookmarks = { rawBookmarks.value },
         currentUserId = { _userId.value }
     )
@@ -872,7 +875,11 @@ class BookmarkViewModel(
     }
 
     fun setUserId(userId: String) {
+        val previousUserId = _userId.value
         _userId.value = userId
+        if (previousUserId != null && previousUserId != userId) {
+            retrievalEngine.clear()
+        }
         // A share that cold-started the app may have queued a capture before we had a user id.
         pendingSharedCapture?.let { pending ->
             pendingSharedCapture = null
@@ -1353,7 +1360,7 @@ class BookmarkViewModel(
         scope = viewModelScope,
         aiAnalyzer = aiAnalyzer,
         embeddingService = embeddingService,
-        repository = repository,
+        retrievalEngine = retrievalEngine,
         semanticLayer = semanticLayer,
         rawBookmarks = { rawBookmarks.value },
         currentUserId = { _userId.value }
@@ -1422,6 +1429,7 @@ class BookmarkViewModel(
         super.onCleared()
         rateLimitTimer?.cancel()
         searchController.close()
+        retrievalEngine.clear()
     }
 
     companion object {
