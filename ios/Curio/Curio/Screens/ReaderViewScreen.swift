@@ -402,4 +402,4 @@ private struct ReaderColors<Content: View>: View {
 }
 
 // Note: the wrapping tag layout reuses the shared `FlowLayout` (Compose `FlowRow` analogue)
-// declared in `Components/CurioPostCard.swift`.
+// declared in `Components/FlowLayout.swift`.

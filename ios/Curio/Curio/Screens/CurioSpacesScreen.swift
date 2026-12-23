@@ -1079,4 +1079,4 @@ private struct FlowGrid<Item: Hashable, ItemView: View>: View {
 }
 
 // Note: the wrapping `FlowLayout` (Compose `FlowRow` analogue) is the shared one declared in
-// `Components/CurioPostCard.swift`; `FlowGrid` above reuses it via `FlowLayout(spacing:)`.
+// `Components/FlowLayout.swift`; `FlowGrid` above reuses it via `FlowLayout(spacing:)`.
