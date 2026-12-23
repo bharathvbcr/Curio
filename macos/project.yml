@@ -110,6 +110,7 @@ targets:
       - path: ../ios/CurioTests/BibtexExporterTests.swift
       - path: ../ios/CurioTests/BookmarkStoreTests.swift
       - path: ../ios/CurioTests/CurioFormatTests.swift
+      - path: ../ios/CurioTests/CurioTypographyTests.swift
       - path: ../ios/CurioTests/HardeningTests.swift
       - path: ../ios/CurioTests/SemanticOrganizerTests.swift
       - path: ../ios/CurioTests/SpaceRuleTests.swift

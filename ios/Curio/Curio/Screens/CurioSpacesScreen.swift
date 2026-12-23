@@ -123,11 +123,10 @@ struct CurioSpacesView: View {
                     // Header copy.
                     VStack(alignment: .leading, spacing: 4) {
                         Text("ORGANIZE YOUR INDEX")
-                            .font(.system(size: 11, weight: .heavy))
-                            .tracking(1.2)
+                            .curioText(CurioFont.captionBlack.with(weight: .heavy, tracking: 1.2))
                             .foregroundStyle(colors.primary)
                         Text("Group bookmarks into Spaces — collections you control, separate from AI categories.")
-                            .font(.system(size: 12, weight: .regular))
+                            .curioText(CurioFont.bodySmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
                     .padding(.top, 4)
@@ -147,10 +146,10 @@ struct CurioSpacesView: View {
 
                             VStack(alignment: .leading, spacing: 0) {
                                 Text("New Space")
-                                    .font(.system(size: 14, weight: .black))
+                                    .curioText(CurioFont.titleSmall.with(weight: .black))
                                     .foregroundStyle(colors.onSurface)
                                 Text("Create a collection")
-                                    .font(.system(size: 11, weight: .regular))
+                                    .curioText(CurioFont.caption)
                                     .foregroundStyle(colors.onSurface.opacity(0.5))
                             }
                             Spacer(minLength: 0)
@@ -280,7 +279,7 @@ private struct SpaceCard: View {
                                 )
                             )
                         Image(systemName: spaceIcon(space.icon))
-                            .font(.system(size: 24))
+                            .curioSymbol(size: 24, relativeTo: .title2)
                             .foregroundStyle(Color.white)
                     }
                     .frame(width: 48, height: 48)
@@ -289,14 +288,14 @@ private struct SpaceCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(space.name)
-                                .font(.system(size: 16, weight: .black))
+                                .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
                                 .foregroundStyle(colors.onSurface)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .layoutPriority(1)
                             if space.isPinned {
                                 Image(systemName: "pin.fill")
-                                    .font(.system(size: 11))
+                                    .curioSymbol(size: 11, relativeTo: .caption2)
                                     .foregroundStyle(color)
                                     .accessibilityLabel("Pinned")
                             }
@@ -304,7 +303,7 @@ private struct SpaceCard: View {
                             Spacer(minLength: 0)
                         }
                         Text(countLine)
-                            .font(.system(size: 11, weight: .regular))
+                            .curioText(CurioFont.caption)
                             .foregroundStyle(colors.onSurface.opacity(0.55))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,7 +339,7 @@ private struct SpaceCard: View {
 
                 if !space.description.isBlank {
                     Text(space.description)
-                        .font(.system(size: 12, weight: .regular))
+                        .curioText(CurioFont.bodySmall)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .lineLimit(2)
                         .truncationMode(.tail)
@@ -370,11 +369,10 @@ private struct SmartBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "sparkles")
-                .font(.system(size: 10))
+                .curioSymbol(size: 10, relativeTo: .caption2)
                 .foregroundStyle(color)
             Text("SMART")
-                .font(.system(size: 8, weight: .black))
-                .tracking(0.5)
+                .curioText(CurioFont.microBlack.with(size: 8, tracking: 0.5))
                 .foregroundStyle(color)
         }
         .padding(.horizontal, 6)
@@ -396,7 +394,7 @@ private struct SpaceIconButton: View {
     var body: some View {
         Button(action: onClick) {
             Image(systemName: icon)
-                .font(.system(size: 18))
+                .curioSymbol(size: 18, relativeTo: .headline)
                 .foregroundStyle(tint)
                 .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
@@ -421,24 +419,23 @@ private struct SpacesEmptyState: View {
             ZStack {
                 Circle().fill(colors.primary.opacity(0.12))
                 Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 34))
+                    .curioSymbol(size: 34, relativeTo: .largeTitle)
                     .foregroundStyle(colors.primary)
             }
             .frame(width: 72, height: 72)
 
             Text("NO SPACES YET")
-                .font(.system(size: 16, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
                 .foregroundStyle(colors.onSurface)
 
             Text("Create your first Space to start grouping bookmarks — like \"To Read\", \"Diffusion\", or \"Thesis\".")
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
 
             Button(action: onCreate) {
                 Text("CREATE A SPACE")
-                    .font(.system(size: 12, weight: .black))
+                    .curioText(CurioFont.bodySmall.with(weight: .black))
                     .foregroundStyle(colors.onPrimary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)
@@ -512,15 +509,15 @@ struct SpaceEditorDialog: View {
     var body: some View {
         SlideUpCard(tier: tier, spacing: 18) {
             Text(existing == nil ? "NEW SPACE" : "EDIT SPACE")
-                .font(.system(size: 16, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
                 .foregroundStyle(colors.primary)
 
             // Name field.
             TextField("Space name", text: $name)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
-                .frame(height: 48)
+                .padding(.vertical, 10)
+                .frame(minHeight: 48)
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(accent, lineWidth: 1)
@@ -531,7 +528,8 @@ struct SpaceEditorDialog: View {
             TextField("Description (optional)", text: $description)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
-                .frame(height: 48)
+                .padding(.vertical, 10)
+                .frame(minHeight: 48)
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(accent, lineWidth: 1)
@@ -541,10 +539,10 @@ struct SpaceEditorDialog: View {
             // Pin-to-top toggle.
             HStack(spacing: 10) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 18))
+                    .curioSymbol(size: 18, relativeTo: .headline)
                     .foregroundStyle(isPinned ? accent : colors.onSurface.opacity(0.5))
                 Text("Pin to top")
-                    .font(.system(size: 14, weight: .semibold))
+                    .curioText(CurioFont.titleSmall.with(weight: .semibold))
                     .foregroundStyle(colors.onSurface)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Toggle("", isOn: $isPinned)
@@ -560,7 +558,7 @@ struct SpaceEditorDialog: View {
 
             // Color picker.
             Text("COLOR")
-                .font(.system(size: 11, weight: .bold))
+                .curioText(CurioFont.captionBold)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .frame(maxWidth: .infinity, alignment: .leading)
             FlowGrid(items: spacePalette, spacing: 10) { swatch in
@@ -570,7 +568,7 @@ struct SpaceEditorDialog: View {
                         Circle().fill(Color(packedARGB: swatch))
                         if selected {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 18))
+                                .curioSymbol(size: 18, relativeTo: .headline)
                                 .foregroundStyle(Color.white)
                         }
                     }
@@ -586,14 +584,14 @@ struct SpaceEditorDialog: View {
 
             // Icon picker.
             Text("ICON")
-                .font(.system(size: 11, weight: .bold))
+                .curioText(CurioFont.captionBold)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .frame(maxWidth: .infinity, alignment: .leading)
             FlowGrid(items: spaceIconKeys, spacing: 10) { key in
                 let selected = key == icon
                 Button { icon = key } label: {
                     Image(systemName: spaceIcon(key))
-                        .font(.system(size: 20))
+                        .curioSymbol(size: 20, relativeTo: .title3)
                         .foregroundStyle(selected ? accent : colors.onSurface.opacity(0.6))
                         .frame(width: 40, height: 40)
                         .background(
@@ -623,10 +621,12 @@ struct SpaceEditorDialog: View {
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
                     Text("CANCEL")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.titleSmall.with(weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.onSurface.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.curioPressBounce)
@@ -637,10 +637,12 @@ struct SpaceEditorDialog: View {
                     }
                 } label: {
                     Text(existing == nil ? "CREATE" : "SAVE")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.titleSmall.with(weight: .black))
                         .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(
                             (canSave ? accent : colors.onSurface.opacity(0.12)),
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -675,14 +677,14 @@ private struct SpaceRulesEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 14))
+                    .curioSymbol(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(accent)
                 Text("SMART RULES")
-                    .font(.system(size: 11, weight: .bold))
+                    .curioText(CurioFont.captionBold)
                     .foregroundStyle(onSurface.opacity(0.6))
             }
             Text("Auto-file bookmarks that match these conditions.")
-                .font(.system(size: 11, weight: .regular))
+                .curioText(CurioFont.caption)
                 .foregroundStyle(onSurface.opacity(0.45))
 
             ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
@@ -711,7 +713,7 @@ private struct SpaceRulesEditor: View {
                             rules.remove(at: index)
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 14))
+                                .curioSymbol(size: 14, relativeTo: .subheadline)
                                 .foregroundStyle(colors.error.opacity(0.8))
                                 .frame(width: 20, height: 20)
                                 .contentShape(Circle())
@@ -732,7 +734,8 @@ private struct SpaceRulesEditor: View {
                     TextField(rulePlaceholder(rule.field), text: valueBinding)
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 12)
-                        .frame(height: 44)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
                         .overlay {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .stroke(accent, lineWidth: 1)
@@ -751,10 +754,10 @@ private struct SpaceRulesEditor: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "plus")
-                        .font(.system(size: 16))
+                        .curioSymbol(size: 16, relativeTo: .body)
                         .foregroundStyle(accent)
                     Text(rules.isEmpty ? "Add a rule" : "Add another rule")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(accent)
                     Spacer(minLength: 0)
                 }
@@ -772,13 +775,13 @@ private struct SpaceRulesEditor: View {
                 if rules.count > 1 {
                     HStack(spacing: 8) {
                         Text("Match")
-                            .font(.system(size: 12, weight: .regular))
+                            .curioText(CurioFont.bodySmall)
                             .foregroundStyle(onSurface.opacity(0.6))
                         ForEach(RuleMatch.allCases, id: \.self) { mode in
                             let selected = mode == matchMode
                             Button { matchMode = mode } label: {
                                 Text(mode == .ANY ? "Any rule" : "All rules")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .curioText(CurioFont.bodySmallBold)
                                     .foregroundStyle(selected ? accent : onSurface.opacity(0.6))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
@@ -799,12 +802,12 @@ private struct SpaceRulesEditor: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Auto-file matches")
-                            .font(.system(size: 14, weight: .semibold))
+                            .curioText(CurioFont.titleSmall.with(weight: .semibold))
                             .foregroundStyle(onSurface)
                         Text(autoFile
                              ? "New & existing matches are filed automatically."
                              : "Rules run only when you tap Apply.")
-                            .font(.system(size: 11, weight: .regular))
+                            .curioText(CurioFont.caption)
                             .foregroundStyle(onSurface.opacity(0.45))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -838,9 +841,9 @@ private struct RuleEnumMenu<T: Hashable>: View {
         } label: {
             HStack(spacing: 2) {
                 Text(label)
-                    .font(.system(size: 12, weight: .bold))
+                    .curioText(CurioFont.bodySmallBold)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
+                    .curioSymbol(size: 10, weight: .bold, relativeTo: .caption2)
             }
             .foregroundStyle(accent)
             .padding(.horizontal, 12)
@@ -892,31 +895,34 @@ struct DeleteSpaceDialog: View {
             spacing: 16
         ) {
             Text("DELETE SPACE")
-                .font(.system(size: 16, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
                 .foregroundStyle(colors.error)
 
             Text(bodyText)
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.7))
 
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
                     Text("CANCEL")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.titleSmall.with(weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.onSurface.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.curioPressBounce)
 
                 Button(action: onConfirm) {
                     Text("DELETE")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.titleSmall.with(weight: .black))
                         .foregroundStyle(colors.onError)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.error, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.curioPressBounce)
@@ -944,14 +950,13 @@ struct AssignToSpaceDialog: View {
     var body: some View {
         SlideUpCard(tier: tier, contentPadding: 20, spacing: 8) {
             Text("MOVE TO SPACE")
-                .font(.system(size: 16, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
                 .foregroundStyle(colors.primary)
                 .padding(.bottom, 6)
 
             if spaces.isEmpty {
                 Text("You don't have any Spaces yet.")
-                    .font(.system(size: 12, weight: .regular))
+                    .curioText(CurioFont.bodySmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .padding(.vertical, 4)
             }
@@ -966,30 +971,31 @@ struct AssignToSpaceDialog: View {
                         ZStack {
                             Circle().fill(color.opacity(0.9))
                             Image(systemName: spaceIcon(space.icon))
-                                .font(.system(size: 18))
+                                .curioSymbol(size: 18, relativeTo: .headline)
                                 .foregroundStyle(Color.white)
                         }
                         .frame(width: 34, height: 34)
 
                         Text(space.name)
-                            .font(.system(size: 16, weight: .semibold))
+                            .curioText(CurioFont.bodyLarge.with(weight: .semibold, tracking: 0))
                             .foregroundStyle(colors.onSurface)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         Text("\(space.count)")
-                            .font(.system(size: 11, weight: .regular))
+                            .curioText(CurioFont.caption)
                             .foregroundStyle(colors.onSurface.opacity(0.5))
 
                         if selected {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 18))
+                                .curioSymbol(size: 18, relativeTo: .headline)
                                 .foregroundStyle(color)
                         }
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: 52)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 52)
                     .frame(maxWidth: .infinity)
                     .background(
                         (selected ? color.opacity(0.14) : colors.onSurface.opacity(0.04)),
@@ -1008,15 +1014,16 @@ struct AssignToSpaceDialog: View {
                 } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "trash")
-                            .font(.system(size: 18))
+                            .curioSymbol(size: 18, relativeTo: .headline)
                             .foregroundStyle(colors.error)
                         Text("Remove from Space")
-                            .font(.system(size: 14, weight: .semibold))
+                            .curioText(CurioFont.titleSmall.with(weight: .semibold))
                             .foregroundStyle(colors.error)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: 48)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 48)
                     .frame(maxWidth: .infinity)
                     .background(colors.error.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1030,15 +1037,16 @@ struct AssignToSpaceDialog: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "plus")
-                        .font(.system(size: 18))
+                        .curioSymbol(size: 18, relativeTo: .headline)
                         .foregroundStyle(colors.primary)
                     Text("New Space…")
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.primary)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 48)
+                .padding(.vertical, 8)
+                .frame(minHeight: 48)
                 .frame(maxWidth: .infinity)
                 .background(colors.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

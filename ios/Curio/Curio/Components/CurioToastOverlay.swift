@@ -15,7 +15,7 @@ struct CurioToastOverlay: View {
     var body: some View {
         if let message {
             Text(message)
-                .font(.system(size: 13, weight: .semibold))
+                .curioText(CurioFont.footnoteBold)
                 .foregroundStyle(colors.inverseOnSurface)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

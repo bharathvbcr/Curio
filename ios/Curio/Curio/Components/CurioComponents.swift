@@ -39,7 +39,7 @@ struct TagChip: View {
     var body: some View {
         Button(action: onTap) {
             Text("#\(tag)")
-                .font(.system(size: 11, weight: .bold))
+                .curioText(CurioFont.captionBold)
                 .foregroundStyle(colors.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -71,12 +71,10 @@ struct DetailPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .font(.system(size: 11, weight: .black))
-                .tracking(0.8)
+                .curioText(CurioFont.captionBlack.with(tracking: 0.8))
                 .foregroundStyle(accent)
             Text(self.bodyText)
-                .font(.system(size: 12, weight: bold ? .bold : .regular))
-                .lineSpacing(19 - 12)
+                .curioText(CurioFont.bodySmall.with(weight: bold ? .bold : .regular, lineHeight: 19))
                 .foregroundStyle(colors.onSurface.opacity(0.9))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,13 +108,12 @@ struct MarkdownDetailPanel: View {
             HStack(spacing: 5) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 13, height: 13)
+                        .curioSymbol(size: 13, weight: .semibold, relativeTo: .footnote)
+                        .frame(minWidth: 13, minHeight: 13)
                         .foregroundStyle(accent)
                 }
                 Text(label)
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(0.8)
+                    .curioText(CurioFont.captionBlack.with(tracking: 0.8))
                     .foregroundStyle(accent)
             }
             MarkdownText(
@@ -161,16 +158,15 @@ struct StatTile: View {
     private var tileContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
+                .curioSymbol(size: 17, weight: .semibold, relativeTo: .headline)
                 .foregroundStyle(color)
-                .frame(width: 30, height: 30)
+                .frame(minWidth: 30, minHeight: 30)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             Text(value)
-                .font(.system(size: 24, weight: .black))
+                .curioText(CurioFont.headlineSmall.with(weight: .black, tracking: 0))
                 .foregroundStyle(colors.onSurface)
             Text(label.uppercased())
-                .font(.system(size: 11, weight: .bold))
-                .tracking(0.6)
+                .curioText(CurioFont.captionBold.with(tracking: 0.6))
                 .foregroundStyle(colors.onSurface.opacity(0.55))
         }
         .padding(14)
@@ -200,7 +196,7 @@ struct CurioFallbackCover: View {
             HStack {
                 Spacer()
                 Image(systemName: sourceGlyph(bookmark.sourceType))
-                    .font(.system(size: isExpanded ? 92 : 64, weight: .regular))
+                    .curioSymbol(size: isExpanded ? 92 : 64, weight: .regular, relativeTo: .largeTitle)
                     .foregroundStyle(Color.white.opacity(0.22))
                     .padding(.trailing, 6)
             }
@@ -211,12 +207,11 @@ struct CurioFallbackCover: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(CurioFormat.sourceDisplayName(bookmark).uppercased())
-                            .font(.system(size: 12, weight: .black))
-                            .tracking(1.0)
+                            .curioText(CurioFont.bodySmall.with(weight: .black, tracking: 1.0))
                             .foregroundStyle(.white)
                         if let category = bookmark.category, !category.isBlank {
                             Text("#\(category.lowercased().replacingOccurrences(of: " ", with: "_"))")
-                                .font(.system(size: 11, weight: .bold))
+                                .curioText(CurioFont.captionBold)
                                 .foregroundStyle(Color.white.opacity(0.85))
                         }
                     }
@@ -225,7 +220,7 @@ struct CurioFallbackCover: View {
                 .padding(14)
             }
         }
-        .frame(height: isExpanded ? 104 : 70)
+        .frame(minHeight: isExpanded ? 104 : 70)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1) }
@@ -254,7 +249,7 @@ struct FeedIconAction: View {
     var body: some View {
         Button(action: onTap) {
             Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
+                .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                 .foregroundStyle(tint)
                 .rotationEffect(.degrees(spinning ? angle : 0))
                 .frame(width: 38, height: 38)
@@ -303,15 +298,14 @@ struct QuickFilterPill: View {
         Button(action: onTap) {
             HStack(spacing: 5) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .semibold))
+                    .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(active ? color : colors.onSurface.opacity(0.6))
                 Text(label)
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.5)
+                    .curioText(CurioFont.captionBold.with(tracking: 0.5))
                     .foregroundStyle(active ? color : colors.onSurface.opacity(0.75))
                 if let count, count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .black))
+                        .curioText(CurioFont.microBlack)
                         .foregroundStyle(active ? Color.white : colors.onSurface.opacity(0.7))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -400,7 +394,7 @@ func sourceGlyph(_ sourceType: SourceType?) -> String {
 extension CurioFont {
     /// `MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp)` — the markdown panel body
     /// role (bodySmall is 12pt; line height bumped to 19 to match the Compose copy).
-    static let bodySmallLineHeight19 = CurioTextStyle(size: 12, weight: .regular, tracking: 0.4, lineHeight: 19)
+    static let bodySmallLineHeight19 = CurioTextStyle(size: 12, weight: .regular, tracking: 0.4, lineHeight: 19, textStyle: .caption)
 }
 
 // MARK: - String.isBlank parity (Kotlin)

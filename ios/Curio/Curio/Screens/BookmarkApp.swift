@@ -443,18 +443,18 @@ private struct DrawerContent: View {
                     Circle().fill(colors.primary.opacity(0.15))
                     Image(systemName: "bookmark.fill")
                         .foregroundStyle(colors.primary)
-                        .font(.system(size: 24))
+                        .curioSymbol(size: 24, relativeTo: .title2)
                 }
                 .frame(width: 44, height: 44)
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Curio")
-                        .font(.system(size: 16, weight: .black))
+                        .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onSurface)
                     Text("Your research index")
-                        .font(.system(size: 11, weight: .regular))
+                        .curioText(CurioFont.caption)
                         .foregroundStyle(colors.onSurface.opacity(0.5))
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -469,8 +469,7 @@ private struct DrawerContent: View {
                 .frame(maxWidth: .infinity)
 
             Text("WORKSPACE")
-                .font(.system(size: 11, weight: .heavy))
-                .tracking(1.2)
+                .curioText(CurioFont.labelSmall.with(tracking: 1.2))
                 .foregroundStyle(colors.primary)
 
             DrawerNavRow(
@@ -553,13 +552,14 @@ private struct DrawerNavRow: View {
                 Image(systemName: icon)
                     .foregroundStyle(contentTint)
                 Text(label)
-                    .font(.system(size: 14, weight: selected ? .bold : .regular))
+                    .curioText(CurioFont.titleSmall.with(weight: selected ? .bold : .regular))
                     .foregroundStyle(tint ?? colors.onSurface)
                 Spacer(minLength: 0)
             }
             .padding(.leading, selected ? 0 : 12)
             .padding(.trailing, 12)
-            .frame(height: 48)
+            .padding(.vertical, 6)
+            .frame(minHeight: 48)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 (selected ? colors.primary.opacity(0.12) : Color.clear),
@@ -615,28 +615,28 @@ private struct XAccountCard: View {
                 ZStack {
                     Circle().fill(colors.primary.opacity(0.15))
                     Text(initial)
-                        .font(.system(size: 16, weight: .black))
+                        .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.primary)
                 }
                 .frame(width: 40, height: 40)
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text(displayName)
-                        .font(.system(size: 14, weight: .bold))
+                        .curioText(CurioFont.titleSmall)
                         .foregroundStyle(colors.onSurface)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                     Text(handle)
-                        .font(.system(size: 11, weight: .regular))
+                        .curioText(CurioFont.caption)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 // The bold "𝕏" mark (U+1D54F MATHEMATICAL DOUBLE-STRUCK CAPITAL X), carried verbatim.
                 Text("𝕏")
-                    .font(.system(size: 16, weight: .black))
+                    .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
                     .foregroundStyle(colors.onSurface.opacity(0.45))
             }
             .padding(14)

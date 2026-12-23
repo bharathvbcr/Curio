@@ -107,24 +107,23 @@ struct ManualAddBookmarkDialog: View {
     var body: some View {
         SlideUpCard(tier: tier, spacing: 16, horizontalAlignment: .center) {
             Text("ADD SNIPPET OR URL")
-                .font(.system(size: 18, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
                 .foregroundStyle(colors.primary)
 
             Text("Enter a URL link or a plain text snippet. You can instantly preview the summary before committing the bookmark database save.")
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
 
             TextEditor(text: $textInput)
-                .font(.system(size: 14, weight: .medium))
-                .frame(height: 140)
+                .curioText(CurioFont.bodyMedium.with(tracking: 0))
+                .frame(minHeight: 140)
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .overlay(alignment: .topLeading) {
                     if textInput.isEmpty {
                         Text("https://example.com/article\n\nOr type/paste your snippet to analyze here...")
-                            .font(.system(size: 14, weight: .regular))
+                            .curioText(CurioFont.bodyMedium.with(weight: .regular, tracking: 0))
                             .foregroundStyle(colors.onSurface.opacity(0.4))
                             .padding(12)
                             .allowsHitTesting(false)
@@ -142,8 +141,7 @@ struct ManualAddBookmarkDialog: View {
 
             if !errorText.isEmpty {
                 Text(errorText)
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(colors.error)
             }
 
@@ -153,20 +151,17 @@ struct ManualAddBookmarkDialog: View {
                     .controlSize(.small)
                     .tint(colors.primary)
                 Text("Architecting cognitive preview...")
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.labelSmall)
                     .foregroundStyle(colors.primary)
             }
 
             if let summary = previewSummary {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("INSTANT AI PREVIEW")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.primary)
                     Text(summary)
-                        .font(.system(size: 12, weight: .regular))
-                        .lineSpacing(16 - 12)
+                        .curioText(CurioFont.bodySmall.with(lineHeight: 16))
                         .foregroundStyle(colors.onSurface)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,11 +183,13 @@ struct ManualAddBookmarkDialog: View {
                     }
                 } label: {
                     Text("PREVIEW COGNITIVE SUMMARY")
-                        .font(.system(size: 14, weight: .heavy))
-                        .tracking(0.1)
+                        .curioText(CurioFont.labelLarge.with(weight: .heavy))
                         .foregroundStyle(colors.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
+                        .frame(minHeight: 44)
                         .background(colors.secondary.opacity(0.15),
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -203,10 +200,12 @@ struct ManualAddBookmarkDialog: View {
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
                     Text("CANCEL")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.onSurface.opacity(0.05),
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -221,10 +220,12 @@ struct ManualAddBookmarkDialog: View {
                     }
                 } label: {
                     Text("PROCESS & ADD")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.primary,
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -267,24 +268,23 @@ struct NotesEditorDialog: View {
             horizontalAlignment: .center
         ) {
             Text(existingIsBlank ? "ADD A NOTE" : "EDIT NOTE")
-                .font(.system(size: 18, weight: .heavy))
-                .tracking(1.0)
+                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
                 .foregroundStyle(colors.tertiary)
 
             Text("Your private annotation for this entry — thoughts, why you saved it, follow-ups. Stays on this device.")
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
 
             TextEditor(text: $noteInput)
-                .font(.system(size: 14, weight: .medium))
-                .frame(height: 160)
+                .curioText(CurioFont.bodyMedium.with(tracking: 0))
+                .frame(minHeight: 160)
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .overlay(alignment: .topLeading) {
                     if noteInput.isEmpty {
                         Text("Type your note here…")
-                            .font(.system(size: 14, weight: .regular))
+                            .curioText(CurioFont.bodyMedium.with(weight: .regular, tracking: 0))
                             .foregroundStyle(colors.onSurface.opacity(0.4))
                             .padding(12)
                             .allowsHitTesting(false)
@@ -299,10 +299,12 @@ struct NotesEditorDialog: View {
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
                     Text("CANCEL")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.onSurface.opacity(0.05),
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -314,10 +316,12 @@ struct NotesEditorDialog: View {
                     onSave(trimmed.isEmpty ? nil : trimmed)
                 } label: {
                     Text(noteInput.isBlank && !existingIsBlank ? "CLEAR" : "SAVE")
-                        .font(.system(size: 14, weight: .black))
+                        .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onTertiary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(minHeight: 48)
                         .background(colors.tertiary,
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -360,7 +364,7 @@ struct CurioEmptyState: View {
 
                 // Frosted central shield orb.
                 Image(systemName: "bookmark.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .curioSymbol(size: 28, weight: .semibold, relativeTo: .title)
                     .foregroundStyle(colors.primary)
                     .accessibilityLabel("No bookmarks")
                     .frame(width: 64, height: 64)
@@ -374,12 +378,11 @@ struct CurioEmptyState: View {
 
             VStack(spacing: 8) {
                 Text("YOUR CURIO ARCHIVE IS EMPTY")
-                    .font(.system(size: 18, weight: .heavy))
-                    .tracking(1.0)
+                    .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
                     .foregroundStyle(colors.onSurface)
+                    .multilineTextAlignment(.center)
                 Text("Sync down recent bookmarks from your X timeline, or manually input text snippets and web links to build your curated, searchable database.")
-                    .font(.system(size: 12, weight: .regular))
-                    .lineSpacing(18 - 12)
+                    .curioText(CurioFont.bodySmall.with(lineHeight: 18))
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
@@ -387,8 +390,7 @@ struct CurioEmptyState: View {
 
             Button(action: onActionClick) {
                 Text("INITIALIZE RETRIEVAL SYNC")
-                    .font(.system(size: 11, weight: .black))
-                    .tracking(0.5)
+                    .curioText(CurioFont.captionBlack.with(tracking: 0.5))
                     .foregroundStyle(colors.onPrimary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)

@@ -39,16 +39,17 @@ struct GlassTopBar<NavigationIcon: View, Actions: View>: View {
             navigationIcon()
             Text(title)
                 // titleLarge @ 20pt Bold, onSurface — matches the Compose `.copy(...)`.
-                .font(.system(size: 20, weight: .bold))
+                .curioText(CurioFont.titleLarge.with(size: 20, weight: .bold, tracking: 0))
                 .foregroundStyle(colors.onSurface)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .lineLimit(1)
             actions()
         }
         .padding(.horizontal, 16)
-        .frame(height: 64)
+        .frame(minHeight: 64)
         .frame(maxWidth: .infinity)
         .glassSurface(tier: tier, tint: tintColor, borderColor: borderColor)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         // Compose wrapped the glass box in `.padding(horizontal = 16.dp, vertical = 8.dp)`
         // (outside the surface). `.statusBarsPadding()` is provided by the hosting safe-area
         // inset; standalone use should add `.padding(.top, safeAreaTop)` at the call site.

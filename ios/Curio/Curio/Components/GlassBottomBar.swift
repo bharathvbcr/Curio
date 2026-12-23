@@ -70,9 +70,10 @@ struct GlassBottomBar: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(height: 72)
+        .frame(minHeight: 72)
         .frame(maxWidth: .infinity)
         .glassSurface(tier: tier, tint: tintColor, borderColor: borderColor)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         // Compose wrapped the glass box in `.padding(horizontal = 16.dp, vertical = 12.dp)`.
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -96,7 +97,7 @@ struct GlassBottomBar: View {
                 if isSelected {
                     Text(item.label)
                         // labelLarge overridden to fontSize 13 (Compose `.copy(fontSize = 13.sp)`).
-                        .font(.system(size: 13, weight: .bold))
+                        .curioText(CurioFont.labelLarge.with(size: 13))
                         .foregroundStyle(contentColor)
                         .padding(.leading, 6)
                         // expandHorizontally + fadeIn / shrinkHorizontally + fadeOut (liquid spring).

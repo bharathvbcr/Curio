@@ -111,18 +111,17 @@ struct CurioChatView: View {
                     Circle()
                         .fill(curioAccentBrush(primary: colors.primary, tertiary: colors.tertiary))
                     Image(systemName: "sparkles")
-                        .font(.system(size: 18))
+                        .curioSymbol(size: 18, relativeTo: .headline)
                         .foregroundStyle(Color.white)
                 }
                 .frame(width: 34, height: 34)
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Curio AI")
-                        .font(.system(size: 18, weight: .black))
+                        .curioText(CurioFont.titleMedium.with(tracking: 0))
                         .foregroundStyle(colors.onSurface)
                     Text("Grounded in your saved research")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(1.0)
+                        .curioText(CurioFont.labelSmall)
                         .foregroundStyle(colors.onSurface.opacity(0.55))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -133,7 +132,7 @@ struct CurioChatView: View {
                         viewModel.clearChat()
                     } label: {
                         Image(systemName: "trash.slash")
-                            .font(.system(size: 18))
+                            .curioSymbol(size: 18, relativeTo: .headline)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                             .frame(width: 44, height: 44)
                             .accessibilityLabel("Clear conversation")
@@ -161,7 +160,7 @@ struct CurioChatView: View {
             ZStack {
                 Circle().fill(colors.primary.opacity(0.12))
                 Image(systemName: "brain.head.profile")
-                    .font(.system(size: 38))
+                    .curioSymbol(size: 38, relativeTo: .largeTitle)
                     .foregroundStyle(colors.primary)
             }
             .frame(width: 76, height: 76)
@@ -170,18 +169,18 @@ struct CurioChatView: View {
 
             if !viewModel.xaiKeyConfigured {
                 Text("Connect your xAI key")
-                    .font(.system(size: 18, weight: .black))
+                    .curioText(CurioFont.titleMedium.with(tracking: 0))
                     .foregroundStyle(colors.onSurface)
                     .multilineTextAlignment(.center)
                 Text("Add your API key in Settings to chat with Grok about your saved research.")
-                    .font(.system(size: 12))
+                    .curioText(CurioFont.bodySmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
                 Spacer().frame(height: 16)
                 Button(action: onNavigateToSettings) {
                     Text("OPEN SETTINGS")
-                        .font(.system(size: 13, weight: .black))
+                        .curioText(CurioFont.footnote.with(weight: .black))
                         .foregroundStyle(colors.primary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
@@ -190,18 +189,18 @@ struct CurioChatView: View {
                 .buttonStyle(.curioPressBounce)
             } else if viewModel.stats.totalCount == 0 {
                 Text("Your index is empty")
-                    .font(.system(size: 18, weight: .black))
+                    .curioText(CurioFont.titleMedium.with(tracking: 0))
                     .foregroundStyle(colors.onSurface)
                     .multilineTextAlignment(.center)
                 Text("Sync bookmarks from X first, then ask Curio to summarize or explore them.")
-                    .font(.system(size: 12))
+                    .curioText(CurioFont.bodySmall)
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
                 Spacer().frame(height: 16)
                 Button(action: onNavigateToBookmarks) {
                     Text("GO TO BOOKMARKS")
-                        .font(.system(size: 13, weight: .black))
+                        .curioText(CurioFont.footnote.with(weight: .black))
                         .foregroundStyle(colors.primary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
@@ -210,11 +209,11 @@ struct CurioChatView: View {
                 .buttonStyle(.curioPressBounce)
             } else {
             Text("Ask anything about your index")
-                .font(.system(size: 18, weight: .black))
+                .curioText(CurioFont.titleMedium.with(tracking: 0))
                 .foregroundStyle(colors.onSurface)
                 .multilineTextAlignment(.center)
             Text("I read across everything you've saved.")
-                .font(.system(size: 12, weight: .regular))
+                .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
 
@@ -231,7 +230,7 @@ struct CurioChatView: View {
                         viewModel.sendChatMessage(s)
                     } label: {
                         Text(s)
-                            .font(.system(size: 12, weight: .bold))
+                            .curioText(CurioFont.bodySmallBold)
                             .foregroundStyle(colors.onSurface)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
@@ -276,7 +275,7 @@ struct CurioChatView: View {
                                 .padding(.vertical, 14)
                                 .glassSurface(tier: tier, shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
                                 Text(loadingLabel)
-                                    .font(.system(size: 11, weight: .bold))
+                                    .curioText(CurioFont.captionBold)
                                     .foregroundStyle(colors.onSurface.opacity(0.55))
                             }
                             Spacer(minLength: 0)
@@ -328,7 +327,7 @@ struct CurioChatView: View {
                     ZStack {
                         Circle().fill(colors.error.opacity(0.2))
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 13))
+                            .curioSymbol(size: 13, relativeTo: .footnote)
                             .foregroundStyle(colors.error)
                     }
                     .frame(width: 28, height: 28)
@@ -353,7 +352,7 @@ struct CurioChatView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.clockwise")
                             Text("Retry")
-                                .font(.system(size: 12, weight: .black))
+                                .curioText(CurioFont.bodySmall.with(weight: .black))
                         }
                         .foregroundStyle(colors.error)
                         .padding(.horizontal, 12)
@@ -365,7 +364,7 @@ struct CurioChatView: View {
                 }
                 if isAi && !isError && msg.semanticCacheHit {
                     Text("Cached")
-                        .font(.system(size: 11, weight: .bold))
+                        .curioText(CurioFont.captionBold)
                         .foregroundStyle(colors.onSurface.opacity(0.45))
                         .accessibilityIdentifier("chat_cached_badge_\(msg.id)")
                 }
@@ -375,7 +374,7 @@ struct CurioChatView: View {
                     }
                 } else if isAi && !isError, msg.semanticFeedbackAccepted != nil {
                     Text(msg.semanticFeedbackAccepted == true ? "Thanks for the feedback" : "Feedback noted")
-                        .font(.system(size: 11))
+                        .curioText(CurioFont.caption)
                         .foregroundStyle(colors.onSurface.opacity(0.45))
                 }
                 if isAi && !isError && !msg.citations.isEmpty {
@@ -396,7 +395,7 @@ struct CurioChatView: View {
         ZStack {
             Circle().fill(curioAccentBrush(primary: colors.primary, tertiary: colors.tertiary))
             Image(systemName: "sparkles")
-                .font(.system(size: glyph))
+                .curioSymbol(size: glyph, relativeTo: .body)
                 .foregroundStyle(Color.white)
         }
         .frame(width: size, height: size)
@@ -420,7 +419,7 @@ struct CurioChatView: View {
                     prompt: Text("Ask Curio anything…")
                         .foregroundColor(colors.onSurface.opacity(0.4))
                 )
-                .font(.system(size: 14))
+                .curioText(CurioFont.titleSmall.with(weight: .regular))
                 .foregroundStyle(colors.onSurface)
                 .textFieldStyle(.plain)
                 .submitLabel(.send)
@@ -436,7 +435,7 @@ struct CurioChatView: View {
                         .frame(width: 46, height: 46)
                         .overlay {
                             Image(systemName: "paperplane.fill")
-                                .font(.system(size: 20))
+                                .curioSymbol(size: 20, relativeTo: .title3)
                                 .foregroundStyle(textInput.isBlankChatScreen ? colors.onSurface.opacity(0.4) : Color.white)
                                 .accessibilityLabel("Send")
                         }
@@ -552,7 +551,7 @@ private struct SemanticFeedbackRow: View {
                 onFeedback(true)
             } label: {
                 Image(systemName: "hand.thumbsup")
-                    .font(.system(size: 14))
+                    .curioSymbol(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(colors.onSurface.opacity(0.55))
                     .frame(width: 36, height: 36)
             }
@@ -564,7 +563,7 @@ private struct SemanticFeedbackRow: View {
                 onFeedback(false)
             } label: {
                 Image(systemName: "hand.thumbsdown")
-                    .font(.system(size: 14))
+                    .curioSymbol(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(colors.onSurface.opacity(0.55))
                     .frame(width: 36, height: 36)
             }
@@ -601,10 +600,10 @@ private struct CitationStrip: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 12))
+                            .curioSymbol(size: 12, relativeTo: .caption)
                             .foregroundStyle(colors.primary)
                         Text("\(index + 1). \(host(of: url))")
-                            .font(.system(size: 11, weight: .bold))
+                            .curioText(CurioFont.captionBold)
                             .foregroundStyle(colors.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -680,14 +679,14 @@ private struct SourceChipRow: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         HStack(spacing: 6) {
             Image(systemName: icon(for: source))
-                .font(.system(size: 15))
+                .curioSymbol(size: 15, relativeTo: .subheadline)
                 .foregroundStyle(selected ? colors.primary : colors.onSurface.opacity(0.6))
             Text(source.label)
-                .font(.system(size: 12, weight: .bold))
+                .curioText(CurioFont.bodySmallBold)
                 .foregroundStyle(selected ? colors.primary : colors.onSurface.opacity(0.75))
             if selected {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 13))
+                    .curioSymbol(size: 13, relativeTo: .footnote)
                     .foregroundStyle(colors.primary)
                     .accessibilityLabel("Active")
             }
@@ -768,7 +767,7 @@ private struct ChatFlowLayout: Layout {
 extension CurioFont {
     /// `MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)` — the chat-bubble body role
     /// (bodyMedium is 14pt; line height bumped to 21 to match the Compose copy).
-    static let bodyMediumLineHeight21 = CurioTextStyle(size: 14, weight: .medium, tracking: 0.25, lineHeight: 21)
+    static let bodyMediumLineHeight21 = CurioTextStyle(size: 14, weight: .medium, tracking: 0.25, lineHeight: 21, textStyle: .subheadline)
 }
 
 // MARK: - String.isBlank parity
