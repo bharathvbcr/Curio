@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -793,26 +794,20 @@ internal fun BookmarkFeedScreen(
         // 0.5 LOGIN SUCCESS BANNER (lowest priority — suppressed while any sync/AI status is live)
         if (statusSlot == 5) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
-                        .padding(12.dp)
+                CurioStatusBanner(
+                    tier = tier,
+                    liveRegionMode = LiveRegionMode.Polite,
+                    tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = loginSuccessMessage ?: "",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onDismissLoginSuccess, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
-                        }
+                    Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = loginSuccessMessage ?: "",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismissLoginSuccess, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -823,109 +818,96 @@ internal fun BookmarkFeedScreen(
             item {
             when (val state = syncState) {
                 is SyncUiState.Loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f))
-                            .padding(12.dp)
+                    CurioStatusBanner(
+                        tier = tier,
+                        liveRegionMode = LiveRegionMode.Polite,
+                        tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text(
-                                state.message ?: "Synchronizing bookmarks feed from X.com...",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(
+                            state.message ?: "Synchronizing bookmarks feed from X.com...",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                        )
                     }
                 }
                 is SyncUiState.Success -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f))
-                            .padding(12.dp)
+                    CurioStatusBanner(
+                        tier = tier,
+                        liveRegionMode = LiveRegionMode.Polite,
+                        tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Text(
-                                state.message,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { viewModel.dismissSyncBanner() }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
-                            }
+                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            state.message,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { viewModel.dismissSyncBanner() }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
                         }
                     }
                 }
                 is SyncUiState.RateLimited -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
-                            .padding(12.dp)
+                    // Announce on initial entry and every 15s milestone rather than flooding TalkBack every second.
+                    val initialSeconds = remember { state.secondsLeft }
+                    val shouldAnnounce = state.secondsLeft == initialSeconds || state.secondsLeft % 15 == 0
+                    CurioStatusBanner(
+                        tier = tier,
+                        liveRegionMode = if (shouldAnnounce) LiveRegionMode.Polite else null,
+                        tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Default.Timer, contentDescription = "Rate limited lockout", tint = MaterialTheme.colorScheme.error)
-                            Text(
-                                "X Rate Limited. Resume syncing in ${state.secondsLeft}s",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Black,
-                                    color = MaterialTheme.colorScheme.error
-                                )
+                        Icon(Icons.Default.Timer, contentDescription = "Rate limited lockout", tint = MaterialTheme.colorScheme.error)
+                        Text(
+                            "X Rate Limited. Resume syncing in ${state.secondsLeft}s",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.error
                             )
-                        }
+                        )
                     }
                 }
                 is SyncUiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f))
-                            .padding(12.dp)
+                    CurioStatusBanner(
+                        tier = tier,
+                        liveRegionMode = LiveRegionMode.Assertive,
+                        tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Icon(
+                            Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = state.error,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { viewModel.syncBookmarks(fetchNextPage = false) },
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                Icons.Default.ErrorOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
+                                Icons.Default.Refresh,
+                                contentDescription = "Retry sync",
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = state.error,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
+                        }
+                        IconButton(
+                            onClick = { viewModel.dismissSyncBanner() },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss",
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                modifier = Modifier.size(18.dp)
                             )
-                            IconButton(
-                                onClick = { viewModel.syncBookmarks(fetchNextPage = false) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = "Retry sync",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.dismissSyncBanner() },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -940,39 +922,33 @@ internal fun BookmarkFeedScreen(
             // Non-null here: statusSlot == 1 requires globalAnalysisError != null.
             val errorMsg = globalAnalysisError!!.error
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassSurface(tier = tier, tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f))
-                        .padding(12.dp)
+                CurioStatusBanner(
+                    tier = tier,
+                    liveRegionMode = LiveRegionMode.Assertive,
+                    tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "AI analysis failed: $errorMsg",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.clearAnalysisError() },
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
-                            Icons.Default.ErrorOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = "AI analysis failed: $errorMsg",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { viewModel.clearAnalysisError() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
                     }
                 }
             }

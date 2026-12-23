@@ -342,3 +342,209 @@ extension CurioFont {
     /// role (bodySmall is 12pt; line height bumped to 19 to match the Compose copy).
     static let bodySmallLineHeight19 = CurioTextStyle(size: 12, weight: .regular, tracking: 0.4, lineHeight: 19, textStyle: .caption)
 }
+
+// MARK: - CurioAccessibilityAnnouncer
+
+/// `@MainActor` VoiceOver announcement helper (WCAG 2.2 SC 4.1.3).
+///
+/// Uses `AccessibilityNotification.Announcement(_:).post()` natively on iOS 26 / macOS 26 under
+/// Swift 6 strict concurrency, with deduplication and key-based throttling so rapid countdown
+/// updates (such as `SyncUiState.rateLimited`) do not flood the speech queue every second.
+@MainActor
+enum CurioAccessibilityAnnouncer {
+    private static var lastMessage: String?
+    private static var lastAnnouncementDate: Date = .distantPast
+    private static var lastThrottleDates: [String: Date] = [:]
+
+    static func announce(
+        _ message: String,
+        minInterval: TimeInterval = 0,
+        throttleKey: String? = nil
+    ) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let now = Date()
+        if let throttleKey, minInterval > 0 {
+            if let previous = lastThrottleDates[throttleKey],
+               now.timeIntervalSince(previous) < minInterval {
+                return
+            }
+            lastThrottleDates[throttleKey] = now
+        } else if trimmed == lastMessage, now.timeIntervalSince(lastAnnouncementDate) < 1.5 {
+            return
+        }
+
+        lastMessage = trimmed
+        lastAnnouncementDate = now
+        AccessibilityNotification.Announcement(trimmed).post()
+    }
+}
+
+// MARK: - CurioToggleRow
+
+/// Shared accessible switch row (WCAG 2.2 SC 4.1.2).
+///
+/// Renders title, optional subtitle, optional decorative leading icon, and a natively labeled
+/// `Toggle(isOn:)` with `.accessibilityLabel(title)` and `.accessibilityHint(subtitle ?? "")`
+/// so VoiceOver reads one merged switch control without empty `.labelsHidden()` traps.
+struct CurioToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    var systemImage: String? = nil
+    var iconTint: Color? = nil
+    @Binding var isOn: Bool
+    var tint: Color? = nil
+    var titleStyle: CurioTextStyle = CurioFont.titleSmall
+    var subtitleStyle: CurioTextStyle = CurioFont.labelSmall
+    var subtitleColor: Color? = nil
+    var subtitleSpacing: CGFloat = 4
+    var accessibilityIdentifier: String? = nil
+
+    @Environment(\.curioColors) private var colors
+
+    @ViewBuilder
+    var body: some View {
+        let toggle = Toggle(isOn: $isOn) {
+            HStack(spacing: 10) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .curioSymbol(size: 18, relativeTo: .headline)
+                        .foregroundStyle(iconTint ?? colors.onSurface.opacity(0.5))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: subtitleSpacing) {
+                    Text(title)
+                        .curioText(titleStyle)
+                        .foregroundStyle(colors.onSurface)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .curioText(subtitleStyle)
+                            .foregroundStyle(subtitleColor ?? colors.onSurface.opacity(0.6))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .tint(tint ?? colors.primary)
+        .accessibilityLabel(title)
+        .accessibilityHint(subtitle ?? "")
+        .frame(maxWidth: .infinity)
+
+        if let accessibilityIdentifier {
+            toggle.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            toggle
+        }
+    }
+}
+
+// MARK: - CurioSectionHeader
+
+/// Shared accessible section heading (WCAG 2.2 SC 1.3.1).
+///
+/// Applies `.accessibilityAddTraits(.isHeader)` so VoiceOver rotor heading navigation jumps
+/// cleanly across settings cards and editor sections.
+struct CurioSectionHeader: View {
+    let title: String
+    var style: CurioTextStyle = CurioFont.titleMedium.with(weight: .bold, tracking: 0)
+    var color: Color? = nil
+    var systemImage: String? = nil
+    var iconSize: CGFloat = 20
+    var iconRelativeTo: Font.TextStyle = .title3
+    var iconColor: Color? = nil
+    var iconSpacing: CGFloat = 8
+    var fillWidth: Bool = false
+
+    @Environment(\.curioColors) private var colors
+
+    var body: some View {
+        Group {
+            if let systemImage {
+                HStack(spacing: iconSpacing) {
+                    Image(systemName: systemImage)
+                        .curioSymbol(size: iconSize, relativeTo: iconRelativeTo)
+                        .foregroundStyle(iconColor ?? colors.primary)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .curioText(style)
+                        .foregroundStyle(color ?? colors.onSurface)
+                }
+                .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(title)
+                    .curioText(style)
+                    .foregroundStyle(color ?? colors.onSurface)
+                    .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
+}
+
+// MARK: - CurioStatusBanner
+
+/// Shared accessible glass status/error banner (WCAG 2.2 SC 4.1.3).
+///
+/// Announces status changes via `CurioAccessibilityAnnouncer` on appearance and message update
+/// without moving VoiceOver focus, while keeping action buttons (such as Retry or Dismiss)
+/// independently focusable.
+struct CurioStatusBanner<S: Shape, Content: View>: View {
+    let tier: GlassTier
+    let announcement: String
+    let shape: S
+    var tint: Color? = nil
+    var borderColor: Color? = nil
+    var spacing: CGFloat = 8
+    var announcementThrottleKey: String? = nil
+    var announcementMinInterval: TimeInterval = 0
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassSurface(tier: tier, shape: shape, tint: tint, borderColor: borderColor)
+        .onAppear {
+            CurioAccessibilityAnnouncer.announce(
+                announcement,
+                minInterval: announcementMinInterval,
+                throttleKey: announcementThrottleKey
+            )
+        }
+        .onChange(of: announcement) { _, newValue in
+            CurioAccessibilityAnnouncer.announce(
+                newValue,
+                minInterval: announcementMinInterval,
+                throttleKey: announcementThrottleKey
+            )
+        }
+    }
+}
+
+extension CurioStatusBanner where S == RoundedRectangle {
+    init(
+        tier: GlassTier,
+        announcement: String,
+        tint: Color? = nil,
+        borderColor: Color? = nil,
+        spacing: CGFloat = 8,
+        announcementThrottleKey: String? = nil,
+        announcementMinInterval: TimeInterval = 0,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.tier = tier
+        self.announcement = announcement
+        self.shape = GlassTokens.containerShape
+        self.tint = tint
+        self.borderColor = borderColor
+        self.spacing = spacing
+        self.announcementThrottleKey = announcementThrottleKey
+        self.announcementMinInterval = announcementMinInterval
+        self.content = content
+    }
+}

@@ -56,6 +56,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -323,6 +326,7 @@ fun ManualAddBookmarkDialog(
                         textInput = it
                         if (it.isNotBlank()) errorText = ""
                     },
+                    label = { Text("URL or text snippet") },
                     placeholder = {
                         Text(
                             text = "https://example.com/article\n\nOr type/paste your snippet to analyze here...",
@@ -344,7 +348,8 @@ fun ManualAddBookmarkDialog(
                 if (errorText.isNotEmpty()) {
                     Text(
                         text = errorText,
-                        style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.error)
+                        style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
                     )
                 }
 
@@ -498,6 +503,7 @@ fun NotesEditorDialog(
                 androidx.compose.material3.OutlinedTextField(
                     value = noteInput,
                     onValueChange = { noteInput = it },
+                    label = { Text("Private note") },
                     placeholder = {
                         Text(
                             text = "Type your note here…",

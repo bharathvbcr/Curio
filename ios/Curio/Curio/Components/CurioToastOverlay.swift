@@ -13,19 +13,31 @@ struct CurioToastOverlay: View {
     @Environment(\.curioColors) private var colors
 
     var body: some View {
-        if let message {
-            Text(message)
-                .curioText(CurioFont.footnoteBold)
-                .foregroundStyle(colors.inverseOnSurface)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(
-                    colors.inverseSurface.opacity(0.92),
-                    in: Capsule()
-                )
-                .shadow(radius: 8, y: 2)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .accessibilityIdentifier("curio_toast")
+        Group {
+            if let message {
+                Text(message)
+                    .curioText(CurioFont.footnoteBold)
+                    .foregroundStyle(colors.inverseOnSurface)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(
+                        colors.inverseSurface.opacity(0.92),
+                        in: Capsule()
+                    )
+                    .shadow(radius: 8, y: 2)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityIdentifier("curio_toast")
+                    .onAppear {
+                        if !message.isBlank {
+                            CurioAccessibilityAnnouncer.announce(message)
+                        }
+                    }
+            }
+        }
+        .onChange(of: message) { _, newValue in
+            if let newValue, !newValue.isBlank {
+                CurioAccessibilityAnnouncer.announce(newValue)
+            }
         }
     }
 }

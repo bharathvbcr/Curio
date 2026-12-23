@@ -537,32 +537,29 @@ struct SpaceEditorDialog: View {
                 .accessibilityIdentifier("space_description_input")
 
             // Pin-to-top toggle.
-            HStack(spacing: 10) {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .curioSymbol(size: 18, relativeTo: .headline)
-                    .foregroundStyle(isPinned ? accent : colors.onSurface.opacity(0.5))
-                Text("Pin to top")
-                    .curioText(CurioFont.titleSmall.with(weight: .semibold))
-                    .foregroundStyle(colors.onSurface)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Toggle("", isOn: $isPinned)
-                    .labelsHidden()
-                    .tint(accent)
-                    .accessibilityIdentifier("space_pin_switch")
-            }
+            CurioToggleRow(
+                title: "Pin to top",
+                systemImage: isPinned ? "pin.fill" : "pin",
+                iconTint: isPinned ? accent : colors.onSurface.opacity(0.5),
+                isOn: $isPinned,
+                tint: accent,
+                titleStyle: CurioFont.titleSmall.with(weight: .semibold),
+                accessibilityIdentifier: "space_pin_switch"
+            )
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(colors.onSurface.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .onTapGesture { isPinned.toggle() }
 
             // Color picker.
-            Text("COLOR")
-                .curioText(CurioFont.captionBold)
-                .foregroundStyle(colors.onSurface.opacity(0.6))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            CurioSectionHeader(
+                title: "COLOR",
+                style: CurioFont.captionBold,
+                color: colors.onSurface.opacity(0.6),
+                fillWidth: true
+            )
             FlowGrid(items: spacePalette, spacing: 10) { swatch in
                 let selected = swatch == color
+                let index = spacePalette.firstIndex(of: swatch) ?? 0
                 Button { color = swatch } label: {
                     ZStack {
                         Circle().fill(Color(packedARGB: swatch))
@@ -580,13 +577,17 @@ struct SpaceEditorDialog: View {
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Color \(index + 1)")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
 
             // Icon picker.
-            Text("ICON")
-                .curioText(CurioFont.captionBold)
-                .foregroundStyle(colors.onSurface.opacity(0.6))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            CurioSectionHeader(
+                title: "ICON",
+                style: CurioFont.captionBold,
+                color: colors.onSurface.opacity(0.6),
+                fillWidth: true
+            )
             FlowGrid(items: spaceIconKeys, spacing: 10) { key in
                 let selected = key == icon
                 Button { icon = key } label: {
@@ -675,14 +676,16 @@ private struct SpaceRulesEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .curioSymbol(size: 14, relativeTo: .subheadline)
-                    .foregroundStyle(accent)
-                Text("SMART RULES")
-                    .curioText(CurioFont.captionBold)
-                    .foregroundStyle(onSurface.opacity(0.6))
-            }
+            CurioSectionHeader(
+                title: "SMART RULES",
+                style: CurioFont.captionBold,
+                color: onSurface.opacity(0.6),
+                systemImage: "sparkles",
+                iconSize: 14,
+                iconRelativeTo: .subheadline,
+                iconColor: accent,
+                iconSpacing: 6
+            )
             Text("Auto-file bookmarks that match these conditions.")
                 .curioText(CurioFont.caption)
                 .foregroundStyle(onSurface.opacity(0.45))
@@ -799,24 +802,19 @@ private struct SpaceRulesEditor: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Auto-file matches")
-                            .curioText(CurioFont.titleSmall.with(weight: .semibold))
-                            .foregroundStyle(onSurface)
-                        Text(autoFile
-                             ? "New & existing matches are filed automatically."
-                             : "Rules run only when you tap Apply.")
-                            .curioText(CurioFont.caption)
-                            .foregroundStyle(onSurface.opacity(0.45))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Toggle("", isOn: $autoFile)
-                        .labelsHidden()
-                        .tint(accent)
-                        .accessibilityIdentifier("space_autofile_switch")
-                }
-                .frame(maxWidth: .infinity)
+                CurioToggleRow(
+                    title: "Auto-file matches",
+                    subtitle: autoFile
+                        ? "New & existing matches are filed automatically."
+                        : "Rules run only when you tap Apply.",
+                    isOn: $autoFile,
+                    tint: accent,
+                    titleStyle: CurioFont.titleSmall.with(weight: .semibold),
+                    subtitleStyle: CurioFont.caption,
+                    subtitleColor: onSurface.opacity(0.45),
+                    subtitleSpacing: 0,
+                    accessibilityIdentifier: "space_autofile_switch"
+                )
                 .padding(.top, 2)
             }
         }

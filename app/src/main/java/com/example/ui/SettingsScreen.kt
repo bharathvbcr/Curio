@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,8 +72,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
@@ -200,33 +199,15 @@ internal fun SettingsScreen(
                 .padding(16.dp)
         ) {
             Column {
-                Text(
-                    text = "Aesthetics & Colors",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "Aesthetics & Colors")
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Material You Theme",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Toggle wallpaper-based dynamic colors (Android only)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    }
-                    Switch(
-                        checked = useDynamicColor,
-                        onCheckedChange = { viewModel.setUseDynamicColor(it) },
-                        modifier = Modifier.testTag("dynamic_color_switch")
-                    )
-                }
+                CurioToggleRow(
+                    title = "Material You Theme",
+                    subtitle = "Toggle wallpaper-based dynamic colors (Android only)",
+                    checked = useDynamicColor,
+                    onCheckedChange = { viewModel.setUseDynamicColor(it) },
+                    testTag = "dynamic_color_switch"
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
                 androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
@@ -240,27 +221,16 @@ internal fun SettingsScreen(
 
                 val themeSetting by viewModel.themeSetting.collectAsStateWithLifecycle()
 
-                listOf(
-                    AppThemeSetting.SYSTEM to "System Aware (Follow OS Theme)",
-                    AppThemeSetting.LIGHT to "Liquid Glass Frost Light",
-                    AppThemeSetting.DARK to "Liquid Glass Charcoal Dark"
-                ).forEach { (themeOption, optionTitle) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressBounce { viewModel.setThemeSetting(themeOption) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
+                Column(modifier = Modifier.selectableGroup()) {
+                    listOf(
+                        AppThemeSetting.SYSTEM to "System Aware (Follow OS Theme)",
+                        AppThemeSetting.LIGHT to "Liquid Glass Frost Light",
+                        AppThemeSetting.DARK to "Liquid Glass Charcoal Dark"
+                    ).forEach { (themeOption, optionTitle) ->
+                        CurioRadioRow(
+                            label = optionTitle,
                             selected = themeSetting == themeOption,
                             onClick = { viewModel.setThemeSetting(themeOption) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = optionTitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -281,10 +251,7 @@ internal fun SettingsScreen(
                 val keyConfigured = keyStatus is XaiKeyStatus.Present
                 // Not using rememberSaveable intentionally: key input is transient; saved key is in TokenStore.
                 val keyInput = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-                Text(
-                    text = "xAI API Key",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "xAI API Key")
                 // Live status line: tells the user whether a key is present, WHERE it came from
                 // (loaded from encrypted storage vs just saved), and whether it is actually live —
                 // verified against xAI's key-introspection endpoint — rather than merely stored.
@@ -408,10 +375,7 @@ internal fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val clientIdStatus by viewModel.xClientIdStatus.collectAsStateWithLifecycle()
                 val clientIdInput = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-                Text(
-                    text = "X API Client ID",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "X API Client ID")
                 val (idColor, idText) = when (clientIdStatus) {
                     XClientIdStatus.BUILT_IN ->
                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f) to
@@ -491,30 +455,15 @@ internal fun SettingsScreen(
                 .padding(16.dp)
         ) {
             val allowAgentWrites by viewModel.allowAgentWrites.collectAsStateWithLifecycle()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Allow assistants to modify my bookmarks",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = "When off, AI agents and system assistants can still search and read " +
-                            "your library, but can't add bookmarks, edit notes, or change favourites.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = allowAgentWrites,
-                    onCheckedChange = { viewModel.setAllowAgentWrites(it) },
-                    modifier = Modifier.testTag("agent_writes_switch")
-                )
-            }
+            CurioToggleRow(
+                title = "Allow assistants to modify my bookmarks",
+                subtitle = "When off, AI agents and system assistants can still search and read " +
+                    "your library, but can't add bookmarks, edit notes, or change favourites.",
+                checked = allowAgentWrites,
+                onCheckedChange = { viewModel.setAllowAgentWrites(it) },
+                titleStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                testTag = "agent_writes_switch"
+            )
         }
 
         // Active Session Check & Clear Local Cache Card
@@ -525,10 +474,7 @@ internal fun SettingsScreen(
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Account",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "Account")
 
                 val accountName by viewModel.accountName.collectAsStateWithLifecycle()
                 val accountUsername by viewModel.accountUsername.collectAsStateWithLifecycle()
@@ -686,10 +632,7 @@ internal fun SettingsScreen(
             val context = LocalContext.current
             
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Data Portability & Porting",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "Data Portability & Porting")
                 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -831,38 +774,19 @@ internal fun SettingsMaintenanceScreen(
             }
             val semanticLayerEnabled by viewModel.semanticLayerEnabled.collectAsStateWithLifecycle()
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Research Intelligence",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                CurioSectionHeader(text = "Research Intelligence")
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Semantic acceleration",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = if (semanticLayerEnabled) {
-                                "On-device — caches answers, compresses retrieved context, and routes reasoning effort by complexity."
-                            } else {
-                                "Off — chat calls xAI directly with the full retrieved context."
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = semanticLayerEnabled,
-                        onCheckedChange = { viewModel.setSemanticLayerEnabled(it) },
-                        modifier = Modifier.testTag("semantic_layer_switch")
-                    )
-                }
+                CurioToggleRow(
+                    title = "Semantic acceleration",
+                    subtitle = if (semanticLayerEnabled) {
+                        "On-device — caches answers, compresses retrieved context, and routes reasoning effort by complexity."
+                    } else {
+                        "Off — chat calls xAI directly with the full retrieved context."
+                    },
+                    checked = semanticLayerEnabled,
+                    onCheckedChange = { viewModel.setSemanticLayerEnabled(it) },
+                    testTag = "semantic_layer_switch"
+                )
 
                 // Embedding engine chooser (working options only: Auto and On-device).
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1047,13 +971,10 @@ internal fun SettingsMaintenanceScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Text(
-                        text = "On-Device Embedding",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+                CurioSectionHeader(
+                    text = "On-Device Embedding",
+                    leadingIcon = Icons.Default.Psychology
+                )
                 Text(
                     text = "Private semantic indexing with EmbeddingGemma — vectors are computed entirely on your device, no cloud. ${com.example.data.embedding.EmbeddingModelManager.APPROX_SIZE_LABEL} download.",
                     style = MaterialTheme.typography.labelSmall,
@@ -1208,24 +1129,16 @@ internal fun SettingsMaintenanceScreen(
                 androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
 
                 // Index-while-charging toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Index while charging", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                        Text("Backfill embeddings on-device only when plugged in & battery isn't low", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    }
-                    Switch(
-                        checked = indexWhileCharging,
-                        onCheckedChange = {
-                            indexWhileCharging = it
-                            com.example.background.EmbeddingIndexScheduler.setEnabled(context, it)
-                        },
-                        modifier = Modifier.testTag("index_while_charging_switch")
-                    )
-                }
+                CurioToggleRow(
+                    title = "Index while charging",
+                    subtitle = "Backfill embeddings on-device only when plugged in & battery isn't low",
+                    checked = indexWhileCharging,
+                    onCheckedChange = {
+                        indexWhileCharging = it
+                        com.example.background.EmbeddingIndexScheduler.setEnabled(context, it)
+                    },
+                    testTag = "index_while_charging_switch"
+                )
             }
         }
 
@@ -1237,44 +1150,26 @@ internal fun SettingsMaintenanceScreen(
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Developer Render Options",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Expose Liquid-Glass Render Engine overrides for device testing",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = devRenderOptionsEnabled,
-                        onCheckedChange = { enabled ->
-                            devRenderOptionsEnabled = enabled
-                            context.applicationContext
-                                .getSharedPreferences(DEV_RENDER_PREFS, android.content.Context.MODE_PRIVATE)
-                                .edit()
-                                .putBoolean(KEY_DEV_RENDER_OPTIONS, enabled)
-                                .apply()
-                        },
-                        modifier = Modifier.testTag("dev_render_options_switch")
-                    )
-                }
+                CurioToggleRow(
+                    title = "Developer Render Options",
+                    subtitle = "Expose Liquid-Glass Render Engine overrides for device testing",
+                    checked = devRenderOptionsEnabled,
+                    onCheckedChange = { enabled ->
+                        devRenderOptionsEnabled = enabled
+                        context.applicationContext
+                            .getSharedPreferences(DEV_RENDER_PREFS, android.content.Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(KEY_DEV_RENDER_OPTIONS, enabled)
+                            .apply()
+                    },
+                    titleStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    testTag = "dev_render_options_switch"
+                )
 
                 if (devRenderOptionsEnabled) {
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                     Column {
-                        Text(
-                            text = "Liquid-Glass Render Engine",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        CurioSectionHeader(text = "Liquid-Glass Render Engine")
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Currently resolved: ${resolvedTier.name.uppercase()}",
@@ -1285,28 +1180,17 @@ internal fun SettingsMaintenanceScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        listOf(
-                            null to "Auto (Auto-detect features & RAM)",
-                            GlassTier.Full to "Full (RenderEffect Blur + Sheen)",
-                            GlassTier.Blur to "Blur (Frosted Alpha overlay)",
-                            GlassTier.Solid to "Solid (Translucent fill - Low RAM / Battery safe)"
-                        ).forEach { (tierOption, label) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .pressBounce { viewModel.setGlassTierOverride(tierOption) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
+                        Column(modifier = Modifier.selectableGroup()) {
+                            listOf(
+                                null to "Auto (Auto-detect features & RAM)",
+                                GlassTier.Full to "Full (RenderEffect Blur + Sheen)",
+                                GlassTier.Blur to "Blur (Frosted Alpha overlay)",
+                                GlassTier.Solid to "Solid (Translucent fill - Low RAM / Battery safe)"
+                            ).forEach { (tierOption, label) ->
+                                CurioRadioRow(
+                                    label = label,
                                     selected = glassTierOverride == tierOption,
                                     onClick = { viewModel.setGlassTierOverride(tierOption) }
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }

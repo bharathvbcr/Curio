@@ -37,10 +37,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.AuthState
+import com.example.ui.CurioStatusBanner
 import com.example.ui.components.CurioLogoMark
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.pressBounce
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -146,20 +148,16 @@ fun LoginScreen(
                     )
 
                     if (errorMessage != null) {
-                        Row(
+                        CurioStatusBanner(
+                            tier = tier,
+                            liveRegionMode = LiveRegionMode.Assertive,
+                            shape = RoundedCornerShape(12.dp),
+                            tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .glassSurface(
-                                    tier = tier,
-                                    shape = RoundedCornerShape(12.dp),
-                                    tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f)
-                                )
                                 .clickable { onDismissError() }
-                                .padding(12.dp)
-                                .testTag("login_error_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .testTag("login_error_banner")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ErrorOutline,

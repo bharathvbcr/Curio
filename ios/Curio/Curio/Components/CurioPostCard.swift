@@ -280,6 +280,8 @@ struct CurioPostCard: View {
             }
             .buttonStyle(.plain)
             .bounceScale(active: isSelected)
+            .accessibilityLabel("Select bookmark")
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             .accessibilityIdentifier("bookmark_select_checkbox_\(bookmark.id)")
 
             // Author avatar — gradient disc with initial or source glyph.

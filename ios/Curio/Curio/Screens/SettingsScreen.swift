@@ -119,9 +119,7 @@ struct SettingsView: View {
     private var aestheticsCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Aesthetics & Colors")
-                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Aesthetics & Colors")
 
                 Spacer().frame(height: 12)
 
@@ -164,9 +162,7 @@ struct SettingsView: View {
     private var xaiKeyCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("xAI API Key")
-                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "xAI API Key")
 
                 Text(.init(viewModel.xaiKeyConfigured
                      ? "Key configured — AI analysis, chat, and image generation are active. Rotate it anytime at [console.x.ai](https://console.x.ai) → API Keys. Stored encrypted on this device only."
@@ -218,28 +214,17 @@ struct SettingsView: View {
 
     private var agentWritesCard: some View {
         cardContainer {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Allow assistants to modify my bookmarks")
-                        .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                        .foregroundStyle(colors.onSurface)
-                    Text("When off, AI agents and system assistants can still search and read your library, but can't add bookmarks, edit notes, or change favourites.")
-                        .curioText(CurioFont.labelSmall)
-                        .foregroundStyle(colors.onSurface.opacity(0.6))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Spacer().frame(width: 12)
-
-                Toggle("", isOn: Binding(
+            CurioToggleRow(
+                title: "Allow assistants to modify my bookmarks",
+                subtitle: "When off, AI agents and system assistants can still search and read your library, but can't add bookmarks, edit notes, or change favourites.",
+                isOn: Binding(
                     get: { viewModel.allowAgentWrites },
                     set: { viewModel.setAllowAgentWrites($0) }
-                ))
-                .labelsHidden()
-                .tint(colors.primary)
-                .accessibilityIdentifier("agent_writes_switch")
-            }
-            .frame(maxWidth: .infinity)
+                ),
+                tint: colors.primary,
+                titleStyle: CurioFont.titleMedium.with(weight: .bold, tracking: 0),
+                accessibilityIdentifier: "agent_writes_switch"
+            )
         }
     }
 
@@ -248,9 +233,7 @@ struct SettingsView: View {
     private var sessionCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("X Live Session Control")
-                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "X Live Session Control")
 
                 // Authenticated row + LOG OUT pill.
                 HStack(alignment: .center) {
@@ -332,9 +315,7 @@ struct SettingsView: View {
     private var backupCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Data Portability & Porting")
-                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Data Portability & Porting")
 
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -528,32 +509,18 @@ struct SettingsMaintenanceView: View {
     private var researchIntelligenceCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Research Intelligence")
-                    .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                    .foregroundStyle(colors.onSurface)
+                CurioSectionHeader(title: "Research Intelligence")
 
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Semantic acceleration")
-                            .curioText(CurioFont.titleSmall)
-                            .foregroundStyle(colors.onSurface)
-                        Text(semanticAccelerationSubtitle)
-                            .curioText(CurioFont.labelSmall)
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Spacer().frame(width: 12)
-
-                    Toggle("", isOn: Binding(
+                CurioToggleRow(
+                    title: "Semantic acceleration",
+                    subtitle: semanticAccelerationSubtitle,
+                    isOn: Binding(
                         get: { viewModel.semanticLayerEnabled },
                         set: { viewModel.setSemanticLayerEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .tint(colors.primary)
-                    .accessibilityIdentifier("semantic_layer_switch")
-                }
-                .frame(maxWidth: .infinity)
+                    ),
+                    tint: colors.primary,
+                    accessibilityIdentifier: "semantic_layer_switch"
+                )
 
                 embeddingEngineSection
 
@@ -690,14 +657,10 @@ struct SettingsMaintenanceView: View {
     private var embeddingModelCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "brain.head.profile")    // Icons.Default.Psychology
-                        .curioSymbol(size: 20, relativeTo: .title3)
-                        .foregroundStyle(colors.primary)
-                    Text("On-Device Embedding")
-                        .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                        .foregroundStyle(colors.onSurface)
-                }
+                CurioSectionHeader(
+                    title: "On-Device Embedding",
+                    systemImage: "brain.head.profile"
+                )
 
                 Text("Private semantic indexing with EmbeddingGemma — vectors are computed entirely on your device, no cloud. \(EmbeddingModelManager.APPROX_SIZE_LABEL) download.")
                     .curioText(CurioFont.labelSmall)
@@ -739,29 +702,20 @@ struct SettingsMaintenanceView: View {
                 divider(opacity: 0.06)
 
                 // Index-while-charging toggle.
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Index while charging")
-                            .curioText(CurioFont.titleSmall)
-                            .foregroundStyle(colors.onSurface)
-                        Text("Backfill embeddings on-device only when plugged in & battery isn't low")
-                            .curioText(CurioFont.labelSmall)
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Toggle("", isOn: Binding(
+                CurioToggleRow(
+                    title: "Index while charging",
+                    subtitle: "Backfill embeddings on-device only when plugged in & battery isn't low",
+                    isOn: Binding(
                         get: { indexWhileCharging },
                         set: { newValue in
                             indexWhileCharging = newValue
                             setIndexWhileCharging(newValue)
                         }
-                    ))
-                    .labelsHidden()
-                    .tint(colors.primary)
-                    .accessibilityIdentifier("index_while_charging_switch")
-                }
-                .frame(maxWidth: .infinity)
+                    ),
+                    tint: colors.primary,
+                    subtitleSpacing: 0,
+                    accessibilityIdentifier: "index_while_charging_switch"
+                )
             }
         }
     }
@@ -866,39 +820,26 @@ struct SettingsMaintenanceView: View {
     private var developerRenderCard: some View {
         cardContainer {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Developer Render Options")
-                            .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                            .foregroundStyle(colors.onSurface)
-                        Text("Expose Liquid-Glass Render Engine overrides for device testing")
-                            .curioText(CurioFont.labelSmall)
-                            .foregroundStyle(colors.onSurface.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Spacer().frame(width: 12)
-
-                    Toggle("", isOn: Binding(
+                CurioToggleRow(
+                    title: "Developer Render Options",
+                    subtitle: "Expose Liquid-Glass Render Engine overrides for device testing",
+                    isOn: Binding(
                         get: { devRenderOptionsEnabled },
                         set: { newValue in
                             devRenderOptionsEnabled = newValue
                             UserDefaults.standard.set(newValue, forKey: Self.devRenderOptionsKey)
                         }
-                    ))
-                    .labelsHidden()
-                    .tint(colors.primary)
-                    .accessibilityIdentifier("dev_render_options_switch")
-                }
-                .frame(maxWidth: .infinity)
+                    ),
+                    tint: colors.primary,
+                    titleStyle: CurioFont.titleMedium.with(weight: .bold, tracking: 0),
+                    accessibilityIdentifier: "dev_render_options_switch"
+                )
 
                 if devRenderOptionsEnabled {
                     divider(opacity: 0.08)
 
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Liquid-Glass Render Engine")
-                            .curioText(CurioFont.titleMedium.with(weight: .bold, tracking: 0))
-                            .foregroundStyle(colors.onSurface)
+                        CurioSectionHeader(title: "Liquid-Glass Render Engine")
 
                         Spacer().frame(height: 6)
 
@@ -971,6 +912,7 @@ struct SettingsMaintenanceView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.curioPressBounce)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private func actionRow(
