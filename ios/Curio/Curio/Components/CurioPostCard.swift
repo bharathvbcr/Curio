@@ -840,6 +840,7 @@ struct FlowLayout: Layout {
     var spacing: CGFloat = 7
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
         let maxWidth = proposal.width ?? .infinity
         var rowWidth: CGFloat = 0
         var rowHeight: CGFloat = 0
@@ -858,7 +859,7 @@ struct FlowLayout: Layout {
         }
         totalHeight += rowHeight
         totalWidth = max(totalWidth, rowWidth - spacing)
-        return CGSize(width: maxWidth == .infinity ? totalWidth : maxWidth, height: totalHeight)
+        return CGSize(width: min(totalWidth, maxWidth), height: totalHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
