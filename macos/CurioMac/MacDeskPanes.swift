@@ -105,6 +105,7 @@ struct DeskReader: View {
     let onFile: (String?) -> Void
     let onSaveNotes: () -> Void
     let onResearch: () -> Void
+    let onRecovery: (DeskResearchRecoveryAction) -> Void
     let onCopyBibtex: () -> Void
     let onDelete: () -> Void
 
@@ -153,7 +154,8 @@ struct DeskReader: View {
                     research: research,
                     isResearching: isResearching,
                     liveResearch: liveResearch,
-                    onResearch: onResearch
+                    onResearch: onResearch,
+                    onRecovery: onRecovery
                 )
             }
             .padding(28)
@@ -456,6 +458,7 @@ struct DeskWelcome: View {
     let isResearching: Bool
     let liveResearch: Bool
     let onResearch: () -> Void
+    let onRecovery: (DeskResearchRecoveryAction) -> Void
 
     @Environment(\.curioColors) private var colors
 
@@ -484,7 +487,8 @@ struct DeskWelcome: View {
                     research: research,
                     isResearching: isResearching,
                     liveResearch: liveResearch,
-                    onResearch: onResearch
+                    onResearch: onResearch,
+                    onRecovery: onRecovery
                 )
                 DeskShortcutsCard()
             }
@@ -547,6 +551,7 @@ struct DeskResearchCard: View {
     let isResearching: Bool
     let liveResearch: Bool
     let onResearch: () -> Void
+    let onRecovery: (DeskResearchRecoveryAction) -> Void
 
     @Environment(\.curioColors) private var colors
 
@@ -589,9 +594,21 @@ struct DeskResearchCard: View {
 
             if let research {
                 if let failure = research.failure {
-                    Text(failure)
-                        .curioText(CurioFont.bodyMedium)
-                        .foregroundStyle(colors.error)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(failure)
+                            .curioText(CurioFont.bodyMedium)
+                            .foregroundStyle(colors.error)
+                        if let action = research.recoveryAction {
+                            Button {
+                                onRecovery(action)
+                            } label: {
+                                Label(action.buttonTitle, systemImage: action.systemImage)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("mac_research_recovery_\(action.accessibilitySuffix)")
+                        }
+                    }
                 } else if research.hasBody {
                     if !research.answer.isEmpty {
                         Text(research.answer)

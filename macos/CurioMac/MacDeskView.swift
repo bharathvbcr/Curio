@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 /// Notes and stars made on the phone stay on the phone.
 struct MacDeskView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(MacSettingsNavigation.self) private var settingsNavigation
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.curioColors) private var colors
     @AppStorage(MacAgentPreferences.accessKey) private var agentAccess = false
     @AppStorage(MacAgentPreferences.writesKey) private var agentWrites = false
@@ -93,6 +95,8 @@ struct MacDeskView: View {
             }
         }
         .task {
+            let storedKey = await environment.tokenStore.getXaiKey()
+            XaiKeyStore.setRuntimeKey(storedKey)
             if authModel == nil { authModel = environment.makeAuthViewModel() }
             startAgentListener()
         }
@@ -614,6 +618,7 @@ struct MacDeskView: View {
                     onFile: { spaceId in Task { await file([bookmark], into: spaceId) } },
                     onSaveNotes: { Task { await persistNote(notesDraft, for: bookmark.id) } },
                     onResearch: { Task { await research() } },
+                    onRecovery: { handleResearchRecovery($0) },
                     onCopyBibtex: { copyBibtex([bookmark]) },
                     onDelete: { pendingDeletion = [bookmark] }
                 )
@@ -626,7 +631,8 @@ struct MacDeskView: View {
                     research: researchResult,
                     isResearching: isResearching,
                     liveResearch: liveResearch,
-                    onResearch: { Task { await research() } }
+                    onResearch: { Task { await research() } },
+                    onRecovery: { handleResearchRecovery($0) }
                 )
             }
         }
@@ -752,6 +758,28 @@ struct MacDeskView: View {
         researchResult = presented
         if let failure = presented.failure {
             setStatus(failure, error: true)
+        }
+    }
+
+    private func handleResearchRecovery(_ action: DeskResearchRecoveryAction) {
+        switch action {
+        case .configureXaiKey, .installEmbeddingModel:
+            settingsNavigation.select(action.settingsTab)
+            openSettings()
+        case .indexLibrary:
+            settingsNavigation.openResearchAndIndex()
+            openSettings()
+        case .enableLiveWebResearch:
+            liveResearch = true
+            researchResult = nil
+            statusIsError = false
+            if environment.xaiKeyStore.isConfigured() {
+                setStatus("Live web research enabled. Try your question again.")
+            } else {
+                setStatus("Live web research enabled. Add an xAI key in Research & AI settings.")
+                settingsNavigation.select(.research)
+                openSettings()
+            }
         }
     }
 

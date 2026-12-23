@@ -30,7 +30,7 @@ struct AgentToolResult: Sendable, Equatable, Codable {
     }
 }
 
-enum AgentFailure: String, Sendable, Codable {
+enum AgentFailure: String, CaseIterable, Sendable, Codable {
     case notSignedIn = "not_signed_in"
     case writesDisabled = "writes_disabled"
     case embeddingModelMissing = "embedding_model_missing"

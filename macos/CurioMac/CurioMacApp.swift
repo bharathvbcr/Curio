@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct CurioMacApp: App {
     @State private var environment = AppEnvironment()
+    @State private var settingsNavigation = MacSettingsNavigation()
 
     var body: some Scene {
         WindowGroup {
             MacDeskView()
                 .environment(environment)
+                .environment(settingsNavigation)
                 .curioTheme()
                 .frame(minWidth: 1080, minHeight: 680)
         }
@@ -18,7 +20,9 @@ struct CurioMacApp: App {
         }
 
         Settings {
-            MacAgentSettings()
+            MacSettingsView()
+                .environment(environment)
+                .environment(settingsNavigation)
                 .curioTheme()
         }
     }

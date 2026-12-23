@@ -83,14 +83,50 @@ import Testing
         #expect(shown.caveats == "Small sample")
         #expect(shown.readingList == ["Read a"])
         #expect(shown.failure == nil)
+        #expect(shown.failureCode == nil)
+        #expect(shown.recoveryAction == nil)
         #expect(shown.hasBody)
 
         let missing = DeskResearchPresentation.from(ok: false, code: AgentFailure.keyMissing.rawValue, payload: "")
         #expect(missing.failure == "Add an xAI key to research on the web.")
+        #expect(missing.failureCode == .keyMissing)
+        #expect(missing.recoveryAction == .configureXaiKey)
         let blob = DeskResearchPresentation.from(ok: false, code: "nope", payload: "[\"a\"]")
         #expect(blob.failure == "Research could not finish.")
+        #expect(blob.failureCode == nil)
+        #expect(blob.recoveryAction == nil)
         let prose = DeskResearchPresentation.from(ok: false, code: nil, payload: " model down ")
         #expect(prose.failure == "model down")
+        #expect(prose.failureCode == nil)
+        #expect(prose.recoveryAction == nil)
+    }
+
+    @Test func researchFailureCodePreservationAndRecoveryActionMappingCoverAllCases() {
+        let expectedRecoveries: [AgentFailure: DeskResearchRecoveryAction] = [
+            .keyMissing: .configureXaiKey,
+            .embeddingModelMissing: .installEmbeddingModel,
+            .indexEmpty: .indexLibrary,
+            .privateMode: .enableLiveWebResearch
+        ]
+
+        for failure in AgentFailure.allCases {
+            let presentation = DeskResearchPresentation.from(ok: false, code: failure.rawValue, payload: "")
+            #expect(presentation.failure != nil, "Expected failure message for \(failure.rawValue)")
+            #expect(presentation.failureCode == failure, "Expected failureCode to preserve \(failure.rawValue)")
+
+            let expectedAction = expectedRecoveries[failure]
+            #expect(presentation.recoveryAction == expectedAction, "Unexpected recovery action for \(failure.rawValue)")
+            #expect(DeskResearchRecoveryAction.forFailure(failure) == expectedAction)
+
+            if let action = expectedAction {
+                #expect(!action.buttonTitle.isEmpty)
+                #expect(!action.systemImage.isEmpty)
+                #expect(!action.accessibilitySuffix.isEmpty)
+                #expect(action.settingsTab == .research)
+            }
+        }
+
+        #expect(DeskResearchRecoveryAction.forFailure(nil) == nil)
     }
 }
 
