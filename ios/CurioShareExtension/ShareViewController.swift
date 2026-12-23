@@ -26,7 +26,6 @@
 //     stable wire contract shared with the main app's drain; never rename.
 //   • Secret/log hygiene — nothing here logs Authorization or bodies; payloads are user text
 //     only and never logged.
-//   • iOS-26-only APIs gated behind `#available` with a documented fallback.
 //
 
 import UIKit
@@ -135,28 +134,12 @@ final class ShareViewController: UIViewController {
 
     private func loadURL(from provider: NSItemProvider,
                          completion: @escaping (URL?) -> Void) {
-        // `loadTransferable(type:)` (iOS 16+) is the modern path; gate the iOS-26 build behind
-        // availability for documentation parity and fall back to the legacy `loadItem` API.
-        if #available(iOS 16.0, *) {
-            _ = provider.loadTransferable(type: URL.self) { result in
-                switch result {
-                case .success(let url):
-                    completion(url)
-                case .failure:
-                    completion(nil)
-                }
-            }
-        } else {
-            provider.loadItem(forTypeIdentifier: Self.urlType, options: nil) { item, _ in
-                if let url = item as? URL {
-                    completion(url)
-                } else if let data = item as? Data,
-                          let str = String(data: data, encoding: .utf8),
-                          let url = URL(string: str.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    completion(url)
-                } else {
-                    completion(nil)
-                }
+        _ = provider.loadTransferable(type: URL.self) { result in
+            switch result {
+            case .success(let url):
+                completion(url)
+            case .failure:
+                completion(nil)
             }
         }
     }

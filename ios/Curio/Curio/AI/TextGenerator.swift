@@ -151,24 +151,23 @@ final class OnDeviceTextGenerator: TextGenerator {
     /// the caller can fall back to the offline summary. Never throws past the gates.
     private func summarizeOnDevice(_ content: String) async -> String? {
         #if canImport(FoundationModels)
-        if #available(iOS 26, macOS 26, *) {
-            guard case .available = SystemLanguageModel.default.availability else { return nil }
-            let instructions = """
-            You summarize AI/ML research content into a single concise TL;DR one-liner (max 100 chars). \
-            Output only the summary text. No markdown, no quotes, no preamble.
-            """
-            let session = LanguageModelSession(instructions: instructions)
-            do {
-                let response = try await session.respond(to: content)
-                let trimmed = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
-            } catch {
-                Self.logger.debug("On-device summarization failed; using offline summary")
-                return nil
-            }
+        guard case .available = SystemLanguageModel.default.availability else { return nil }
+        let instructions = """
+        You summarize AI/ML research content into a single concise TL;DR one-liner (max 100 chars). \
+        Output only the summary text. No markdown, no quotes, no preamble.
+        """
+        let session = LanguageModelSession(instructions: instructions)
+        do {
+            let response = try await session.respond(to: content)
+            let trimmed = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            Self.logger.debug("On-device summarization failed; using offline summary")
+            return nil
         }
-        #endif
+        #else
         return nil
+        #endif
     }
 }
 
