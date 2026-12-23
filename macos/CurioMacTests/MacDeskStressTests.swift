@@ -426,6 +426,92 @@ struct MacDeskStressTests {
         let all = await store.getAllBookmarksDirect()
         #expect(all.count == iterations)
     }
+
+    // MARK: - 8. Before-and-After Render-Pass Caching Benchmark
+
+    @Test("Benchmark: 50 simulated render passes over 5,000 bookmarks and 20 spaces")
+    @MainActor
+    func renderPassCachingBenchmark() {
+        var items: [Bookmark] = []
+        items.reserveCapacity(5_000)
+        for i in 0..<5_000 {
+            let timestamp = Int64(i / 5)
+            let id = String(format: "bm_%05d", i)
+            let isFav = (i % 7 == 0)
+            let isLater = (i % 11 == 0)
+            let spaceId = (i % 4 == 0) ? nil : "space_\(i % 20)"
+            items.append(makeBookmark(
+                id: id,
+                text: "Post content for item \(i) discussing artificial intelligence and systems",
+                createdAt: timestamp,
+                favorite: isFav,
+                later: isLater,
+                spaceId: spaceId
+            ))
+        }
+        let spaces = (0..<20).map { i in
+            makeSpace(id: "space_\(i)", name: "Space \(i)", pinned: i < 3, sort: i)
+        }
+
+        // Baseline: uncached MacDeskView read pattern across 50 render passes
+        // (3 `visible`, 5 + 20 `count`, and linear `spaces.first` row lookups per pass).
+        let baselineStart = ContinuousClock.now
+        var baselineChecksum = 0
+        for _ in 0..<50 {
+            let v1 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
+            let v2 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
+            let v3 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
+            baselineChecksum += v1.count + v2.count + v3.count
+            for scope in DeskScope.sidebar {
+                baselineChecksum += MacDeskLibrary.count(items, scope: scope)
+            }
+            for space in spaces {
+                baselineChecksum += MacDeskLibrary.count(items, scope: .space(space.id))
+            }
+            for bm in v3 {
+                if let sid = bm.spaceId, let sp = spaces.first(where: { $0.id == sid }) {
+                    baselineChecksum += sp.name.count
+                }
+            }
+        }
+        let baselineDuration = ContinuousClock.now - baselineStart
+
+        // Post-fix: cached MacDeskDerivedState read pattern across 50 render passes.
+        let derived = MacDeskDerivedState()
+        derived.update(bookmarks: items, spaces: spaces, scope: .library, query: "systems", sort: .newest)
+        let visBefore = derived.visibleRecomputeCount
+        let spBefore = derived.spacesRecomputeCount
+        let cntBefore = derived.scopeCountsRecomputeCount
+
+        let cachedStart = ContinuousClock.now
+        var cachedChecksum = 0
+        for _ in 0..<50 {
+            let v1 = derived.visible
+            let v2 = derived.visible
+            let v3 = derived.visible
+            cachedChecksum += v1.count + v2.count + v3.count
+            for scope in DeskScope.sidebar {
+                cachedChecksum += derived.scopeCounts.count(for: scope)
+            }
+            for space in derived.orderedSpaces {
+                cachedChecksum += derived.scopeCounts.count(for: .space(space.id))
+            }
+            for bm in v3 {
+                if let sid = bm.spaceId, let sp = derived.spacesById[sid] {
+                    cachedChecksum += sp.name.count
+                }
+            }
+        }
+        let cachedDuration = ContinuousClock.now - cachedStart
+
+        print("macOS MacDeskView 50-pass benchmark (5,000 bookmarks, 20 spaces): baseline=\(baselineDuration), cached=\(cachedDuration)")
+
+        #expect(cachedChecksum == baselineChecksum)
+        #expect(derived.visibleRecomputeCount == visBefore)
+        #expect(derived.spacesRecomputeCount == spBefore)
+        #expect(derived.scopeCountsRecomputeCount == cntBefore)
+        #expect(cachedDuration < baselineDuration / 5)
+    }
 }
 
 // MARK: - Test Doubles for Socket Stress

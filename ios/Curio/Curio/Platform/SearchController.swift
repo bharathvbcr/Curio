@@ -25,6 +25,7 @@ final class SearchController {
     /// Reads the VM's live library so the controller stays a thin collaborator (no ownership duplication).
     @ObservationIgnored private let rawBookmarks: @MainActor () -> [Bookmark]
     @ObservationIgnored private let currentUserId: @MainActor () -> String?
+    @ObservationIgnored private let onFilterChange: (@MainActor () -> Void)?
 
     // MARK: - Published input state (StateFlow → @Observable stored vars)
 
@@ -60,12 +61,14 @@ final class SearchController {
         embeddingService: EmbeddingProvider,
         repository: BookmarkRepository,
         rawBookmarks: @escaping @MainActor () -> [Bookmark],
-        currentUserId: @escaping @MainActor () -> String?
+        currentUserId: @escaping @MainActor () -> String?,
+        onFilterChange: (@MainActor () -> Void)? = nil
     ) {
         self.embeddingService = embeddingService
         self.repository = repository
         self.rawBookmarks = rawBookmarks
         self.currentUserId = currentUserId
+        self.onFilterChange = onFilterChange
     }
 
     // MARK: - Setters (facaded by the VM; UI unchanged)
@@ -73,22 +76,40 @@ final class SearchController {
     /// Toggles a quick filter: re-tapping the active filter resets to `.all`. Port of `setQuickFilter`.
     func setQuickFilter(_ filter: QuickFilter) {
         quickFilter = (quickFilter == filter) ? .all : filter
+        onFilterChange?()
     }
 
     func setLibraryFilter(_ filter: LibraryFilter) {
         libraryFilter = (libraryFilter == filter) ? .all : filter
+        onFilterChange?()
     }
 
-    func selectSpace(_ spaceId: String?) { selectedSpaceId = spaceId }
+    func selectSpace(_ spaceId: String?) {
+        selectedSpaceId = spaceId
+        onFilterChange?()
+    }
 
     /// Clears the space filter only if it currently points at `id` (used when a Space is deleted).
-    func clearSpaceIf(_ id: String) { if selectedSpaceId == id { selectedSpaceId = nil } }
+    func clearSpaceIf(_ id: String) {
+        if selectedSpaceId == id {
+            selectedSpaceId = nil
+            onFilterChange?()
+        }
+    }
 
-    func selectCategory(_ category: String?) { selectedCategory = category }
-    func selectTag(_ tag: String?) { selectedTag = tag }
+    func selectCategory(_ category: String?) {
+        selectedCategory = category
+        onFilterChange?()
+    }
+
+    func selectTag(_ tag: String?) {
+        selectedTag = tag
+        onFilterChange?()
+    }
 
     func updateQuery(_ query: String) {
         searchQuery = query
+        onFilterChange?()
         if searchMode == .semantic && !query.isBlank {
             // Debounce: coalesce rapid typing into one search.
             semanticSearchTask?.cancel()
@@ -116,6 +137,7 @@ final class SearchController {
                 await self?.runSemanticSearch(q)
             }
         }
+        onFilterChange?()
     }
 
     func clearAll() {
@@ -123,6 +145,7 @@ final class SearchController {
         semanticResults = []; searchMode = .keyword
         quickFilter = .all; selectedSpaceId = nil
         libraryFilter = .all
+        onFilterChange?()
     }
 
     // MARK: - Semantic search run
@@ -149,6 +172,7 @@ final class SearchController {
             // here, so this is academic — preserved for fidelity).
             let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             semanticResults = topIds.compactMap { bookmarkMap[$0] }
+            onFilterChange?()
         } catch is CancellationError {
             // Cooperative cancellation: drop silently, mirroring Kotlin `if (e is CancellationException) throw e`.
         } catch {

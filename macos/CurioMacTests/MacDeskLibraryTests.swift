@@ -128,6 +128,111 @@ import Testing
 
         #expect(DeskResearchRecoveryAction.forFailure(nil) == nil)
     }
+
+    @Test func singlePassScopeCountsMatchesIndividualCountForEveryScopeAndSpace() {
+        let items = [
+            mark(id: "1", favorite: true, later: false, spaceId: "s1"),
+            mark(id: "2", favorite: false, later: true, spaceId: "s1"),
+            mark(id: "3", favorite: true, later: true, spaceId: "s2"),
+            mark(id: "4", favorite: false, later: false, spaceId: nil),
+            Bookmark(id: "5", text: "annotated", createdAt: 0, userId: "u", spaceId: nil, notes: "important note"),
+            Bookmark(id: "6", text: "blank note", createdAt: 0, userId: "u", spaceId: "s2", notes: "   \n ")
+        ]
+        let counts = MacDeskLibrary.scopeCounts(items)
+        for scope in DeskScope.sidebar {
+            #expect(counts.count(for: scope) == MacDeskLibrary.count(items, scope: scope))
+        }
+        for sid in ["s1", "s2", "missing"] {
+            #expect(counts.count(for: .space(sid)) == MacDeskLibrary.count(items, scope: .space(sid)))
+        }
+    }
+
+    @Test func spacesByIdIndexMatchesLinearLookups() {
+        let spaces = [
+            space(id: "a", name: "First"),
+            space(id: "b", name: "Second"),
+            space(id: "a", name: "Duplicate")
+        ]
+        let index = MacDeskLibrary.spacesById(spaces)
+        #expect(index["a"]?.name == "First")
+        #expect(index["b"]?.name == "Second")
+        #expect(index["missing"] == nil)
+        #expect(MacDeskLibrary.scopeTitle(.space("a"), spacesById: index) == MacDeskLibrary.scopeTitle(.space("a"), spaces: spaces))
+        #expect(MacDeskLibrary.scopeTitle(.space("missing"), spacesById: index) == MacDeskLibrary.scopeTitle(.space("missing"), spaces: spaces))
+        #expect(MacDeskLibrary.scopePhrase(.library, spacesById: index) == MacDeskLibrary.scopePhrase(.library, spaces: spaces))
+        #expect(MacDeskLibrary.scopeSymbol(.space("b"), spacesById: index) == MacDeskLibrary.scopeSymbol(.space("b"), spaces: spaces))
+    }
+
+    @Test @MainActor func derivedStateCachesAcrossRepeatedReadsAndInvalidatesGranularly() {
+        let items = [
+            mark(id: "b1", text: "alpha systems", createdAt: 10, favorite: true, spaceId: "s1"),
+            mark(id: "b2", text: "beta notes", createdAt: 20, later: true, spaceId: "s2"),
+            mark(id: "b3", text: "gamma", createdAt: 30, spaceId: nil)
+        ]
+        let spaces = [
+            space(id: "s2", name: "Zeta"),
+            space(id: "s1", name: "Alpha", pinned: true)
+        ]
+
+        let state = MacDeskDerivedState()
+        state.update(bookmarks: items, spaces: spaces)
+
+        #expect(state.visible.map(\.id) == MacDeskLibrary.visible(items, scope: .library, query: "", sort: .newest).map(\.id))
+        #expect(state.visibleIds == state.visible.map(\.id))
+        #expect(state.orderedSpaces.map(\.id) == ["s1", "s2"])
+        #expect(state.spacesById["s1"]?.name == "Alpha")
+        #expect(state.scopeCounts == MacDeskLibrary.scopeCounts(items))
+        #expect(state.visibleRecomputeCount == 1)
+        #expect(state.spacesRecomputeCount == 1)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        // Repeated reads and no-op updates must trigger zero recomputations.
+        for _ in 0..<10 {
+            _ = state.visible
+            _ = state.visibleIds
+            _ = state.orderedSpaces
+            _ = state.spacesById
+            _ = state.scopeCounts
+        }
+        state.updateBookmarks(items)
+        state.updateSpaces(spaces)
+        state.updateScope(.library)
+        state.updateQuery("")
+        state.updateSort(.newest)
+        #expect(state.visibleRecomputeCount == 1)
+        #expect(state.spacesRecomputeCount == 1)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        // Scope, query, and sort changes recompute ONLY `visible` / `visibleIds`.
+        state.updateScope(.favorites)
+        #expect(state.visibleIds == ["b1"])
+        #expect(state.visibleRecomputeCount == 2)
+        #expect(state.spacesRecomputeCount == 1)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        state.updateQuery("alpha")
+        #expect(state.visibleIds == ["b1"])
+        #expect(state.visibleRecomputeCount == 3)
+        #expect(state.spacesRecomputeCount == 1)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        state.updateSort(.oldest)
+        #expect(state.visibleRecomputeCount == 4)
+        #expect(state.spacesRecomputeCount == 1)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        // Space change recomputes ONLY `orderedSpaces` / `spacesById`.
+        state.updateSpaces(spaces + [space(id: "s3", name: "Beta")])
+        #expect(state.spacesRecomputeCount == 2)
+        #expect(state.visibleRecomputeCount == 4)
+        #expect(state.scopeCountsRecomputeCount == 1)
+
+        // Bookmark change recomputes `scopeCounts` and `visible`, NOT `orderedSpaces`.
+        state.updateBookmarks(items + [mark(id: "b4", text: "alpha new", createdAt: 40, favorite: true)])
+        #expect(state.scopeCountsRecomputeCount == 2)
+        #expect(state.visibleRecomputeCount == 5)
+        #expect(state.spacesRecomputeCount == 2)
+    }
 }
 
 private func mark(
