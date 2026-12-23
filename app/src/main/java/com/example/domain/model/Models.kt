@@ -4,6 +4,7 @@ package com.example.domain.model
  * Core authentication states for Curio.
  */
 sealed interface AuthState {
+    object Loading : AuthState
     object SignedOut : AuthState
     object SigningIn : AuthState
     data class SignedIn(

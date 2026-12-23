@@ -79,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,6 +123,7 @@ import com.example.MainActivity
 import com.example.domain.model.AuthState
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
+import com.example.ui.components.CurioLogoMark
 import com.example.ui.components.GlassBottomBar
 import com.example.ui.components.GlassNavigationItem
 import com.example.ui.components.GlassScaffold
@@ -179,10 +182,23 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
     val loginError by authViewModel.loginError.collectAsStateWithLifecycle()
     val loginSuccessMessage by authViewModel.loginSuccessMessage.collectAsStateWithLifecycle()
-    var currentRoute by remember { mutableStateOf(CurioDestination.Bookmarks) }
+    var currentRoute by rememberSaveable(
+        stateSaver = Saver(
+            save = { it.id },
+            restore = { CurioDestination.fromId(it) }
+        )
+    ) { mutableStateOf(CurioDestination.Bookmarks) }
     val useDynamicColor by bookmarkViewModel.useDynamicColor.collectAsStateWithLifecycle()
     val glassTierOverride by bookmarkViewModel.glassTierOverride.collectAsStateWithLifecycle()
-    var showInputForm by remember { mutableStateOf(false) }
+    var showInputForm by rememberSaveable { mutableStateOf(false) }
+    var activeReaderBookmarkId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(authState) {
+        if (authState is AuthState.SignedOut) {
+            activeReaderBookmarkId = null
+            showInputForm = false
+        }
+    }
 
     // Theme collection supporting the system-aware toggle configuration
     val themeSetting by bookmarkViewModel.themeSetting.collectAsStateWithLifecycle()
@@ -198,6 +214,16 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
     // Re-evaluate glass tier based on automatic resolution and manual overrides
     val resolvedTier = rememberGlassTier(glassTierOverride)
     val context = LocalContext.current
+
+    if (authState is AuthState.Loading) {
+        BookmarkTheme(
+            darkTheme = darkTheme,
+            dynamicColor = useDynamicColor
+        ) {
+            AuthLoadingPlaceholder()
+        }
+        return
+    }
 
     if (authState !is AuthState.SignedIn) {
         BookmarkTheme(
@@ -225,7 +251,10 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
         bookmarkViewModel.setUserId(signedInState.userId)
     }
 
-    var activeReaderBookmark by remember { mutableStateOf<Bookmark?>(null) }
+    val allBookmarks by bookmarkViewModel.rawBookmarks.collectAsStateWithLifecycle()
+    val activeReaderBookmark = remember(activeReaderBookmarkId, allBookmarks) {
+        activeReaderBookmarkId?.let { id -> allBookmarks.firstOrNull { it.id == id } }
+    }
     val isKeyboardOpen = WindowInsets.isImeVisible
     val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
@@ -524,7 +553,7 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
                                 CurioDestination.Bookmarks -> BookmarkFeedScreen(
                                     viewModel = bookmarkViewModel,
                                     tier = resolvedTier,
-                                    onBookmarkClick = { activeReaderBookmark = it },
+                                    onBookmarkClick = { activeReaderBookmarkId = it.id },
                                     onOpenMenu = { coroutineScope.launch { drawerState.open() } },
                                     onNavigateToSettings = { currentRoute = CurioDestination.Settings },
                                     loginSuccessMessage = loginSuccessMessage,
@@ -576,11 +605,48 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
     activeReaderBookmark?.let { b ->
         ReaderViewScreen(
             bookmark = b,
-            onClose = { activeReaderBookmark = null },
+            onClose = { activeReaderBookmarkId = null },
             tier = resolvedTier,
             darkTheme = darkTheme,
             dynamicColor = useDynamicColor
         )
+    }
+}
+
+/**
+ * Neutral themed splash/loading surface displayed while [AuthRepositoryImpl] reads persisted
+ * credentials from [TokenStore] on cold start, preventing a brief flash of [LoginScreen].
+ */
+@Composable
+private fun AuthLoadingPlaceholder() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.5f)
+                    )
+                )
+            )
+            .testTag("auth_loading_placeholder"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            CurioLogoMark(
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(56.dp)
+            )
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                strokeWidth = 2.5.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
 

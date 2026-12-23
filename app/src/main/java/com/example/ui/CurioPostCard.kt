@@ -1,8 +1,10 @@
 package com.example.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -243,10 +245,11 @@ internal fun CurioPostCard(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            try {
-                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, it))
-                actions.onProcessOcr(bitmap)
-            } catch (e: Exception) { /* ignore */ }
+            decodeOcrBitmap(
+                context = context,
+                uri = it,
+                onDecoded = actions.onProcessOcr
+            )
         }
     }
 
@@ -1301,5 +1304,22 @@ private fun SheetFooterRow(onSelect: () -> Unit, onDelete: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Delete", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = cs.error)
         }
+    }
+}
+
+internal fun decodeOcrBitmap(
+    context: Context,
+    uri: Uri,
+    decoder: (Context, Uri) -> Bitmap = { ctx, imageUri ->
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, imageUri))
+    },
+    onDecoded: (Bitmap) -> Unit
+) {
+    try {
+        val bitmap = decoder(context, uri)
+        onDecoded(bitmap)
+    } catch (e: Exception) {
+        Log.w("CurioPostCard", "Failed to decode selected image for OCR", e)
+        CurioNotifier.notify(context, "Couldn't read that image. Try choosing another one.")
     }
 }

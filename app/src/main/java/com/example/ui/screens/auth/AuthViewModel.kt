@@ -5,7 +5,6 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.domain.model.AuthChallenge
 import com.example.domain.model.AuthState
 import com.example.domain.usecase.LoginUseCase
 import com.example.domain.repo.AuthRepository
@@ -24,12 +23,6 @@ class AuthViewModel(
     private val authRepository: AuthRepository
 ) : ViewModel() {
 
-    // TODO sec-5: Persist activeChallenge to SavedStateHandle to survive process death.
-    // Requires injecting SavedStateHandle into this ViewModel. See AUDIT.md #6.
-    // When adding SavedStateHandle support, also annotate AuthChallenge with
-    // @kotlinx.parcelize.Parcelize and make it implement android.os.Parcelable.
-    private var activeChallenge: AuthChallenge? = null
-
     init {
         // Backfill the profile photo for sessions that signed in before it was fetched at login.
         // Best-effort and self-limiting (no-op once cached) — see AuthRepository.refreshProfile.
@@ -40,7 +33,7 @@ class AuthViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AuthState.SignedOut
+            initialValue = AuthState.Loading
         )
 
     private val _loginError = MutableStateFlow<String?>(null)
@@ -73,7 +66,6 @@ class AuthViewModel(
             _loginError.value = null
             try {
                 val challenge = loginUseCase.beginLogin()
-                activeChallenge = challenge
                 onLaunchBrowser(challenge.authorizationUrl)
             } catch (e: Exception) {
                 Log.e("AuthVM", "Failed to construct PKCE login redirect URL", e)
@@ -88,20 +80,22 @@ class AuthViewModel(
     fun handleRedirect(uri: Uri, onResult: (Result<Unit>) -> Unit) {
         val code = uri.getQueryParameter("code")
         val stateParam = uri.getQueryParameter("state")
-        val challenge = activeChallenge
-
-        if (code == null) {
-            val error = uri.getQueryParameter("error") ?: "Authentication cancelled"
-            onResult(Result.failure(Exception(error)))
-            return
-        }
-
-        if (challenge == null || challenge.state != stateParam) {
-            onResult(Result.failure(Exception("State parameters do not match of active security transaction")))
-            return
-        }
 
         viewModelScope.launch {
+            if (code == null) {
+                loginUseCase.clearPendingChallenge()
+                val error = uri.getQueryParameter("error") ?: "Authentication cancelled"
+                onResult(Result.failure(Exception(error)))
+                return@launch
+            }
+
+            val challenge = loginUseCase.getPendingChallenge()
+            if (challenge == null || challenge.state != stateParam) {
+                loginUseCase.clearPendingChallenge()
+                onResult(Result.failure(Exception("State parameters do not match of active security transaction")))
+                return@launch
+            }
+
             val result = loginUseCase.completeLogin(code, challenge.codeVerifier)
             onResult(result)
         }
