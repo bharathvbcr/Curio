@@ -43,6 +43,7 @@ import com.example.ui.CurioStatusBanner
 import com.example.ui.components.CurioLogoMark
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.glassSurface
+import com.example.ui.components.CurioGlassButton
 import com.example.ui.theme.pressBounce
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
@@ -179,29 +180,28 @@ fun LoginScreen(
 
                     val isSigningIn = state is AuthState.SigningIn
 
-                    Box(
+                    CurioGlassButton(
+                        onClick = { onLoginClick() },
+                        enabled = !isSigningIn,
+                        tier = tier,
+                        shape = RoundedCornerShape(16.dp),
+                        tint = if (isSigningIn) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                        },
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
-                            .glassSurface(
-                                tier = tier,
-                                shape = RoundedCornerShape(16.dp),
-                                tint = if (isSigningIn) {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                                },
-                                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                            )
-                            .clip(RoundedCornerShape(16.dp))
                             // Give the primary action a single, clear TalkBack label + disabled state.
                             .semantics(mergeDescendants = true) {
                                 contentDescription = if (isSigningIn) "Signing in to X" else "Connect with X"
                                 if (isSigningIn) disabled()
                             }
-                            .pressBounce(enabled = !isSigningIn) { onLoginClick() }
-                            .testTag("connect_x_button"),
-                        contentAlignment = Alignment.Center
+                            .testTag("connect_x_button")
                     ) {
                         if (isSigningIn) {
                             Row(verticalAlignment = Alignment.CenterVertically) {

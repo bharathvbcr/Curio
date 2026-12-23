@@ -51,8 +51,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -138,6 +136,7 @@ import com.example.domain.model.Space
 import com.example.domain.model.SpaceRules
 import com.example.domain.model.CategorySpaces
 import com.example.domain.model.SourceType
+import com.example.ui.components.CurioGlassSurface
 import com.example.ui.components.GlassBottomBar
 import com.example.ui.components.GlassNavigationItem
 import com.example.ui.components.GlassScaffold
@@ -152,6 +151,7 @@ import com.example.ui.theme.rememberGlassTier
 import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
+import com.example.ui.theme.rememberFocusOnlyIndication
 import com.example.ui.theme.rememberReduceMotion
 import com.example.ui.theme.motionSpec
 import com.example.ui.theme.minTouchTarget
@@ -171,7 +171,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -182,7 +181,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -253,14 +251,6 @@ internal fun CurioPostCard(
         }
     }
 
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val reduceMotion = rememberReduceMotion()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.975f else 1f,
-        animationSpec = motionSpec(CurioMotion.snappy()),
-        label = "cardPressScale"
-    )
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
         animationSpec = motionSpec(CurioMotion.liquid()),
@@ -283,27 +273,21 @@ internal fun CurioPostCard(
     // Permalink back to the original X post (null for manual/non-tweet entries).
     val tweetLink = tweetUrl(bookmark)
 
-    Box(
+    CurioGlassSurface(
+        tier = tier,
+        shape = RoundedCornerShape(22.dp),
+        tint = when {
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            bookmark.isAnalyzed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f)
+            else -> null
+        },
+        borderColor = if (isSelected) MaterialTheme.colorScheme.primary else null,
+        pressedScale = 0.975f,
+        haptic = false,
+        onLongClick = { if (inSelectionMode) onToggleSelect() else showOptions = true },
+        onClick = { if (inSelectionMode) onToggleSelect() else isExpanded = !isExpanded },
         modifier = Modifier
             .fillMaxWidth()
-            .scale(pressScale)
-            .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                onLongClick = { if (inSelectionMode) onToggleSelect() else showOptions = true },
-                onClick = { if (inSelectionMode) onToggleSelect() else isExpanded = !isExpanded }
-            )
-            .glassSurface(
-                tier = tier,
-                shape = RoundedCornerShape(22.dp),
-                tint = when {
-                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    bookmark.isAnalyzed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f)
-                    else -> null
-                },
-                borderColor = if (isSelected) MaterialTheme.colorScheme.primary else null
-            )
             .testTag("bookmark_card_${bookmark.id}")
     ) {
         // Category accent edge — a vivid left stripe that makes categories scannable.
@@ -341,7 +325,7 @@ internal fun CurioPostCard(
                             .toggleable(
                                 value = isSelected,
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = LocalIndication.current,
+                                indication = rememberFocusOnlyIndication(shape = CircleShape),
                                 role = Role.Checkbox,
                                 onValueChange = { onToggleSelect() }
                             )

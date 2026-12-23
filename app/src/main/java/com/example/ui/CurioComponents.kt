@@ -143,6 +143,8 @@ import com.example.ui.theme.GlassTier
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.rememberGlassTier
 import com.example.ui.theme.CurioMotion
+import com.example.ui.components.CurioGlassSurface
+import com.example.ui.components.CurioSelectableChip
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.curioAccentBrush
@@ -182,7 +184,7 @@ internal fun TagChip(tag: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-            .pressBounce(onClick = onClick)
+            .pressBounce(shape = RoundedCornerShape(50), onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
@@ -245,13 +247,16 @@ internal fun StatTile(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    Box(
+    CurioGlassSurface(
+        tier = tier,
+        shape = RoundedCornerShape(18.dp),
+        onClick = onClick,
         modifier = modifier
-            .then(if (onClick != null) Modifier.pressBounce(onClick = onClick) else Modifier)
-            .glassSurface(tier = tier, shape = RoundedCornerShape(18.dp))
-            .padding(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Box(modifier = Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
                 Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(17.dp))
             }
@@ -339,7 +344,7 @@ internal fun FeedIconAction(
             .size(38.dp)
             .clip(CircleShape)
             .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .pressBounce(pressedScale = 0.85f, onClick = onClick),
+            .pressBounce(pressedScale = 0.85f, shape = CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -363,16 +368,13 @@ internal fun QuickFilterPill(
     color: Color,
     onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .bounceScale(active)
-            .clip(RoundedCornerShape(50))
-            .background(if (active) color.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-            .border(1.dp, if (active) color.copy(alpha = 0.55f) else Color.Transparent, RoundedCornerShape(50))
-            .pressBounce(pressedScale = 0.93f, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    CurioSelectableChip(
+        selected = active,
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        containerColor = if (active) color.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+        borderColor = if (active) color.copy(alpha = 0.55f) else Color.Transparent,
+        pressedScale = 0.93f
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (active) color else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
         Text(

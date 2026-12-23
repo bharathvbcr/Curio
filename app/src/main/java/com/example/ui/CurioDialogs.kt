@@ -10,6 +10,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -224,8 +229,17 @@ fun SlideUpCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // Tapping the dimmed area outside the card dismisses it; Back/Escape are handled
-                // by Dialog's onDismissRequest so the scrim stays out of keyboard focus order.
+                // Keyboard Escape dismisses the sheet alongside Dialog's onDismissRequest (Back).
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                        startDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                // Tapping the dimmed area outside the card dismisses it without adding a
+                // spurious focusable scrim node to keyboard/Switch Access traversal.
                 .pointerInput(Unit) {
                     detectTapGestures { startDismiss() }
                 },
@@ -246,10 +260,10 @@ fun SlideUpCard(
                 Column(
                     modifier = modifier
                         .fillMaxWidth()
-                        // Swallow pointer taps on the card so they don't reach the scrim without
-                        // making the card container focusable as an unlabeled dummy button.
+                        // Consume pointer taps on the card so they don't reach the scrim,
+                        // without making the non-interactive sheet container focusable.
                         .pointerInput(Unit) {
-                            detectTapGestures { }
+                            detectTapGestures { /* consume pointer tap */ }
                         }
                         .glassSurface(
                             tier = tier,

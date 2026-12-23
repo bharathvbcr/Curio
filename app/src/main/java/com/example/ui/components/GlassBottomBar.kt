@@ -33,7 +33,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.glassSurface
-import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
 
 /**
@@ -85,16 +84,22 @@ fun GlassBottomBar(
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 }
 
-                Box(
+                CurioSelectableChip(
+                    selected = isSelected,
+                    onClick = { onNavigate(item.route) },
+                    shape = RoundedCornerShape(50),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = contentColor,
+                    pressedScale = 0.88f,
+                    selectedScale = 1f,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    horizontalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
                         // Expose tab role + selected state so screen readers announce
                         // "<label>, tab, selected" rather than a bare button.
                         .semantics { this.role = Role.Tab; selected = isSelected }
-                        .pressBounce(pressedScale = 0.88f, role = null) { onNavigate(item.route) },
-                    contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,

@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,11 +91,13 @@ import com.example.domain.model.RuleOp
 import com.example.domain.model.Space
 import com.example.domain.model.SpaceRule
 import com.example.domain.model.SpaceRules
+import com.example.ui.components.CurioGlassSurface
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.pressBounce
+import com.example.ui.theme.rememberFocusOnlyIndication
 import com.example.ui.theme.CurioColors
 
 /** The curated set of icons a Space can use, keyed by a stable string persisted on the entity. */
@@ -183,27 +184,35 @@ internal fun CurioSpacesScreen(
             // Create-new-space tile — hidden when empty (empty state has its own CTA).
             if (spaces.isNotEmpty()) {
             item {
-                Row(
+                CurioGlassSurface(
+                    tier = tier,
+                    shape = RoundedCornerShape(18.dp),
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                    onClick = { showCreate = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .glassSurface(tier = tier, shape = RoundedCornerShape(18.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
-                        .pressBounce { showCreate = true }
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                        .testTag("create_space_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .testTag("create_space_button")
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), CircleShape),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Column {
-                        Text("New Space", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.onSurface)
-                        Text("Create a collection", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Column {
+                            Text("New Space", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.onSurface)
+                            Text("Create a collection", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                        }
                     }
                 }
             }
@@ -279,15 +288,19 @@ private fun SpaceCard(
     onApplyRules: () -> Unit
 ) {
     val color = Color(space.color)
-    Box(
+    CurioGlassSurface(
+        tier = tier,
+        shape = RoundedCornerShape(20.dp),
+        tint = color.copy(alpha = 0.08f),
+        onClick = onOpen,
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(tier = tier, shape = RoundedCornerShape(20.dp), tint = color.copy(alpha = 0.08f))
-            .pressBounce(onClick = onOpen)
-            .padding(start = 14.dp, end = 8.dp, top = 14.dp, bottom = 14.dp)
             .testTag("space_card_${space.id}")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
                     modifier = Modifier
@@ -542,7 +555,7 @@ internal fun SpaceEditorDialog(
                                 .selectable(
                                     selected = selected,
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = LocalIndication.current,
+                                    indication = rememberFocusOnlyIndication(shape = CircleShape),
                                     role = Role.RadioButton,
                                     onClick = { color = c }
                                 )
@@ -577,7 +590,7 @@ internal fun SpaceEditorDialog(
                                 .selectable(
                                     selected = selected,
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = LocalIndication.current,
+                                    indication = rememberFocusOnlyIndication(shape = RoundedCornerShape(10.dp)),
                                     role = Role.RadioButton,
                                     onClick = { icon = key }
                                 ),

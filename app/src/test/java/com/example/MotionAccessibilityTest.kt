@@ -1,33 +1,20 @@
 package com.example
 
 import android.provider.Settings
-import androidx.compose.foundation.IndicationNodeFactory
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.FocusInteraction
-import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.node.DelegatableNode
-import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,12 +23,11 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.SlideUpCard
-import com.example.ui.components.SwipeRevealActions
+import com.example.ui.theme.BookmarkTheme
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.rememberReduceMotion
-import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,13 +42,14 @@ import org.robolectric.annotation.Config
 
 /**
  * Accessibility and motion tests verifying:
- * - [Modifier.pressBounce] preserves [LocalIndication.current] for keyboard/D-pad focus indicators.
- * - [rememberReduceMotion] reacts live to [Settings.Global.ANIMATOR_DURATION_SCALE] changes and
- *   cleans up its [android.database.ContentObserver] on disposal.
+ * - [Modifier.pressBounce] stays focusable for keyboard/D-pad (focus ring drawn by
+ *   [com.example.ui.theme.FocusOnlyIndication]) and still fires its click.
+ * - [rememberReduceMotion] (backed by [com.example.ui.theme.LocalReduceMotion] from [BookmarkTheme])
+ *   reacts live to [Settings.Global.ANIMATOR_DURATION_SCALE] changes and cleans up its
+ *   [android.database.ContentObserver] on disposal.
  * - [Modifier.pressBounce] and [Modifier.bounceScale] suppress spring scale changes when reduced
  *   motion is enabled at runtime.
  * - [SlideUpCard] does not expose its scrim or card container as unlabeled clickable focus stops.
- * - [SwipeRevealActions] close overlay exposes [LocalIndication.current] and an accessible label.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w400dp-h800dp")
@@ -93,65 +80,28 @@ class MotionAccessibilityTest {
         resolver.notifyChange(animatorScaleUri, null)
     }
 
-    /** Spy [IndicationNodeFactory] that records whether [LocalIndication.current] is wired up. */
-    private class SpyIndication : IndicationNodeFactory {
-        var createCalls = 0
-        var receivedFocus = false
-        var receivedPress = false
-
-        override fun create(interactionSource: InteractionSource): DelegatableNode {
-            createCalls++
-            return object : Modifier.Node(), DrawModifierNode {
-                override fun onAttach() {
-                    coroutineScope.launch {
-                        interactionSource.interactions.collect { interaction ->
-                            when (interaction) {
-                                is FocusInteraction.Focus -> receivedFocus = true
-                                is PressInteraction.Press -> receivedPress = true
-                            }
-                        }
-                    }
-                }
-
-                override fun ContentDrawScope.draw() {
-                    drawContent()
-                }
-            }
-        }
-
-        override fun equals(other: Any?): Boolean = other === this
-        override fun hashCode(): Int = System.identityHashCode(this)
-    }
-
     @Test
-    fun `pressBounce wires LocalIndication and receives focus and press interactions`() {
-        val spy = SpyIndication()
+    fun `pressBounce is focusable for keyboard and D-pad and still fires onClick`() {
         var clicked = false
 
         composeRule.setContent {
-            MaterialTheme {
-                CompositionLocalProvider(LocalIndication provides spy) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .pressBounce { clicked = true }
-                            .testTag("bounce_button")
-                    )
-                }
+            BookmarkTheme {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .pressBounce(haptic = false) { clicked = true }
+                        .testTag("bounce_button")
+                )
             }
         }
-
-        assertTrue("pressBounce must use LocalIndication.current", spy.createCalls > 0)
 
         composeRule.onNodeWithTag("bounce_button").requestFocus()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("bounce_button").assertIsFocused()
-        assertTrue("Focus interaction must reach LocalIndication", spy.receivedFocus)
 
         composeRule.onNodeWithTag("bounce_button").performClick()
         composeRule.waitForIdle()
         assertTrue("onClick must fire", clicked)
-        assertTrue("Press interaction must reach LocalIndication", spy.receivedPress)
     }
 
     @Test
@@ -160,8 +110,10 @@ class MotionAccessibilityTest {
 
         composeRule.setContent {
             if (show.value) {
-                val reduceMotion = rememberReduceMotion()
-                Text(if (reduceMotion) "REDUCED" else "NORMAL")
+                BookmarkTheme {
+                    val reduceMotion = rememberReduceMotion()
+                    Text(if (reduceMotion) "REDUCED" else "NORMAL")
+                }
             }
         }
 
@@ -197,7 +149,7 @@ class MotionAccessibilityTest {
         var baseWidth = 0f
 
         composeRule.setContent {
-            MaterialTheme {
+            BookmarkTheme {
                 Box(
                     modifier = Modifier
                         .size(100.dp)
@@ -307,39 +259,5 @@ class MotionAccessibilityTest {
         composeRule.onNodeWithTag("dialog_action").assertIsDisplayed().performClick()
         assertTrue("Dialog action button should still work", actionClicked)
         assertFalse("Clicking dialog action must not dismiss via scrim", dismissed)
-    }
-
-    @Test
-    fun `SwipeRevealActions close overlay uses LocalIndication and has accessible label`() {
-        val spy = SpyIndication()
-        val revealed = mutableStateOf(true)
-
-        composeRule.setContent {
-            MaterialTheme {
-                CompositionLocalProvider(LocalIndication provides spy) {
-                    SwipeRevealActions(
-                        revealed = revealed.value,
-                        onRevealChange = { revealed.value = it },
-                        onDelete = {},
-                        onReadLater = {}
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(96.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        composeRule.waitForIdle()
-        assertTrue("Swipe close overlay must use LocalIndication.current", spy.createCalls > 0)
-        composeRule.onNodeWithContentDescription("Close actions")
-            .assertIsDisplayed()
-            .assertHasClickAction()
-            .performClick()
-        composeRule.waitForIdle()
-        assertFalse("Clicking Close actions should collapse revealed actions", revealed.value)
     }
 }

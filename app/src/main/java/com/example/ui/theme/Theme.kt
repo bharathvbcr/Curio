@@ -1,5 +1,10 @@
 package com.example.ui.theme
 
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -9,6 +14,12 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +82,47 @@ internal val LightColorScheme = lightColorScheme(
 val LocalCurioDarkTheme = staticCompositionLocalOf { true }
 
 /**
+ * Reactive reduced-motion flag backed by a single [ContentObserver] on
+ * [Settings.Global.ANIMATOR_DURATION_SCALE] provided at [BookmarkTheme].
+ * Updates live when the user toggles "Remove animations" in Android settings.
+ */
+val LocalReduceMotion = compositionLocalOf { false }
+
+internal fun isReduceMotionEnabled(context: Context): Boolean =
+    runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+
+@Composable
+private fun rememberSystemReduceMotion(): Boolean {
+    val context = LocalContext.current
+    var reduceMotion by remember(context) {
+        mutableStateOf(isReduceMotionEnabled(context))
+    }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduceMotion = isReduceMotionEnabled(context)
+            }
+        }
+        val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        runCatching {
+            resolver.registerContentObserver(uri, false, observer)
+        }
+        reduceMotion = isReduceMotionEnabled(context)
+        onDispose {
+            runCatching { resolver.unregisterContentObserver(observer) }
+        }
+    }
+    return reduceMotion
+}
+
+/**
  * Creates an M3 dynamic/static theme with optional seed color styling.
  */
 @Composable
@@ -81,6 +133,7 @@ fun BookmarkTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val reduceMotion = rememberSystemReduceMotion()
     val colorScheme: ColorScheme = when {
         // If a brand seed color is provided, we can build custom themes
         brandSeed != null -> {
@@ -106,7 +159,10 @@ fun BookmarkTheme(
         else -> LightColorScheme
     }
 
-    CompositionLocalProvider(LocalCurioDarkTheme provides darkTheme) {
+    CompositionLocalProvider(
+        LocalCurioDarkTheme provides darkTheme,
+        LocalReduceMotion provides reduceMotion
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,
