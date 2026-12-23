@@ -233,8 +233,11 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
     androidx.activity.compose.BackHandler(
         enabled = drawerState.isOpen || currentRoute != CurioDestination.Bookmarks
     ) {
-        if (drawerState.isOpen) coroutineScope.launch { drawerState.close() }
-        else currentRoute = CurioDestination.Bookmarks
+        when {
+            drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
+            currentRoute == CurioDestination.SettingsMaintenance -> currentRoute = CurioDestination.Settings
+            else -> currentRoute = CurioDestination.Bookmarks
+        }
     }
 
     BookmarkTheme(
@@ -409,21 +412,33 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
                                     // tabs (Spaces, Chat) keep the hamburger to reach the workspace drawer.
                                     val isDrawerReached = currentRoute == CurioDestination.Insights ||
                                         currentRoute == CurioDestination.Settings
-                                    if (isDrawerReached) {
-                                        IconButton(onClick = { currentRoute = CurioDestination.Bookmarks }) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                contentDescription = "Back to bookmarks",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                    when {
+                                        currentRoute == CurioDestination.SettingsMaintenance -> {
+                                            IconButton(onClick = { currentRoute = CurioDestination.Settings }) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Back to settings",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Menu,
-                                                contentDescription = "Open side workspace menu",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                        isDrawerReached -> {
+                                            IconButton(onClick = { currentRoute = CurioDestination.Bookmarks }) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Back to bookmarks",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Menu,
+                                                    contentDescription = "Open side workspace menu",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -524,6 +539,10 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
                                 )
                                 CurioDestination.Settings -> SettingsScreen(
                                     onLogout = { authViewModel.onLogout() },
+                                    onOpenMaintenance = { currentRoute = CurioDestination.SettingsMaintenance },
+                                    viewModel = bookmarkViewModel
+                                )
+                                CurioDestination.SettingsMaintenance -> SettingsMaintenanceScreen(
                                     viewModel = bookmarkViewModel
                                 )
                             }

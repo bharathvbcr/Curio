@@ -350,7 +350,6 @@ struct EmbeddingProviderSelector: EmbeddingProvider {
     func isOnDevice() -> Bool {
         switch backend() {
         case .onDevice: return true
-        case .xai: return false
         case .auto: return onDevice.isOnDevice()
         }
     }
@@ -363,8 +362,6 @@ struct EmbeddingProviderSelector: EmbeddingProvider {
         switch backend() {
         case .onDevice:
             return await onDevice.embedDocument(bookmark)
-        case .xai:
-            return await cloud.embedDocument(bookmark)
         case .auto:
             if onDevice.isOnDevice() {
                 // `await` can't sit on the right of `??` (autoclosure); expand it.
@@ -379,8 +376,6 @@ struct EmbeddingProviderSelector: EmbeddingProvider {
         switch backend() {
         case .onDevice:
             return await onDevice.embedQuery(query)
-        case .xai:
-            return await cloud.embedQuery(query)
         case .auto:
             if onDevice.isOnDevice() {
                 // `await` can't sit on the right of `??` (autoclosure); expand it.

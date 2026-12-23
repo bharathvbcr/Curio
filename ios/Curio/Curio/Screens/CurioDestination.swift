@@ -31,6 +31,7 @@ enum CurioDestination: String, CaseIterable, Sendable, Hashable {
     case insights = "insights"
     case chat = "chatbot"
     case settings = "settings"
+    case settingsMaintenance = "settings_maintenance"
 
     /// User-facing screen title (verbatim from `CurioDestination.kt`). Carried exactly
     /// (CONVENTIONS §4): "My Bookmarks", "Spaces", "Curio Insights", "Curio AI Chat", "Settings Hub".
@@ -41,6 +42,7 @@ enum CurioDestination: String, CaseIterable, Sendable, Hashable {
         case .insights: return "Curio Insights"
         case .chat: return "Curio AI Chat"
         case .settings: return "Settings Hub"
+        case .settingsMaintenance: return "Advanced & Maintenance"
         }
     }
 

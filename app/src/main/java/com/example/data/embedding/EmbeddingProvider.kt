@@ -256,7 +256,6 @@ class OnDeviceEmbeddingProvider(
  *    historic behaviour).
  *  - [EmbeddingBackend.ON_DEVICE]: on-device only — no cloud fallback, so a missing model surfaces
  *    as "unavailable" rather than silently hitting the network.
- *  - [EmbeddingBackend.XAI]: cloud only.
  */
 class EmbeddingProviderSelector(
     private val onDevice: OnDeviceEmbeddingProvider,
@@ -265,7 +264,6 @@ class EmbeddingProviderSelector(
 ) : EmbeddingProvider {
     override fun isOnDevice(): Boolean = when (backend()) {
         EmbeddingBackend.ON_DEVICE -> true
-        EmbeddingBackend.XAI -> false
         EmbeddingBackend.AUTO -> onDevice.isOnDevice()
     }
 
@@ -273,7 +271,6 @@ class EmbeddingProviderSelector(
 
     override suspend fun embedDocument(bookmark: Bookmark): FloatArray? = when (backend()) {
         EmbeddingBackend.ON_DEVICE -> onDevice.embedDocument(bookmark)
-        EmbeddingBackend.XAI -> cloud.embedDocument(bookmark)
         EmbeddingBackend.AUTO ->
             if (onDevice.isOnDevice()) (onDevice.embedDocument(bookmark) ?: cloud.embedDocument(bookmark))
             else cloud.embedDocument(bookmark)
@@ -281,7 +278,6 @@ class EmbeddingProviderSelector(
 
     override suspend fun embedQuery(query: String): FloatArray? = when (backend()) {
         EmbeddingBackend.ON_DEVICE -> onDevice.embedQuery(query)
-        EmbeddingBackend.XAI -> cloud.embedQuery(query)
         EmbeddingBackend.AUTO ->
             if (onDevice.isOnDevice()) (onDevice.embedQuery(query) ?: cloud.embedQuery(query))
             else cloud.embedQuery(query)

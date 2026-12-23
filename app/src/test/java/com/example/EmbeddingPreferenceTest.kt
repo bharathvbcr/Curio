@@ -33,8 +33,15 @@ class EmbeddingPreferenceTest {
     fun `persists backend choice`() {
         EmbeddingPreference.set(context, EmbeddingBackend.ON_DEVICE)
         assertEquals(EmbeddingBackend.ON_DEVICE, EmbeddingPreference.get(context))
-        EmbeddingPreference.set(context, EmbeddingBackend.XAI)
-        assertEquals(EmbeddingBackend.XAI, EmbeddingPreference.get(context))
+        EmbeddingPreference.set(context, EmbeddingBackend.AUTO)
+        assertEquals(EmbeddingBackend.AUTO, EmbeddingPreference.get(context))
+    }
+
+    @Test
+    fun `legacy stored XAI preference falls back to AUTO`() {
+        context.getSharedPreferences("curio_embedding_prefs", Context.MODE_PRIVATE)
+            .edit().putString("embedding_backend", "XAI").commit()
+        assertEquals(EmbeddingBackend.AUTO, EmbeddingPreference.get(context))
     }
 
     @Test

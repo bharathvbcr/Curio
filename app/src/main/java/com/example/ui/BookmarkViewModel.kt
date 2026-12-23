@@ -173,10 +173,34 @@ class BookmarkViewModel(
         embeddingModelManager.delete()
     }
 
+    private val _isMaintenanceRunning = MutableStateFlow(false)
+    /** True while any batch maintenance job (embed/resolve/dedup/clear embeddings) is in flight. */
+    val isMaintenanceRunning: StateFlow<Boolean> = _isMaintenanceRunning.asStateFlow()
+
+    private fun launchMaintenanceJob(block: suspend () -> Unit) {
+        if (!_isMaintenanceRunning.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                _isMaintenanceRunning.value = false
+            }
+        }
+    }
+
     /** Drops all stored vectors so they get rebuilt (use when switching embedding models/dimensions). */
     fun clearEmbeddingsForReindex() {
-        _spaceSuggestions.value = emptyMap()
-        viewModelScope.launch { repository.clearAllEmbeddings() }
+        launchMaintenanceJob {
+            _syncState.value = SyncUiState.Loading("Clearing embeddings…")
+            try {
+                _spaceSuggestions.value = emptyMap()
+                repository.clearAllEmbeddings()
+                setTransientSyncState(SyncUiState.Success("Embeddings cleared — tap Embed All to rebuild"))
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _syncState.value = SyncUiState.Error("Failed to clear embeddings: ${e.localizedMessage}")
+            }
+        }
     }
 
     private val _userId = MutableStateFlow<String?>(null)
@@ -1062,12 +1086,12 @@ class BookmarkViewModel(
     }
 
     fun resolveNewSources() {
-        viewModelScope.launch {
+        launchMaintenanceJob {
             val unresolved = rawBookmarks.value.filter { it.sourceType == null && it.url != null }
             val batch = unresolved.take(10)
             if (batch.isEmpty()) {
                 setTransientSyncState(SyncUiState.Success("No unresolved sources — nothing to fetch"))
-                return@launch
+                return@launchMaintenanceJob
             }
             var resolved = 0
             var failed = 0
@@ -1108,7 +1132,7 @@ class BookmarkViewModel(
 
     fun deduplicateBySource() {
         val uid = _userId.value ?: return
-        viewModelScope.launch {
+        launchMaintenanceJob {
             try {
                 _syncState.value = SyncUiState.Loading("Deduplicating sources…")
                 val removed = repository.deduplicateBySource(uid)
@@ -1161,10 +1185,10 @@ class BookmarkViewModel(
     }
 
     fun embedAllBookmarks() {
-        viewModelScope.launch {
+        launchMaintenanceJob {
             val uid = _userId.value ?: run {
                 _syncState.value = SyncUiState.Error("Sign in to embed bookmarks")
-                return@launch
+                return@launchMaintenanceJob
             }
             // Embed *every* bookmark that still lacks a vector, analyzed or not — the button is
             // "Embed All Bookmarks". The old path filtered to isAnalyzed and capped at 50, so a
@@ -1174,7 +1198,7 @@ class BookmarkViewModel(
             val batch = repository.getAllUnembedded(uid)
             if (batch.isEmpty()) {
                 setTransientSyncState(SyncUiState.Success("Nothing to embed — all bookmarks already have vectors"))
-                return@launch
+                return@launchMaintenanceJob
             }
             val engine = if (embeddingService.isOnDevice()) "on-device" else "xAI"
             var succeeded = 0

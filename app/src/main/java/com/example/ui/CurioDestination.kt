@@ -11,7 +11,8 @@ enum class CurioDestination(val id: String, val title: String) {
     Spaces("spaces", "Spaces"),
     Insights("insights", "Curio Insights"),
     Chat("chatbot", "Curio AI Chat"),
-    Settings("settings", "Settings Hub");
+    Settings("settings", "Settings Hub"),
+    SettingsMaintenance("settings_maintenance", "Advanced & Maintenance");
 
     companion object {
         fun fromId(id: String): CurioDestination = entries.firstOrNull { it.id == id } ?: Bookmarks

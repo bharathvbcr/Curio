@@ -5,18 +5,14 @@ import android.content.Context
 /**
  * Which backend computes embeddings. The user can override the automatic choice from Settings so a
  * "0 embedded" result is diagnosable: e.g. forcing [ON_DEVICE] makes it obvious the local model
- * isn't downloaded, and forcing [XAI] surfaces that xAI ships no public embeddings endpoint yet
- * (see [com.example.data.remote.GrokModels.EMBEDDING]).
+ * isn't downloaded.
  */
 enum class EmbeddingBackend {
-    /** On-device EmbeddingGemma when downloaded, else the xAI cloud fallback. Default. */
+    /** On-device EmbeddingGemma when downloaded, else the cloud fallback. Default. */
     AUTO,
 
     /** Force on-device EmbeddingGemma; never falls back to the cloud (fully private). */
-    ON_DEVICE,
-
-    /** Force the xAI cloud embedder; never runs on-device. */
-    XAI
+    ON_DEVICE
 }
 
 /**
@@ -32,9 +28,10 @@ object EmbeddingPreference {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun get(context: Context): EmbeddingBackend =
-        prefs(context).getString(KEY_BACKEND, null)
-            ?.let { name -> runCatching { EmbeddingBackend.valueOf(name) }.getOrNull() }
-            ?: EmbeddingBackend.AUTO
+        when (val stored = prefs(context).getString(KEY_BACKEND, null)) {
+            null, "XAI" -> EmbeddingBackend.AUTO
+            else -> runCatching { EmbeddingBackend.valueOf(stored) }.getOrNull() ?: EmbeddingBackend.AUTO
+        }
 
     fun set(context: Context, backend: EmbeddingBackend) {
         prefs(context).edit().putString(KEY_BACKEND, backend.name).apply()
