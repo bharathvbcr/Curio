@@ -58,6 +58,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check Apple OS Availability Floor
+        run: python3 tools/check_availability_floor.py
+
       - name: Install XcodeGen and Generate Project
         run: |
           xcodebuild -version
@@ -99,6 +102,9 @@ jobs:
             echo "ERROR: Found raw unscaled .font(.system(size:)) call(s). Use .curioText(_:), .curioSymbol(size:weight:relativeTo:), or native Font.system(_:design:weight:) instead."
             exit 1
           fi
+
+      - name: Check Apple OS Availability Floor
+        run: python3 tools/check_availability_floor.py
 
       - name: Install XcodeGen and Generate Project
         run: |
