@@ -27,7 +27,7 @@
 //    turning AI off is always allowed; turning it on requires the on-device model (else prompt).
 //
 //  The leaf widgets this screen composes (`CurioPostCard`, `CurioCardActions`, `QuickFilterPill`,
-//  `FeedIconAction`, `CurioEmptyState`, `SlideUpCard`, `AssignToSpaceDialog`, `SpaceEditorDialog`,
+//  `CurioEmptyState`, `SlideUpCard`, `AssignToSpaceDialog`, `SpaceEditorDialog`,
 //  `spaceIcon`, `CurioFormat.*`) live in the Components / Screens modules and are treated as the
 //  documented API surface (DESIGN "Notes for implementers").
 //
@@ -345,7 +345,7 @@ struct BookmarkFeedView: View {
     }
 
     /// The overflow `Menu` — load older, AI engine switch, reorder. Port of the Compose
-    /// `DropdownMenu` opened from the `MoreVert` `FeedIconAction`.
+    /// `DropdownMenu` opened from the `MoreVert` icon button.
     private var overflowMenu: some View {
         Menu {
             Button {
