@@ -412,20 +412,23 @@ struct CurioChatView: View {
                 enabled: !viewModel.isChatLoading
             )
 
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 TextField(
                     "",
                     text: $textInput,
                     prompt: Text("Ask Curio anything…")
-                        .foregroundColor(colors.onSurface.opacity(0.4))
+                        .foregroundColor(colors.onSurface.opacity(0.4)),
+                    axis: .vertical
                 )
                 .curioText(CurioFont.titleSmall.with(weight: .regular))
                 .foregroundStyle(colors.onSurface)
                 .textFieldStyle(.plain)
+                .lineLimit(1...4)
                 .submitLabel(.send)
                 .onSubmit(sendIfPossible)
                 .disabled(viewModel.isChatLoading)
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
                 .accessibilityIdentifier("chatbot_text_input")
 
                 Button {
@@ -464,7 +467,7 @@ struct CurioChatView: View {
     /// Sends the composer text when non-blank, then clears it. Port of
     /// `if (textInput.isNotBlank()) { viewModel.sendChatMessage(textInput); textInput = "" }`.
     private func sendIfPossible() {
-        guard !textInput.isBlank else { return }
+        guard !textInput.isBlank, !viewModel.isChatLoading else { return }
         viewModel.sendChatMessage(textInput)
         textInput = ""
     }

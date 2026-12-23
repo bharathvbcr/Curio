@@ -8,8 +8,8 @@
 //  CONVENTIONS §8 (Theme/Liquid-Glass + Motion + Accessibility): bottom nav finished in
 //  liquid-glass styling, responsive to standard `GlassTier`s. Each tab is a press-bounce
 //  target (`pressBounce(pressedScale = 0.88f)` → `.curioPressBounce(pressedScale: 0.88)`),
-//  the selected tab scales to 1.06 (`bounceScale`), shows a `primary@0.15` pill behind it,
-//  and animates its label in/out with the `liquid` spring. Tint (`surface@0.55`) and border
+//  the selected tab scales to 1.04 (`bounceScale`) and shows a `primary@0.15` pill behind a
+//  persistent icon-over-label stack, animated with the `liquid` spring. Tint (`surface@0.55`) and border
 //  (`onSurface@0.08`) carried verbatim. Tab role + selected state are exposed to VoiceOver
 //  (Compose `Role.Tab` + `selected` → `.accessibilityAddTraits([.isButton])` +
 //  `.isSelected`), so screen readers announce "<label>, selected".
@@ -56,6 +56,7 @@ struct GlassBottomBar: View {
     let onNavigate: (String) -> Void
 
     @Environment(\.curioColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)`.
     private var tintColor: Color { colors.surface.opacity(0.55) }
@@ -89,28 +90,20 @@ struct GlassBottomBar: View {
         Button {
             onNavigate(item.route)
         } label: {
-            // The animated pill: scales to 1.06 when selected, fills with primary@0.15, and
-            // pads wider (16) when selected vs 8 when not — matching the Compose inner Row.
-            HStack(spacing: 0) {
+            // Compact vertical icon + persistent label so every tab remains readable in both
+            // selected and unselected states without wrapping or truncation.
+            VStack(spacing: 3) {
                 Image(systemName: icon)
+                    .curioSymbol(size: 18, weight: isSelected ? .semibold : .regular, relativeTo: .caption2)
                     .foregroundStyle(contentColor)
-                if isSelected {
-                    Text(item.label)
-                        // labelLarge overridden to fontSize 13 (Compose `.copy(fontSize = 13.sp)`).
-                        .curioText(CurioFont.labelLarge.with(size: 13))
-                        .foregroundStyle(contentColor)
-                        .padding(.leading, 6)
-                        // expandHorizontally + fadeIn / shrinkHorizontally + fadeOut (liquid spring).
-                        .transition(
-                            .asymmetric(
-                                insertion: .scale(scale: 0, anchor: .leading).combined(with: .opacity),
-                                removal: .scale(scale: 0, anchor: .leading).combined(with: .opacity)
-                            )
-                        )
-                }
+                Text(item.label)
+                    .curioText(CurioFont.captionBold.with(weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(contentColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, isSelected ? 16 : 8)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .background {
                 if isSelected {
                     colors.primary.opacity(0.15)
@@ -118,9 +111,9 @@ struct GlassBottomBar: View {
                     Color.clear
                 }
             }
-            .clipShape(Capsule())
-            .bounceScale(active: isSelected, activeScale: 1.06)
-            .animation(CurioMotion.liquid, value: isSelected)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .bounceScale(active: isSelected, activeScale: 1.04)
+            .animation(CurioMotion.resolved(CurioMotion.liquid, reduceMotion: reduceMotion), value: isSelected)
             .contentShape(Rectangle())
         }
         .buttonStyle(.curioPressBounce(pressedScale: 0.88))

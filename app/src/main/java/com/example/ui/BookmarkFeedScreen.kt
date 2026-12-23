@@ -107,6 +107,8 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
@@ -146,7 +148,11 @@ import androidx.compose.ui.text.withStyle
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.rememberGlassTier
+import com.example.ui.theme.rememberReduceMotion
 import com.example.ui.theme.CurioMotion
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.curioAccentBrush
@@ -275,29 +281,42 @@ internal fun BookmarkFeedScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = isSyncing,
-        onRefresh = { viewModel.syncBookmarks(fetchNextPage = false) },
-        modifier = Modifier.fillMaxSize()
-    ) {
         val listState = rememberLazyListState()
+        val reduceMotion = rememberReduceMotion()
+        var isHeaderCollapsed by remember { mutableStateOf(false) }
+        LaunchedEffect(bookmarks.isEmpty()) {
+            if (bookmarks.isEmpty()) isHeaderCollapsed = false
+        }
+        val headerCollapseConnection = remember(listState) {
+            object : NestedScrollConnection {
+                private var accumulatedDelta = 0f
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    val dy = available.y
+                    if (dy < 0f && listState.canScrollForward) {
+                        accumulatedDelta = (accumulatedDelta + dy).coerceAtLeast(-48f)
+                        if (accumulatedDelta <= -24f) isHeaderCollapsed = true
+                    } else if (dy > 0f) {
+                        accumulatedDelta = (accumulatedDelta + dy).coerceAtMost(48f)
+                        if (accumulatedDelta >= 24f) isHeaderCollapsed = false
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
         // Scrolling closes any revealed Delete dock — a destructive action should never
         // ride off-screen attached to a card the user is no longer looking at.
         LaunchedEffect(listState.isScrollInProgress) {
             if (listState.isScrollInProgress) revealedCardId = null
         }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-        // 0. MERGED HEADER — brand · search · controls · filters (space-efficient)
-        item {
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 0. MERGED HEADER — search pinned at top; secondary rows collapse while scrolling down
             Column(
                 verticalArrangement = Arrangement.spacedBy(11.dp),
-                modifier = Modifier.statusBarsPadding().padding(top = 6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = 6.dp, start = 16.dp, end = 16.dp, bottom = 8.dp)
             ) {
                 // ── Row 1: hamburger · merged search pill (with AI toggle) · live count ──
                 Row(
@@ -412,6 +431,16 @@ internal fun BookmarkFeedScreen(
                     }
                 }
 
+                // rememberScrollState() is unconditional — calling it inside AnimatedVisibility
+                // or an if block would violate Compose's rules of hooks.
+                val spaceChipsScrollState = rememberScrollState()
+
+                AnimatedVisibility(
+                    visible = !isHeaderCollapsed,
+                    enter = if (reduceMotion) EnterTransition.None else expandVertically(animationSpec = CurioMotion.gentle()) + fadeIn(),
+                    exit = if (reduceMotion) ExitTransition.None else shrinkVertically(animationSpec = CurioMotion.gentle()) + fadeOut()
+                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 // ── Row 2: compact stat + control strip (replaces the giant hero card) ──
                 Box(modifier = Modifier.fillMaxWidth().glassSurface(tier = tier, shape = RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Row(
@@ -527,9 +556,6 @@ internal fun BookmarkFeedScreen(
                 // ── Row 4: Space chips — quick-switch the feed between collections ──
                 // Spaces have replaced the old "category" chips; AI categories now seed Spaces, so
                 // this single row is the unified way to scope the feed.
-                // rememberScrollState() is unconditional — calling it inside an if block would
-                // violate Compose's rules of hooks and crash when spaces transitions empty↔non-empty.
-                val spaceChipsScrollState = rememberScrollState()
                 if (spaces.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -600,9 +626,26 @@ internal fun BookmarkFeedScreen(
                         }
                     }
                 }
+                }
+                }
+            }
 
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = isSyncing,
+                onRefresh = { viewModel.syncBookmarks(fetchNextPage = false) },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(headerCollapseConnection)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
                 // ── Active Space banner — shown when the feed is scoped to a Space ──
                 activeSpace?.let { space ->
+                    item {
                     val spaceColor = Color(space.color)
                     Row(
                         modifier = Modifier
@@ -652,10 +695,12 @@ internal fun BookmarkFeedScreen(
                             )
                         }
                     }
+                    }
                 }
 
                 // Active query / tag filter banner (Spaces have their own chip + banner above)
                 if (selectedTag != null || searchQuery.isNotBlank()) {
+                    item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -686,75 +731,12 @@ internal fun BookmarkFeedScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
-                }
-            }
-        }
-        // 0b. BYOK SETUP BANNER — shown until the user saves an xAI key in Settings
-        if (!xaiKeyConfigured) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassSurface(
-                            tier = tier,
-                            tint = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
-                        )
-                        .pressBounce(pressedScale = 0.98f) { onNavigateToSettings() }
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Add your xAI API key to enable AI features",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                            val uriHandler = LocalUriHandler.current
-                            val bannerStyle = MaterialTheme.typography.labelSmall
-                            val baseColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                            val linkColor = MaterialTheme.colorScheme.primary
-                            val bannerText = buildAnnotatedString {
-                                withStyle(SpanStyle(color = baseColor)) {
-                                    append("Auto-tagging, chat, and weekly digests need a key from ")
-                                }
-                                pushStringAnnotation("URL", "https://console.x.ai")
-                                withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
-                                    append("console.x.ai")
-                                }
-                                pop()
-                                withStyle(SpanStyle(color = baseColor)) { append(". Tap to set up in Settings.") }
-                            }
-                            ClickableText(
-                                text = bannerText,
-                                style = bannerStyle,
-                                onClick = { offset ->
-                                    val hit = bannerText.getStringAnnotations("URL", offset, offset).firstOrNull()
-                                    if (hit != null) uriHandler.openUri(hit.item)
-                                    else onNavigateToSettings()
-                                }
-                            )
-                        }
                     }
                 }
-            }
-        }
 
         // ── CONSOLIDATED STATUS SLOT ──
-        // The transient banners below (login / sync / AI error) used to be independent items
-        // that could stack three-deep between the header and the first card. A single priority
-        // now picks at most one: hard failures first, then progress, then confirmations.
-        // (BYOK setup, active Space and active filters are persistent/contextual, not
-        // transient status, so they keep their own slots.)
+        // A single priority slot picks at most one banner above the bookmark list:
+        // hard failures first, then progress, confirmations, and finally the compact BYOK notice.
         val globalAnalysisError = (analysisState as? AnalysisUiState.Error)?.takeIf {
             it.bookmarkId == null || bookmarks.none { b -> b.id == it.bookmarkId }
         }
@@ -765,7 +747,47 @@ internal fun BookmarkFeedScreen(
             syncState is SyncUiState.Loading -> 3
             syncState is SyncUiState.Success -> 4
             !loginSuccessMessage.isNullOrBlank() -> 5
+            !xaiKeyConfigured -> 6
             else -> -1
+        }
+
+        // 0b. COMPACT BYOK SETUP NOTICE (lowest priority — single-line prompt to open Settings)
+        if (statusSlot == 6) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassSurface(
+                            tier = tier,
+                            tint = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                        )
+                        .pressBounce(pressedScale = 0.98f) { onNavigateToSettings() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("byok_setup_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Add xAI API key for AI features",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Set up",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
 
         // 0.5 LOGIN SUCCESS BANNER (lowest priority — suppressed while any sync/AI status is live)
@@ -1105,8 +1127,10 @@ internal fun BookmarkFeedScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(80.dp)) }
-    }
+        item { Spacer(modifier = Modifier.height(120.dp)) }
+            }
+            }
+        }
 
     // Undo host for destructive deletes — floats just above the bottom bar.
     SnackbarHost(
@@ -1327,7 +1351,6 @@ internal fun BookmarkFeedScreen(
                 }
             }
         }
-    }
     }
 
     if (showExportDialog) {

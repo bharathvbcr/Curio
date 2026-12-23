@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.ui.text.font.FontFamily
@@ -86,6 +87,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -336,6 +339,13 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
                             selected = currentRoute == CurioDestination.Chat,
                             onClick = { navigate(CurioDestination.Chat) }
                         )
+                        DrawerNavRow(
+                            icon = Icons.Filled.Settings,
+                            label = "Settings",
+                            selected = currentRoute == CurioDestination.Settings ||
+                                currentRoute == CurioDestination.SettingsMaintenance,
+                            onClick = { navigate(CurioDestination.Settings) }
+                        )
 
                         Spacer(modifier = Modifier.weight(1f))
 
@@ -446,7 +456,10 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
                         }
                     },
                     bottomBar = { tier ->
-                        if (!isKeyboardOpen) {
+                        val isDrawerOnlyRoute = currentRoute == CurioDestination.Insights ||
+                            currentRoute == CurioDestination.Settings ||
+                            currentRoute == CurioDestination.SettingsMaintenance
+                        if (!isKeyboardOpen && !isDrawerOnlyRoute) {
                             GlassBottomBar(
                                 items = navItems,
                                 currentRoute = currentRoute.id,
@@ -577,7 +590,7 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
  * (e.g. destructive actions such as Sign Out).
  */
 @Composable
-private fun DrawerNavRow(
+internal fun DrawerNavRow(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -626,7 +639,7 @@ private fun DrawerNavRow(
  * be signed out.
  */
 @Composable
-private fun XAccountCard(
+internal fun XAccountCard(
     name: String?,
     username: String?,
     userId: String,
@@ -641,6 +654,9 @@ private fun XAccountCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .glassSurface(tier = tier, shape = RoundedCornerShape(16.dp))
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$displayName, $handle. Open Settings"
+            }
             .tappable(onClick = onClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -664,6 +680,7 @@ private fun XAccountCard(
             Text(
                 displayName,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -675,12 +692,23 @@ private fun XAccountCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(
-            "𝕏",
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                "𝕏",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                )
             )
-        )
+            Icon(
+                imageVector = Icons.Filled.Settings,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }

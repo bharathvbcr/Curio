@@ -67,6 +67,7 @@ struct BookmarkApp: View {
     // MARK: - Environment
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// System color scheme — the `isSystemInDarkTheme()` analogue for the SYSTEM theme setting.
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -231,6 +232,12 @@ struct BookmarkApp: View {
 
     // MARK: - Scaffold (top/bottom bars + FAB + routed content)
 
+    /// True for routes reached from the drawer rather than the bottom tab bar (including the
+    /// Settings → Advanced & Maintenance sub-screen), which hide the bottom bar.
+    private var isDrawerOnlyRoute: Bool {
+        currentRoute == .insights || currentRoute == .settings || currentRoute == .settingsMaintenance
+    }
+
     @ViewBuilder
     private func scaffold(userId: String, username: String?, name: String?) -> some View {
         GlassScaffold(
@@ -247,8 +254,17 @@ struct BookmarkApp: View {
                                 Button {
                                     currentRoute = .settings
                                 } label: {
-                                    Image(systemName: "chevron.left")
+                                    Image(systemName: "chevron.backward")
                                         .accessibilityLabel("Back to settings")
+                                }
+                                .buttonStyle(.curioPressBounce)
+                                .tint(.primary)
+                            } else if isDrawerOnlyRoute {
+                                Button {
+                                    currentRoute = .bookmarks
+                                } label: {
+                                    Image(systemName: "chevron.backward")
+                                        .accessibilityLabel("Back to bookmarks")
                                 }
                                 .buttonStyle(.curioPressBounce)
                                 .tint(.primary)
@@ -267,10 +283,9 @@ struct BookmarkApp: View {
                 }
             },
             bottomBar: { _ in
-                // The bottom bar hides while the keyboard is up. SwiftUI's `.keyboardLayoutGuide`
-                // is implicit; we gate on a keyboard-visibility observer to mirror the Kotlin
-                // `if (!isKeyboardOpen) GlassBottomBar(...)`.
-                if !isKeyboardVisible {
+                // The bottom bar hides while the keyboard is up or on drawer-only screens
+                // (Insights, Settings, Advanced & Maintenance). Mirrors the Kotlin `if (!isKeyboardOpen && !isDrawerOnlyRoute)`.
+                if !isKeyboardVisible && !isDrawerOnlyRoute {
                     GlassBottomBar(
                         items: Self.navItems,
                         currentRoute: currentRoute.id,
@@ -364,7 +379,7 @@ struct BookmarkApp: View {
             .ignoresSafeArea()
             .allowsHitTesting(isDrawerOpen)
             .onTapGesture { closeDrawer() }
-            .animation(CurioMotion.fade, value: isDrawerOpen)
+            .animation(CurioMotion.resolved(CurioMotion.fade, reduceMotion: reduceMotion), value: isDrawerOpen)
 
         // The sliding 310pt sheet.
         DrawerContent(
@@ -382,7 +397,7 @@ struct BookmarkApp: View {
         .frame(maxHeight: .infinity)
         // Slide in from the leading edge.
         .offset(x: isDrawerOpen ? 0 : -340)
-        .animation(CurioMotion.liquid, value: isDrawerOpen)
+        .animation(CurioMotion.resolved(CurioMotion.liquid, reduceMotion: reduceMotion), value: isDrawerOpen)
         // Edge drag-to-close gesture (a lightweight `DrawerState.close()` analogue).
         .gesture(
             DragGesture(minimumDistance: 12)
@@ -395,11 +410,11 @@ struct BookmarkApp: View {
     // MARK: - Drawer open/close
 
     private func openDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = true }
+        withAnimation(CurioMotion.resolved(CurioMotion.liquid, reduceMotion: reduceMotion)) { isDrawerOpen = true }
     }
 
     private func closeDrawer() {
-        withAnimation(CurioMotion.liquid) { isDrawerOpen = false }
+        withAnimation(CurioMotion.resolved(CurioMotion.liquid, reduceMotion: reduceMotion)) { isDrawerOpen = false }
     }
 
     // MARK: - Keyboard visibility
@@ -524,6 +539,12 @@ private struct DrawerContent: View {
                 label: "Curio AI Chat",
                 selected: currentRoute == .chat,
                 onClick: { onNavigate(.chat) }
+            )
+            DrawerNavRow(
+                icon: "gearshape.fill",
+                label: "Settings",
+                selected: currentRoute == .settings || currentRoute == .settingsMaintenance,
+                onClick: { onNavigate(.settings) }
             )
 
             Spacer(minLength: 0)
@@ -663,10 +684,17 @@ private struct XAccountCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // The bold "𝕏" mark (U+1D54F MATHEMATICAL DOUBLE-STRUCK CAPITAL X), carried verbatim.
-                Text("𝕏")
-                    .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
-                    .foregroundStyle(colors.onSurface.opacity(0.45))
+                // The bold "𝕏" mark (U+1D54F MATHEMATICAL DOUBLE-STRUCK CAPITAL X), carried verbatim,
+                // paired with a Settings gear cue.
+                HStack(spacing: 6) {
+                    Text("𝕏")
+                        .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
+                        .foregroundStyle(colors.onSurface.opacity(0.45))
+                    Image(systemName: "gearshape.fill")
+                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .body)
+                        .foregroundStyle(colors.onSurface.opacity(0.55))
+                        .accessibilityHidden(true)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -674,6 +702,7 @@ private struct XAccountCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.curioPressBounce)
+        .accessibilityHint("Opens Settings")
     }
 }
 
