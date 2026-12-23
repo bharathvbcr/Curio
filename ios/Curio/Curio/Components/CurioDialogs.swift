@@ -3,19 +3,16 @@
 //  Curio
 //
 //  Ports: app/src/main/java/com/example/ui/CurioDialogs.kt
-//         (LocalSlideUpDismiss, SlideUpCard, ManualAddBookmarkDialog, NotesEditorDialog,
+//         (SlideUpCard, ManualAddBookmarkDialog, NotesEditorDialog,
 //          CurioEmptyState).
 //
 //  The app's slide-up card pattern (the replacement for centered modal dialogs) plus the
 //  add/notes dialogs and the empty state.
 //
 //  CONVENTIONS §8/§9:
-//   - `SlideUpCard` → a `.sheet` with `.presentationDetents([.fraction(0.92)])`, a drag
-//     indicator, a 28pt top-corner glass background, and the grab handle / scroll / insets the
-//     callers rely on. The Android `LocalSlideUpDismiss` CompositionLocal becomes a SwiftUI
-//     environment value (`\.slideUpDismiss`) that animates the sheet closed; with a `.sheet`
-//     the dismissal is the platform animation, so the environment closure routes through the
-//     standard `dismiss` for Cancel/confirm buttons.
+//   - `SlideUpCard` → a `.sheet` with `.presentationDetents([.fraction(0.92)])`, a system drag
+//     indicator, a 28pt top-corner glass background, and the scroll / insets the callers rely
+//     on. Cancel/confirm buttons dismiss the sheet via native SwiftUI `@Environment(\.dismiss)`.
 //   - NotesEditorDialog: empty save clears the note (trim → nil) and the button flips
 //     CLEAR/SAVE; exact user-facing strings preserved.
 //   - CurioEmptyState: the orbital sphere + exact copy + INITIALIZE RETRIEVAL SYNC action.
@@ -24,32 +21,15 @@
 
 import SwiftUI
 
-// MARK: - LocalSlideUpDismiss (environment)
-
-/// Within a `SlideUpCard`, dismisses the card (animating it closed) rather than tearing it
-/// down instantly. Read it inside the card body and use it for Cancel/confirm buttons so every
-/// dismissal animates: `@Environment(\.slideUpDismiss) private var dismissCard`. Defaults to a
-/// no-op outside a card. Ports the Compose `LocalSlideUpDismiss` CompositionLocal.
-private struct SlideUpDismissKey: EnvironmentKey {
-    // No-op default closure; safe to share as a constant.
-    nonisolated(unsafe) static let defaultValue: () -> Void = {}
-}
-
-extension EnvironmentValues {
-    var slideUpDismiss: () -> Void {
-        get { self[SlideUpDismissKey.self] }
-        set { self[SlideUpDismissKey.self] = newValue }
-    }
-}
-
 // MARK: - SlideUpCard
 
 /// A bottom-anchored card that slides up from the bottom of the screen — the app's replacement
 /// for centered modal dialogs. Presented as a `.sheet` (which owns its own scrim, drag-to-
 /// dismiss, and back handling) detented to 92% of the screen height, with a glass surface,
-/// grab handle, scroll, and keyboard/safe-area insets so callers supply ONLY their content.
+/// system drag indicator, scroll, and keyboard/safe-area insets so callers supply ONLY their
+/// content.
 ///
-/// In-card buttons dismiss via `@Environment(\.slideUpDismiss)`.
+/// In-card buttons dismiss via native SwiftUI `@Environment(\.dismiss)`.
 ///
 /// - Note: Android rendered this inside a full-bleed `Dialog` and hand-rolled the slide
 ///   animation; on iOS the native `.sheet` provides the equivalent slide-up + scrim. The
@@ -63,7 +43,6 @@ struct SlideUpCard<Content: View>: View {
     var horizontalAlignment: HorizontalAlignment = .leading
     @ViewBuilder var content: () -> Content
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     private var resolvedTint: Color { tint ?? colors.surface.opacity(0.96) }
@@ -72,16 +51,9 @@ struct SlideUpCard<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: horizontalAlignment, spacing: spacing) {
-                // Grab handle (the sheet also shows the system drag indicator; this mirrors
-                // the Android card's own 40×4 handle for visual parity).
-                Capsule()
-                    .fill(colors.onSurface.opacity(0.22))
-                    .frame(width: 40, height: 4)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 10)
-
                 content()
             }
+            .padding(.top, max(contentPadding, 24))
             .padding(.horizontal, contentPadding)
             .padding(.bottom, contentPadding)
             .frame(maxWidth: .infinity, alignment: horizontalAlignment == .center ? .center : .leading)
@@ -103,7 +75,6 @@ struct SlideUpCard<Content: View>: View {
         .presentationDetents([.fraction(0.92)])
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
-        .environment(\.slideUpDismiss, { dismiss() })
     }
 }
 
@@ -125,7 +96,7 @@ struct ManualAddBookmarkDialog: View {
     /// `getInstantSummaryPreview(text) { preview in … }` hoisted as a closure.
     let onRequestPreview: (String, @escaping (String?) -> Void) -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     @State private var textInput: String = ""
@@ -230,7 +201,7 @@ struct ManualAddBookmarkDialog: View {
             }
 
             HStack(spacing: 12) {
-                Button { dismissCard() } label: {
+                Button { dismiss() } label: {
                     Text("CANCEL")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
@@ -246,7 +217,7 @@ struct ManualAddBookmarkDialog: View {
                         errorText = "Field cannot be empty"
                     } else {
                         onAddBookmark(textInput)
-                        dismissCard()
+                        dismiss()
                     }
                 } label: {
                     Text("PROCESS & ADD")
@@ -274,7 +245,7 @@ struct NotesEditorDialog: View {
     let tier: GlassTier
     let onSave: (String?) -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     @State private var noteInput: String
@@ -326,7 +297,7 @@ struct NotesEditorDialog: View {
                 .accessibilityIdentifier("note_editor_input")
 
             HStack(spacing: 12) {
-                Button { dismissCard() } label: {
+                Button { dismiss() } label: {
                     Text("CANCEL")
                         .font(.system(size: 14, weight: .black))
                         .foregroundStyle(colors.onSurface.opacity(0.6))

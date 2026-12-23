@@ -1158,16 +1158,16 @@ struct BookmarkFeedView: View {
 
 // MARK: - ExportArchiveContent
 
-/// The body of the EXPORT ARCHIVE slide-up card. Hoisted into its own view so it can read the
-/// `@Environment(\.slideUpDismiss)` provided by `SlideUpCard` (the Cancel/format buttons animate
-/// the sheet closed). Every export path: build → copy → share → clear selection → dismiss.
+/// The body of the EXPORT ARCHIVE slide-up card. Uses native `@Environment(\.dismiss)` so
+/// Cancel/format buttons animate the sheet closed. Every export path: build → copy → share →
+/// clear selection → dismiss.
 private struct ExportArchiveContent: View {
     let selectedCount: Int
     let selectedBookmarks: [Bookmark]
     let viewModel: BookmarkViewModel
     let onCompleted: () -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     /// Run an export: copy to clipboard, share, clear selection, dismiss. Mirrors the Compose
@@ -1181,7 +1181,7 @@ private struct ExportArchiveContent: View {
         CurioFormat.shareBookmark(text)
         CurioNotifier.notify("Copied & share sheet opened")
         onCompleted()
-        dismissCard()
+        dismiss()
     }
 
     var body: some View {
@@ -1225,7 +1225,7 @@ private struct ExportArchiveContent: View {
 
         // Cancel.
         Button {
-            dismissCard()
+            dismiss()
         } label: {
             Text("CANCEL")
                 .font(.system(size: 14, weight: .bold))
@@ -1259,8 +1259,8 @@ private struct ExportArchiveContent: View {
 
 // MARK: - ModelDownloadContent
 
-/// The body of the AI SEMANTIC SEARCH model-download slide-up card. Hoisted so it can read the
-/// `@Environment(\.slideUpDismiss)` and host the local HF-token field + progress / failure states.
+/// The body of the AI SEMANTIC SEARCH model-download slide-up card. Uses native
+/// `@Environment(\.dismiss)` and hosts the local HF-token field + progress / failure states.
 private struct ModelDownloadContent: View {
     let tier: GlassTier
     let modelState: EmbeddingModelManager.ModelState
@@ -1268,7 +1268,7 @@ private struct ModelDownloadContent: View {
     /// Invoked when the model reaches `.ready` (the caller flips to semantic + dismisses).
     let onReady: () -> Void
 
-    @Environment(\.slideUpDismiss) private var dismissCard
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.curioColors) private var colors
 
     /// Local Hugging Face token entry (the model repo is Gemma-license-gated).
@@ -1339,7 +1339,7 @@ private struct ModelDownloadContent: View {
 
         // Cancel / continue-in-background.
         Button {
-            dismissCard()
+            dismiss()
         } label: {
             Text(isDownloading ? "CONTINUE IN BACKGROUND" : "CANCEL")
                 .font(.system(size: 14, weight: .bold))
