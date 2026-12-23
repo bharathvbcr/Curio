@@ -251,6 +251,7 @@ internal fun CurioPostCard(
         }
     }
 
+    val reduceMotion = rememberReduceMotion()
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
         animationSpec = motionSpec(CurioMotion.liquid()),
