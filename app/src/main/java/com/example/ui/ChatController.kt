@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.example.data.XAiAnalyzer
 import com.example.data.ai.ChatPromptBuilder
 import com.example.data.embedding.EmbeddingProvider
@@ -10,11 +11,15 @@ import com.example.data.semantic.OnDeviceSemanticLayer
 import com.example.domain.model.Bookmark
 import com.example.domain.model.SourceType
 import com.example.domain.repo.BookmarkRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the Research Assistant chat: message list, loading state, selected grounding sources, and
@@ -38,7 +43,8 @@ internal class ChatController(
     private val repository: BookmarkRepository,
     private val semanticLayer: OnDeviceSemanticLayer,
     private val rawBookmarks: () -> List<Bookmark>,
-    private val currentUserId: () -> String?
+    private val currentUserId: () -> String?,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
@@ -152,6 +158,7 @@ internal class ChatController(
                     semanticModelTier = route?.tier
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _chatMessages.value = _chatMessages.value + ChatMessage(
                     id = java.util.UUID.randomUUID().toString(),
                     sender = ChatSender.AI,
@@ -206,22 +213,27 @@ internal class ChatController(
      * the semantic compressor can MMR-rank them. Falls back to recent bookmarks (no embeddings)
      * when the query can't be embedded or nothing is indexed yet.
      */
-    private suspend fun retrieveRagContextScored(
+    @VisibleForTesting
+    internal suspend fun retrieveRagContextScored(
         queryEmbedding: FloatArray?,
         userId: String
     ): List<Pair<Bookmark, FloatArray>> {
         return try {
             if (queryEmbedding == null) return rawBookmarks().take(15).map { it to FloatArray(0) }
-            val all = repository.getBookmarksWithEmbeddings(userId)
-                .map { (id, bytes) -> id to bytes.toFloatArray() }
-            if (all.isEmpty()) return rawBookmarks().take(15).map { it to FloatArray(0) }
-            val embById = all.toMap()
-            val topScored = VectorSearch.topKScored(queryEmbedding, all, k = 15)
-            val bookmarkMap = rawBookmarks().associateBy { it.id }
-            topScored.mapNotNull { (id, _) ->
-                bookmarkMap[id]?.let { it to (embById[id] ?: FloatArray(0)) }
+            val rawEmbeddings = repository.getBookmarksWithEmbeddings(userId)
+            if (rawEmbeddings.isEmpty()) return rawBookmarks().take(15).map { it to FloatArray(0) }
+            val bookmarksSnapshot = rawBookmarks()
+            withContext(computeDispatcher) {
+                val all = rawEmbeddings.map { (id, bytes) -> id to bytes.toFloatArray() }
+                val embById = all.toMap()
+                val topScored = VectorSearch.topKScored(queryEmbedding, all, k = 15)
+                val bookmarkMap = bookmarksSnapshot.associateBy { it.id }
+                topScored.mapNotNull { (id, _) ->
+                    bookmarkMap[id]?.let { it to (embById[id] ?: FloatArray(0)) }
+                }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             rawBookmarks().take(15).map { it to FloatArray(0) }
         }
     }
