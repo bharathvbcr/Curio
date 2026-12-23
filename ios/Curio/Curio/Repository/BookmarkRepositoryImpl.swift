@@ -418,24 +418,17 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     func deleteBookmarks(ids: [String]) async {
-        // Capture the (userId, id) pairs BEFORE the local delete so the fire-and-forget cloud delete
-        // can target the right per-user paths (mirrors the Kotlin pre-fetch of entities).
-        var toDelete: [(userId: String, id: String)] = []
-        var affectedUsers: Set<String> = []
-        for id in ids {
-            if let b = await store.getBookmarkById(id: id) {
-                toDelete.append((b.userId, b.id))
-                affectedUsers.insert(b.userId)
-            }
-        }
+        guard !ids.isEmpty else { return }
+        // Capture the affected bookmarks BEFORE the local delete so we know which user streams to
+        // refresh and which resolved IDs to remove from the cloud mirror.
+        let existing = await store.getBookmarksByIds(ids: ids)
+        let resolvedIds = existing.map(\.id)
+        let affectedUsers = Set(existing.map(\.userId))
         await store.deleteBookmarks(ids: ids)
-        // Snapshot into immutable locals so the `@Sendable` background closure captures values, not
-        // the mutable `var`s (Swift 6 strict concurrency).
-        let deletions = toDelete
-        // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
-        spawnBackground { [firebaseSyncManager] in
-            for entry in deletions {
-                await firebaseSyncManager.deleteBookmarks(ids: [entry.id])
+        if !resolvedIds.isEmpty {
+            // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
+            spawnBackground { [firebaseSyncManager] in
+                await firebaseSyncManager.deleteBookmarks(ids: resolvedIds)
             }
         }
         for user in affectedUsers { notifyChange(userId: user) }
@@ -718,15 +711,19 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let smartSpaces = await spaceStore.getSpacesDirect(userId: userId)
             .filter { $0.rules.autoFile && $0.rules.isActive }
         if smartSpaces.isEmpty { return 0 }
-        var filed = 0
         let candidates = await store.getRuleFilingCandidates(userId: userId)
+        var idsBySpace: [String: [String]] = [:]
+        var filed = 0
         for bookmark in candidates {
             guard let target = smartSpaces
                 .filter({ $0.rules.matches(bookmark) })
                 .max(by: { $0.rules.matchScore(bookmark) < $1.rules.matchScore(bookmark) })
             else { continue }
-            await store.updateSpaceForIds(ids: [bookmark.id], spaceId: target.id)
+            idsBySpace[target.id, default: []].append(bookmark.id)
             filed += 1
+        }
+        for (spaceId, ids) in idsBySpace {
+            await store.updateSpaceForIds(ids: ids, spaceId: spaceId)
         }
         if filed > 0 { notifyChange(userId: userId) }
         return filed
@@ -1246,10 +1243,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     private func notifyChange(forBookmarkIds ids: [String]) {
         guard !ids.isEmpty else { return }
         Task {
-            var users: Set<String> = []
-            for id in ids {
-                if let b = await self.store.getBookmarkById(id: id) { users.insert(b.userId) }
-            }
+            let bookmarks = await self.store.getBookmarksByIds(ids: ids)
+            let users = Set(bookmarks.map(\.userId))
             for user in users { self.notifyChange(userId: user) }
         }
     }
