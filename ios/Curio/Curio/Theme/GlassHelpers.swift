@@ -56,6 +56,19 @@ enum GlassTokens {
     static var cardShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
     }
+
+    /// Default hairline glass border meeting WCAG 2.2 SC 1.4.11 (>= 3.0:1 against adjacent surface).
+    static func defaultBorder(isDark: Bool) -> Color {
+        isDark ? Color.white.opacity(0.36) : Color.black.opacity(0.45)
+    }
+
+    /// Opaque 1.0-opacity surface fill used for `.solid` and `accessibilityReduceTransparency`.
+    static func solidSurfaceFill(isDark: Bool) -> Color {
+        isDark ? Color(argb: 0xFF1D1B20) : Color.white
+    }
+
+    /// Effective opacity of the `.solid` / Reduce-Transparency surface fill (always opaque).
+    static let solidSurfaceOpacity: Double = 1.0
 }
 
 // MARK: - Tier resolution
@@ -88,33 +101,10 @@ private struct GlassSurfaceModifier<S: Shape>: ViewModifier {
 
     private var isDark: Bool { colorScheme == .dark }
 
-    /// Per-tier base opacity for the frost tint — verbatim from `glassSurface`.
-    private var opacity: Double {
-        switch tier {
-        case .full:  return isDark ? 0.34 : 0.20
-        case .blur:  return isDark ? 0.26 : 0.14
-        case .solid: return isDark ? 0.42 : 0.26
-        }
-    }
-
-    /// Resolved tint fill. Android: dark → `Color(0xFF1D1B20).copy(alpha = opacity)`,
-    /// light → `Color.White.copy(alpha = opacity)`.
-    private var resolvedTint: Color {
-        if let tint { return tint }
-        return isDark
-            ? Color(argb: 0xFF1D1B20).opacity(opacity)
-            : Color.white.opacity(opacity)
-    }
-
-    /// The default tint's effective alpha (the tier `opacity`), used to derive the frost
-    /// gradient's lower stop (×0.65). For a custom `tint` the lower stop is computed by
-    /// scaling the supplied color's opacity directly (see `manualFill`).
-    private var tintAlpha: Double { opacity }
-
-    /// Resolved hairline border. Android: dark → white@0.14, light → black@0.07.
+    /// Resolved hairline border meeting WCAG 2.2 SC 1.4.11: dark → white@0.36, light → black@0.45.
     private var resolvedBorder: Color {
         if let borderColor { return borderColor }
-        return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+        return GlassTokens.defaultBorder(isDark: isDark)
     }
 
     /// Resolved top-edge light line. Android: dark → white@0.18, light → white@0.5.
@@ -123,18 +113,18 @@ private struct GlassSurfaceModifier<S: Shape>: ViewModifier {
         return isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.5)
     }
 
-    /// Diagonal specular top color. Scales with tier so Solid stays cheap (transparent).
-    /// Android: highlight && tier != Solid → dark white@0.10 / light white@0.38, else transparent.
+    /// Diagonal specular top color. Scales with tier so Solid / Reduce Transparency stays opaque
+    /// and cheap (transparent specular).
     private var specularTop: Color {
-        if highlight && tier != .solid {
+        if highlight && tier != .solid && !reduceTransparency {
             return isDark ? Color.white.opacity(0.10) : Color.white.opacity(0.38)
         }
         return .clear
     }
 
     func body(content: Content) -> some View {
-        // Native Liquid Glass for Full/Blur when transparency is allowed; else the manual
-        // recipe (the Reduce-Transparency / Solid path).
+        // Native Liquid Glass for Full/Blur when transparency is allowed; else the opaque
+        // solid surface (the Reduce-Transparency / Solid path).
         if tier != .solid, !reduceTransparency {
             // Native Liquid Glass. `Glass.tint(_:)` takes an optional `Color?`, so passing a
             // `nil` tint yields plain `.regular` (the native effect samples the backdrop itself
@@ -143,32 +133,35 @@ private struct GlassSurfaceModifier<S: Shape>: ViewModifier {
             content
                 .glassEffect(glass, in: shape)
         } else {
-            // Solid / Reduce-Transparency: opaque manual recipe, no blur, no specular.
+            // Solid / Reduce-Transparency: 100% opaque surface fill (1.0 opacity) with no
+            // background bleed, no blur, and no specular highlight.
             content
-                .background(manualFill, in: shape)
+                .background {
+                    solidFill.clipShape(shape)
+                }
                 .modifier(ManualGlassDecorations(
                     shape: shape,
                     resolvedSheen: resolvedSheen,
                     resolvedBorder: resolvedBorder,
-                    // Specular is already forced transparent for Solid via `specularTop`.
                     specularTop: specularTop
                 ))
         }
     }
 
-    /// The bottom frost layer — a vertical gradient from the tint to tint·0.65 alpha,
-    /// matching `Brush.verticalGradient(listOf(resolvedTint, resolvedTint.copy(alpha = α*0.65)))`.
-    private var manualFill: LinearGradient {
-        let top = resolvedTint
-        let bottom: Color = (tint == nil)
-            ? (isDark ? Color(argb: 0xFF1D1B20).opacity(tintAlpha * 0.65)
-                      : Color.white.opacity(tintAlpha * 0.65))
-            : top.opacity(0.65)
-        return LinearGradient(
-            colors: [top, bottom],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+    /// Opaque 1.0-opacity surface fill for `.solid` and `accessibilityReduceTransparency`.
+    /// When a caller supplies a translucent custom `tint`, it is composited over the opaque
+    /// surface base so underlying scrolling content never bleeds through.
+    @ViewBuilder
+    private var solidFill: some View {
+        let base = GlassTokens.solidSurfaceFill(isDark: isDark)
+        if let tint {
+            ZStack {
+                base
+                tint
+            }
+        } else {
+            base
+        }
     }
 }
 

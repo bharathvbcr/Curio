@@ -28,7 +28,7 @@ val CosmicTertiaryLight = Color(0xFFB3105E)
 val CosmicBackgroundLight = Color(0xFFFBF8FF)
 val CosmicSurfaceLight = Color(0xFFFFFFFF)
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
     primary = CosmicPrimary,
     onPrimary = Color(0xFF1F1147),
     primaryContainer = Color(0xFF2C2150),
@@ -43,10 +43,11 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = Color(0xFFC9C5D4),
     onBackground = Color(0xFFF2EFF7),
     onSurface = Color(0xFFF2EFF7),
-    outline = Color(0xFF49454F)
+    outline = Color(0xFF8C8696),
+    outlineVariant = Color(0xFF8C8696)
 )
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
     primary = CosmicPrimaryLight,
     secondary = CosmicSecondaryLight,
     tertiary = CosmicTertiaryLight,
@@ -57,7 +58,9 @@ private val LightColorScheme = lightColorScheme(
     onSecondary = Color.White,
     onTertiary = Color.White,
     onBackground = Color(0xFF15131C),
-    onSurface = Color(0xFF15131C)
+    onSurface = Color(0xFF15131C),
+    outline = Color(0xFF7A757F),
+    outlineVariant = Color(0xFF76717C)
 )
 
 /**

@@ -271,15 +271,8 @@ struct ReaderView: View {
     @ViewBuilder
     private func sourceBlock(colors: CurioColorScheme) -> some View {
         if let sourceType = bookmark.sourceType {
-            // Source-type accent — unpacked at the UI boundary.
-            let srcColor: Color = {
-                switch sourceType {
-                case .ARXIV: return Color(argb: 0xFFB71C1C)
-                case .GITHUB: return Color(argb: 0xFF1B5E20)
-                case .HUGGING_FACE: return Color(argb: 0xFFF57F17)
-                default: return colors.secondary
-                }
-            }()
+            // Source-type accent — adaptive for light and dark surfaces.
+            let srcColor = CurioColors.sourceAccent(sourceType, isDark: colors.isDark, fallback: colors.secondary)
 
             VStack(alignment: .leading, spacing: 8) {
                 if let sourceTitle = bookmark.sourceTitle, !sourceTitle.isBlank {

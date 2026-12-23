@@ -114,12 +114,7 @@ struct CurioPostCard: View {
     }
 
     private var srcColor: Color {
-        switch bookmark.sourceType {
-        case .ARXIV: return Color(argb: 0xFFE53935)
-        case .GITHUB: return Color(argb: 0xFF66BB6A)
-        case .HUGGING_FACE: return Color(argb: 0xFFFFB300)
-        default: return accent
-        }
+        CurioColors.sourceAccent(bookmark.sourceType, isDark: colors.isDark, fallback: accent)
     }
 
     /// Shareable text — analyzed entries get a structured block, else raw text.
@@ -667,7 +662,7 @@ struct CurioPostCard: View {
                 Button { actions.onToggleFavorite() } label: {
                     Image(systemName: bookmark.isFavorite ? "heart.fill" : "heart")
                         .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
-                        .foregroundStyle(bookmark.isFavorite ? Color(argb: 0xFFFF5A6E) : colors.onSurface.opacity(0.55))
+                        .foregroundStyle(bookmark.isFavorite ? CurioColors.favorite(isDark: colors.isDark) : colors.onSurface.opacity(0.55))
                         .bounceScale(active: bookmark.isFavorite)
                         .frame(width: 48, height: 48)
                 }
@@ -924,7 +919,7 @@ private struct CardOptionsSheet: View {
             })
         }
         if bookmark.sourceType == .ARXIV, let bib = bibtexText {
-            list.append(CardAction(label: "Copy BibTeX", systemImage: "doc.on.doc", tint: Color(argb: 0xFFE53935)) {
+            list.append(CardAction(label: "Copy BibTeX", systemImage: "doc.on.doc", tint: CurioColors.arxivRed(isDark: colors.isDark)) {
                 if CurioFormat.copyToClipboard(bib, label: "BibTeX") {
                     CurioNotifier.notify("Copied to clipboard")
                 } else {
@@ -1142,12 +1137,7 @@ private struct SheetHeader: View {
     @Environment(\.curioColors) private var colors
 
     private var sourceAccent: Color {
-        switch bookmark.sourceType {
-        case .ARXIV: Color(argb: 0xFFE53935)
-        case .GITHUB: Color(argb: 0xFF66BB6A)
-        case .HUGGING_FACE: Color(argb: 0xFFFFB300)
-        default: colors.primary
-        }
+        CurioColors.sourceAccent(bookmark.sourceType, isDark: colors.isDark, fallback: colors.primary)
     }
 
     var body: some View {
@@ -1208,7 +1198,7 @@ private struct SheetQuickIconRow: View {
             SheetIconButton(
                 systemImage: "heart",
                 label: bookmark.isFavorite ? "Unfavorite" : "Favorite",
-                tint: bookmark.isFavorite ? Color(argb: 0xFFFF5A6E) : colors.onSurface.opacity(0.7),
+                tint: bookmark.isFavorite ? CurioColors.favorite(isDark: colors.isDark) : colors.onSurface.opacity(0.7),
                 active: bookmark.isFavorite,
                 onClick: onFavorite
             )

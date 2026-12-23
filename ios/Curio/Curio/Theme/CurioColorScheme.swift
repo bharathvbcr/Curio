@@ -44,6 +44,7 @@ enum CosmicPalette {
 /// `onPrimaryContainer`, `error`, `onError`, etc.) so downstream lookups never read a
 /// transparent/zero color.
 struct CurioColorScheme: Equatable, Sendable {
+    var isDark: Bool
     var primary: Color
     var onPrimary: Color
     var primaryContainer: Color
@@ -83,6 +84,7 @@ extension CurioColorScheme {
     /// Roles not overridden there fall back to the M3 dark baseline values that
     /// `darkColorScheme()` would resolve — preserved so no role reads as clear.
     static let dark = CurioColorScheme(
+        isDark: true,
         primary: CosmicPalette.primary,                 // 0xFFB69CFF
         onPrimary: Color(argb: 0xFF1F1147),
         primaryContainer: Color(argb: 0xFF2C2150),
@@ -102,9 +104,8 @@ extension CurioColorScheme {
         onSurface: Color(argb: 0xFFF2EFF7),
         surfaceVariant: Color(argb: 0xFF211F2A),
         onSurfaceVariant: Color(argb: 0xFFC9C5D4),
-        outline: Color(argb: 0xFF49454F),
-        // M3 dark baseline.
-        outlineVariant: Color(argb: 0xFF49454F),
+        outline: Color(argb: 0xFF8C8696),
+        outlineVariant: Color(argb: 0xFF8C8696),
         error: Color(argb: 0xFFFFB4AB),
         onError: Color(argb: 0xFF690005),
         errorContainer: Color(argb: 0xFF93000A),
@@ -122,6 +123,7 @@ extension CurioColorScheme {
     /// `onPrimary/onSecondary/onTertiary = Color.White` are explicit there; the remaining
     /// non-overridden roles fall back to the M3 light baseline.
     static let light = CurioColorScheme(
+        isDark: false,
         primary: CosmicPalette.primaryLight,            // 0xFF6750A4
         onPrimary: Color(argb: 0xFFFFFFFF),             // Color.White
         // Not overridden in Theme.kt → M3 light baseline.
@@ -142,7 +144,7 @@ extension CurioColorScheme {
         surfaceVariant: Color(argb: 0xFFEDE7F4),
         onSurfaceVariant: Color(argb: 0xFF49454F),
         outline: Color(argb: 0xFF7A757F),
-        outlineVariant: Color(argb: 0xFFCAC4D0),
+        outlineVariant: Color(argb: 0xFF76717C),
         error: Color(argb: 0xFFBA1A1A),
         onError: Color(argb: 0xFFFFFFFF),
         errorContainer: Color(argb: 0xFFFFDAD6),
