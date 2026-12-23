@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
@@ -115,7 +115,7 @@ internal fun spaceIcon(iconKey: String?): ImageVector = when (iconKey) {
     "lightbulb" -> Icons.Filled.Lightbulb
     "rocket" -> Icons.Filled.RocketLaunch
     "favorite" -> Icons.Filled.Favorite
-    "label" -> Icons.Filled.Label
+    "label" -> Icons.AutoMirrored.Filled.Label
     "hub" -> Icons.Filled.Hub
     "bolt" -> Icons.Filled.Bolt
     "psychology" -> Icons.Filled.Psychology

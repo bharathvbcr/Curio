@@ -2,7 +2,6 @@ package com.example.ui.theme
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,12 +45,7 @@ fun rememberGlassTier(override: GlassTier? = null): GlassTier {
     return remember(context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = am?.isLowRamDevice == true
-        val sdkInt = Build.VERSION.SDK_INT
-        when {
-            isLowRam || sdkInt < 26 -> GlassTier.Solid
-            sdkInt < 31 -> GlassTier.Blur // standard alpha drawing without RenderEffect
-            else -> GlassTier.Full // true blur + high-end glass physics
-        }
+        if (isLowRam) GlassTier.Solid else GlassTier.Full
     }
 }
 

@@ -3,8 +3,6 @@ package com.example.ui
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -55,9 +53,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.BarChart
@@ -166,9 +162,7 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -188,7 +182,6 @@ internal fun CurioChatScreen(
     var textInput by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
     val lazyListState = rememberLazyListState()
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
 
@@ -335,8 +328,7 @@ internal fun CurioChatScreen(
                                     modifier = Modifier.testTag("chat_msg_bubble_${msg.id}"),
                                     onLongPress = {
                                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                        clipboard.setText(AnnotatedString(msg.text))
-                                        CurioNotifier.notify(context, "Copied to clipboard")
+                                        copyToClipboard(context, msg.text)
                                     }
                                 )
                                 if (isError && msg.retryPrompt != null) {
