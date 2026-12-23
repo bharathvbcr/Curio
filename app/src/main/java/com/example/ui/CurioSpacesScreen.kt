@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -542,7 +543,7 @@ internal fun SpaceEditorDialog(
                                 .selectable(
                                     selected = selected,
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
+                                    indication = LocalIndication.current,
                                     role = Role.RadioButton,
                                     onClick = { color = c }
                                 )
@@ -573,7 +574,7 @@ internal fun SpaceEditorDialog(
                                 .selectable(
                                     selected = selected,
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
+                                    indication = LocalIndication.current,
                                     role = Role.RadioButton,
                                     onClick = { icon = key }
                                 ),

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -154,6 +155,7 @@ import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.rememberReduceMotion
+import com.example.ui.theme.motionSpec
 import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.tappable
 import com.example.ui.theme.CurioColors
@@ -259,8 +261,17 @@ internal fun CurioPostCard(
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.975f else 1f, CurioMotion.snappy(), label = "cardPressScale")
-    val chevronRotation by animateFloatAsState(if (isExpanded) 180f else 0f, CurioMotion.liquid(), label = "chevronRot")
+    val reduceMotion = rememberReduceMotion()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 0.975f else 1f,
+        animationSpec = motionSpec(CurioMotion.snappy()),
+        label = "cardPressScale"
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = motionSpec(CurioMotion.liquid()),
+        label = "chevronRot"
+    )
 
     // The Space a bookmark is filed in drives its accent + footer pill; categories now seed Spaces
     // and no longer surface directly in the card.
@@ -285,7 +296,7 @@ internal fun CurioPostCard(
             .clip(RoundedCornerShape(22.dp))
             .combinedClickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = LocalIndication.current,
                 onLongClick = { if (inSelectionMode) onToggleSelect() else showOptions = true },
                 onClick = { if (inSelectionMode) onToggleSelect() else isExpanded = !isExpanded }
             )
@@ -313,7 +324,7 @@ internal fun CurioPostCard(
         }
         Column(
             modifier = Modifier
-                .animateContentSize(animationSpec = CurioMotion.liquid())
+                .animateContentSize(animationSpec = if (reduceMotion) androidx.compose.animation.core.tween(0) else CurioMotion.liquid())
                 .padding(start = 16.dp, top = 14.dp, end = 14.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
@@ -336,7 +347,7 @@ internal fun CurioPostCard(
                             .toggleable(
                                 value = isSelected,
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                                indication = LocalIndication.current,
                                 role = Role.Checkbox,
                                 onValueChange = { onToggleSelect() }
                             )

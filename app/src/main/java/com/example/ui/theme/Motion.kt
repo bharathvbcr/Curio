@@ -1,5 +1,10 @@
 package com.example.ui.theme
 
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.EaseInOutCubic
 import androidx.compose.animation.core.Spring
@@ -7,17 +12,22 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -53,19 +63,39 @@ object CurioMotion {
     fun <T> fade(): AnimationSpec<T> = tween(durationMillis = 240, easing = EaseInOutCubic)
 }
 
+private fun readReduceMotion(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f
+    ) == 0f
+}.getOrDefault(false)
+
 /** True when the user has disabled system animations (Developer options → Animator duration scale). */
 @Composable
 fun rememberReduceMotion(): Boolean {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(context) {
-        runCatching {
-            android.provider.Settings.Global.getFloat(
-                context.contentResolver,
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
+    val context = LocalContext.current
+    var reduceMotion by remember(context) { mutableStateOf(readReduceMotion(context)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduceMotion = readReduceMotion(context)
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(uri, false, observer)
+            true
         }.getOrDefault(false)
+        reduceMotion = readReduceMotion(context)
+        onDispose {
+            if (registered) {
+                runCatching { resolver.unregisterContentObserver(observer) }
+            }
+        }
     }
+    return reduceMotion
 }
 
 /** Returns [instant] when reduce-motion is on, otherwise [animated]. */
@@ -76,7 +106,8 @@ fun <T> motionSpec(animated: AnimationSpec<T>, instant: AnimationSpec<T> = tween
 
 /**
  * iOS-style "press to shrink, release to spring back" tap feedback.
- * Removes the Material ripple and replaces it with a tactile scale bounce.
+ * Preserves [LocalIndication.current] so keyboard, D-pad, and Switch Access focus indicators remain visible,
+ * and disables the spring scale bounce when system reduced motion is enabled.
  */
 fun Modifier.pressBounce(
     pressedScale: Float = 0.94f,
@@ -90,16 +121,17 @@ fun Modifier.pressBounce(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = CurioMotion.bouncy(),
+        targetValue = if (pressed && !reduceMotion) pressedScale else 1f,
+        animationSpec = if (reduceMotion) tween(0) else CurioMotion.bouncy(),
         label = "pressBounceScale"
     )
     this
         .scale(scale)
         .clickable(
             interactionSource = interaction,
-            indication = null,
+            indication = LocalIndication.current,
             enabled = enabled,
             role = role,
             onClick = {
@@ -115,9 +147,10 @@ fun Modifier.pressBounce(
  * other gesture handling (e.g. combinedClickable).
  */
 fun Modifier.bounceScale(active: Boolean, activeScale: Float = 1.04f): Modifier = composed {
+    val reduceMotion = rememberReduceMotion()
     val scale by animateFloatAsState(
-        targetValue = if (active) activeScale else 1f,
-        animationSpec = CurioMotion.bouncy(),
+        targetValue = if (active && !reduceMotion) activeScale else 1f,
+        animationSpec = if (reduceMotion) tween(0) else CurioMotion.bouncy(),
         label = "bounceScaleState"
     )
     this.scale(scale)

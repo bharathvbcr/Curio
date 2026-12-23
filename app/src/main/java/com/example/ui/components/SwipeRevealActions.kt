@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -295,9 +296,12 @@ internal fun SwipeRevealActions(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
+                        .semantics { contentDescription = "Close actions" }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClickLabel = "Close actions",
                             onClick = {
                                 scope.launch {
                                     offsetX.animateTo(0f, settleSpec)
