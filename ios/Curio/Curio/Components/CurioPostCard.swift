@@ -277,6 +277,7 @@ struct CurioPostCard: View {
                             .foregroundStyle(colors.onPrimary)
                     }
                 }
+                .minTouchTarget(44)
             }
             .buttonStyle(.plain)
             .bounceScale(active: isSelected)

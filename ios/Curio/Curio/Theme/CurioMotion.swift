@@ -137,4 +137,14 @@ extension View {
     func bounceScale(active: Bool, activeScale: CGFloat = 1.04) -> some View {
         modifier(BounceScaleModifier(active: active, activeScale: activeScale))
     }
+
+    /// Guarantees a minimum interactive target (default 44pt, the Apple HIG / WCAG floor) around
+    /// a small control **without changing the drawn size of its content**. Apply to the button
+    /// label and let the inner glyph keep its visual size; the extra hit area centers on it.
+    /// Mirrors Compose `Modifier.minTouchTarget(size:)` (48dp on Android).
+    func minTouchTarget(_ size: CGFloat = 44) -> some View {
+        self
+            .frame(minWidth: size, minHeight: size)
+            .contentShape(Rectangle())
+    }
 }

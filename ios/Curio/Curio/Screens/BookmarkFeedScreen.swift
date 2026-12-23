@@ -260,6 +260,7 @@ struct BookmarkFeedView: View {
                             .curioSymbol(size: 18, weight: .semibold, relativeTo: .headline)
                             .foregroundStyle(colors.onSurface.opacity(0.5))
                             .frame(width: 18, height: 18)
+                            .minTouchTarget(44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear raw query")
@@ -727,7 +728,8 @@ struct BookmarkFeedView: View {
             CurioStatusBanner(
                 tier: tier,
                 announcement: loginSuccessMessage,
-                tint: colors.primaryContainer.opacity(0.25)
+                tint: colors.primaryContainer.opacity(0.25),
+                verticalPadding: 4
             ) {
                 Image(systemName: "checkmark.circle.fill")
                     .curioSymbol(size: 18, relativeTo: .headline)
@@ -741,6 +743,7 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
@@ -773,7 +776,8 @@ struct BookmarkFeedView: View {
             CurioStatusBanner(
                 tier: tier,
                 announcement: message,
-                tint: colors.primaryContainer.opacity(0.2)
+                tint: colors.primaryContainer.opacity(0.2),
+                verticalPadding: 4
             ) {
                 Image(systemName: "checkmark.circle.fill")
                     .curioSymbol(size: 16, relativeTo: .body)
@@ -789,6 +793,7 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
@@ -817,7 +822,8 @@ struct BookmarkFeedView: View {
             CurioStatusBanner(
                 tier: tier,
                 announcement: message,
-                tint: colors.errorContainer.opacity(0.15)
+                tint: colors.errorContainer.opacity(0.15),
+                verticalPadding: 4
             ) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .curioSymbol(size: 16, relativeTo: .body)
@@ -833,6 +839,7 @@ struct BookmarkFeedView: View {
                     Image(systemName: "arrow.clockwise")
                         .curioSymbol(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(colors.primary)
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Retry sync")
@@ -842,6 +849,7 @@ struct BookmarkFeedView: View {
                     Image(systemName: "xmark")
                         .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(colors.onSurface.opacity(0.6))
+                        .minTouchTarget(44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
@@ -860,7 +868,8 @@ struct BookmarkFeedView: View {
                 CurioStatusBanner(
                     tier: tier,
                     announcement: errorText,
-                    tint: colors.errorContainer.opacity(0.15)
+                    tint: colors.errorContainer.opacity(0.15),
+                    verticalPadding: 4
                 ) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .curioSymbol(size: 16, relativeTo: .body)
@@ -876,6 +885,7 @@ struct BookmarkFeedView: View {
                         Image(systemName: "xmark")
                             .curioSymbol(size: 14, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
+                            .minTouchTarget(44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss")

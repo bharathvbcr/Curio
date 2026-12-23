@@ -498,6 +498,9 @@ struct CurioStatusBanner<S: Shape, Content: View>: View {
     var tint: Color? = nil
     var borderColor: Color? = nil
     var spacing: CGFloat = 8
+    /// Vertical inset. Banners whose trailing actions already carry a 44pt `minTouchTarget`
+    /// pass a compact value (e.g. 4) so the banner does not grow taller than needed.
+    var verticalPadding: CGFloat = 12
     var announcementThrottleKey: String? = nil
     var announcementMinInterval: TimeInterval = 0
     @ViewBuilder let content: () -> Content
@@ -506,7 +509,8 @@ struct CurioStatusBanner<S: Shape, Content: View>: View {
         HStack(spacing: spacing) {
             content()
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassSurface(tier: tier, shape: shape, tint: tint, borderColor: borderColor)
         .onAppear {
@@ -533,6 +537,7 @@ extension CurioStatusBanner where S == RoundedRectangle {
         tint: Color? = nil,
         borderColor: Color? = nil,
         spacing: CGFloat = 8,
+        verticalPadding: CGFloat = 12,
         announcementThrottleKey: String? = nil,
         announcementMinInterval: TimeInterval = 0,
         @ViewBuilder content: @escaping () -> Content
@@ -543,6 +548,7 @@ extension CurioStatusBanner where S == RoundedRectangle {
         self.tint = tint
         self.borderColor = borderColor
         self.spacing = spacing
+        self.verticalPadding = verticalPadding
         self.announcementThrottleKey = announcementThrottleKey
         self.announcementMinInterval = announcementMinInterval
         self.content = content

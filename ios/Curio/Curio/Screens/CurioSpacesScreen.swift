@@ -718,8 +718,7 @@ private struct SpaceRulesEditor: View {
                             Image(systemName: "xmark")
                                 .curioSymbol(size: 14, relativeTo: .subheadline)
                                 .foregroundStyle(colors.error.opacity(0.8))
-                                .frame(width: 20, height: 20)
-                                .contentShape(Circle())
+                                .minTouchTarget(44)
                                 .accessibilityLabel("Remove rule")
                         }
                         .buttonStyle(.plain)

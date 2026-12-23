@@ -140,6 +140,7 @@ import com.example.ui.theme.rememberGlassTier
 import com.example.ui.theme.CurioMotion
 import com.example.ui.theme.pressBounce
 import com.example.ui.theme.bounceScale
+import com.example.ui.theme.minTouchTarget
 import com.example.ui.theme.curioAccentBrush
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
@@ -271,39 +272,12 @@ internal fun SettingsScreen(
                         XaiKeyCheck.Unreachable -> Color(0xFFFFA000) to "$originLabel — couldn't reach xAI to verify it."
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("xai_key_status")) {
-                    if (presentOrigin?.check == XaiKeyCheck.Checking || keyStatus == XaiKeyStatus.Unknown) {
-                        CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp)
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .background(statusColor, CircleShape)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = statusColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    // Re-check is only offered when a check finished and could change: a failed
-                    // verify (bad network) or a rejected key the user has since re-enabled.
-                    if (presentOrigin != null &&
-                        (presentOrigin.check is XaiKeyCheck.Invalid || presentOrigin.check == XaiKeyCheck.Unreachable)
-                    ) {
-                        Text(
-                            text = "Retry",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .pressBounce { viewModel.verifyXaiKey() }
-                                .padding(start = 8.dp)
-                                .testTag("xai_key_retry")
-                        )
-                    }
-                }
+                XaiKeyStatusRow(
+                    keyStatus = keyStatus,
+                    statusColor = statusColor,
+                    statusText = statusText,
+                    onRetry = { viewModel.verifyXaiKey() }
+                )
                 val uriHandler = LocalUriHandler.current
                 val linkColor = MaterialTheme.colorScheme.primary
                 val labelStyle = MaterialTheme.typography.labelSmall
@@ -1278,5 +1252,52 @@ internal fun SettingsMaintenanceScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun XaiKeyStatusRow(
+    keyStatus: XaiKeyStatus,
+    statusColor: Color,
+    statusText: String,
+    onRetry: () -> Unit
+) {
+    val presentOrigin = keyStatus as? XaiKeyStatus.Present
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("xai_key_status")) {
+        if (presentOrigin?.check == XaiKeyCheck.Checking || keyStatus == XaiKeyStatus.Unknown) {
+            CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .background(statusColor, CircleShape)
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = statusColor,
+            modifier = Modifier.weight(1f)
+        )
+        // Re-check is only offered when a check finished and could change: a failed
+        // verify (bad network) or a rejected key the user has since re-enabled.
+        if (presentOrigin != null &&
+            (presentOrigin.check is XaiKeyCheck.Invalid || presentOrigin.check == XaiKeyCheck.Unreachable)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minTouchTarget(48.dp)
+                    .pressBounce(onClick = onRetry)
+                    .testTag("xai_key_retry"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
     }
 }
