@@ -453,7 +453,7 @@ struct CurioPostCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(colors.onSurface.opacity(0.08), lineWidth: 1) }
                 .accessibilityIdentifier("post_image_\(bookmark.id)")
-                .accessibilityLabel((bookmark.imageAltText?.nonEmptyOrNil) ?? "Post image")
+                .accessibilityLabel((bookmark.imageAltText?.nonBlank) ?? "Post image")
 
                 if isExpanded, let alt = bookmark.imageAltText, !alt.isBlank {
                     HStack(alignment: .top, spacing: 5) {
@@ -894,7 +894,7 @@ private struct CardOptionsSheet: View {
             tint: colors.tertiary
         ) { actions.onRunDeepAnalysis() })
         list.append(CardAction(
-            label: (bookmark.ocrText?.nonEmptyBlank ?? false) ? "Update image text" : "Scan image (OCR)",
+            label: bookmark.ocrText.nonBlank != nil ? "Update image text" : "Scan image (OCR)",
             systemImage: "camera.viewfinder",
             tint: colors.secondary,
             onClick: onOcr
@@ -913,7 +913,7 @@ private struct CardOptionsSheet: View {
         })
         list.append(CardAction(label: "Reader view", systemImage: "book", tint: colors.primary, onClick: onReader))
         list.append(CardAction(
-            label: (bookmark.notes?.nonEmptyBlank ?? false) ? "Edit note" : "Add note",
+            label: bookmark.notes.nonBlank != nil ? "Edit note" : "Add note",
             systemImage: "pencil",
             tint: colors.tertiary,
             onClick: onNotes
@@ -960,7 +960,7 @@ private struct CardOptionsSheet: View {
                     onFavorite: { actions.onToggleFavorite() },
                     onReadLater: { actions.onToggleSavedForLater() },
                     onChangeSpace: { act(onMoveToSpace) },
-                    onOpenLink: bookmark.url.flatMap { $0.nonEmptyBlank ? $0 : nil }.map { url in
+                    onOpenLink: bookmark.url.nonBlank.map { url in
                         { act { openUrlWithFeedback(url) } }
                     }
                 )
@@ -1160,7 +1160,7 @@ private struct SheetHeader: View {
                 Text("\(CurioFormat.sourceDisplayName(bookmark)) · \(CurioFormat.relativeTime(bookmark.createdAt))")
                     .curioText(CurioFont.captionBold.with(tracking: 0.6))
                     .foregroundStyle(colors.primary)
-                Text((bookmark.title?.nonEmptyOrNil) ?? CurioFormat.cleanSnippet(bookmark.text))
+                Text((bookmark.title?.nonBlank) ?? CurioFormat.cleanSnippet(bookmark.text))
                     .curioText(CurioFont.titleMedium.with(tracking: 0, lineHeight: 22))
                     .foregroundStyle(colors.onSurface)
                     .lineLimit(2)
@@ -1369,16 +1369,4 @@ private struct PostImageLoadingPlaceholder: View {
                 }
             }
     }
-}
-
-// MARK: - String helpers
-
-private extension String {
-    /// Returns the original string when it is non-blank, else nil (Kotlin
-    /// `takeIf { it.isNotBlank() }` — the value returned is the ORIGINAL, not the trimmed one).
-    var nonEmptyOrNil: String? {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
-    }
-    /// True when this string is non-blank (Kotlin `!isNullOrBlank()` after unwrap).
-    var nonEmptyBlank: Bool { !trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

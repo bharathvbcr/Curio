@@ -436,12 +436,12 @@ struct CurioChatView: View {
                         .overlay {
                             Image(systemName: "paperplane.fill")
                                 .curioSymbol(size: 20, relativeTo: .title3)
-                                .foregroundStyle(textInput.isBlankChatScreen ? colors.onSurface.opacity(0.4) : Color.white)
+                                .foregroundStyle(textInput.isBlank ? colors.onSurface.opacity(0.4) : Color.white)
                                 .accessibilityLabel("Send")
                         }
                 }
                 .buttonStyle(.curioPressBounce)
-                .disabled(textInput.isBlankChatScreen || viewModel.isChatLoading)
+                .disabled(textInput.isBlank || viewModel.isChatLoading)
                 .accessibilityIdentifier("chatbot_send_button")
             }
             .padding(6)
@@ -454,7 +454,7 @@ struct CurioChatView: View {
     @ViewBuilder
     private var sendButtonBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        if textInput.isBlankChatScreen {
+        if textInput.isBlank {
             shape.fill(colors.onSurface.opacity(0.12))
         } else {
             shape.fill(curioAccentBrush(primary: colors.primary, tertiary: colors.tertiary))
@@ -464,7 +464,7 @@ struct CurioChatView: View {
     /// Sends the composer text when non-blank, then clears it. Port of
     /// `if (textInput.isNotBlank()) { viewModel.sendChatMessage(textInput); textInput = "" }`.
     private func sendIfPossible() {
-        guard !textInput.isBlankChatScreen else { return }
+        guard !textInput.isBlank else { return }
         viewModel.sendChatMessage(textInput)
         textInput = ""
     }
@@ -714,12 +714,4 @@ extension CurioFont {
     /// `MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)` — the chat-bubble body role
     /// (bodyMedium is 14pt; line height bumped to 21 to match the Compose copy).
     static let bodyMediumLineHeight21 = CurioTextStyle(size: 14, weight: .medium, tracking: 0.25, lineHeight: 21, textStyle: .subheadline)
-}
-
-// MARK: - String.isBlank parity
-
-private extension String {
-    /// Kotlin `String.isBlank()`: empty or whitespace-only. Named distinctly to avoid colliding with
-    /// blank helpers in sibling files.
-    var isBlankChatScreen: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

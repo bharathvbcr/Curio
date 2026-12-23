@@ -64,17 +64,17 @@ final class DigestController {
             let itemsBlock = recent.prefix(Self.digestMaxItems).map { b -> String in
                 // Kotlin: sourceTitle?.takeIf { isNotBlank } ?: title?.takeIf { isNotBlank } ?: text.take(80).trim()
                 let title: String
-                if let st = b.sourceTitle, !st.isBlankDigest {
+                if let st = b.sourceTitle, !st.isBlank {
                     title = st
-                } else if let t = b.title, !t.isBlankDigest {
+                } else if let t = b.title, !t.isBlank {
                     title = t
                 } else {
                     // CONVENTIONS §10 char-count: Kotlin `take(80)` is UTF-16 code units; `prefix(80)` on
                     // Character is acceptable for this short, non-byte-sensitive snippet.
                     title = String(b.text.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                let cat = (b.category.flatMap { $0.isBlankDigest ? nil : " [\($0)]" }) ?? ""
-                let summary = (b.summary.flatMap { $0.isBlankDigest ? nil : " — \($0)" }) ?? ""
+                let cat = (b.category.flatMap { $0.isBlank ? nil : " [\($0)]" }) ?? ""
+                let summary = (b.summary.flatMap { $0.isBlank ? nil : " — \($0)" }) ?? ""
                 return "- \(title)\(cat)\(summary)"
             }.joined(separator: "\n")
 
@@ -124,12 +124,4 @@ enum DigestUiState: Sendable, Equatable {
     case ready(markdown: String, count: Int)
     /// Generation failed (carries the user-facing error message).
     case error(String)
-}
-
-private extension String {
-    /// Mirrors Kotlin `String.isBlank()` (whitespace-only ⇒ blank). Named distinctly to avoid
-    /// colliding with blank helpers in sibling modules.
-    var isBlankDigest: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }

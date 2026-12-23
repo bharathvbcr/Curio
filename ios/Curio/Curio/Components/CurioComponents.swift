@@ -342,11 +342,3 @@ extension CurioFont {
     /// role (bodySmall is 12pt; line height bumped to 19 to match the Compose copy).
     static let bodySmallLineHeight19 = CurioTextStyle(size: 12, weight: .regular, tracking: 0.4, lineHeight: 19, textStyle: .caption)
 }
-
-// MARK: - String.isBlank parity (Kotlin)
-
-extension String {
-    /// Kotlin `String.isBlank()`: empty or whitespace-only. (Mirrors `isNullOrBlank` checks
-    /// once the optional has been unwrapped at the call site.)
-    var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-}
