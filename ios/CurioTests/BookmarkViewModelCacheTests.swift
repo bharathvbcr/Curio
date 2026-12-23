@@ -45,6 +45,12 @@ struct BookmarkViewModelCacheTests {
         }
     }
 
+    /// Delivers pending Combine emissions, then awaits the off-main-actor derivations they scheduled.
+    private func settle(_ vm: BookmarkViewModel) async {
+        await flushMainQueue()
+        await vm.waitForPendingDerivations()
+    }
+
     private func makeBookmark(
         id: String,
         text: String = "Bookmark text",
@@ -134,7 +140,7 @@ struct BookmarkViewModelCacheTests {
         defer { vm.close() }
 
         vm.setUserId("u1")
-        await flushMainQueue()
+        await settle(vm)
 
         #expect(vm.bookmarks.count == 4)
         #expect(vm.spaces.first(where: { $0.id == "sp1" })?.count == 2)
@@ -176,6 +182,7 @@ struct BookmarkViewModelCacheTests {
 
         // Filter change recomputes ONLY `bookmarks`.
         vm.setQuickFilter(.favorites)
+        await vm.waitForPendingDerivations()
         #expect(vm.bookmarks.map(\.id) == ["b2"])
         #expect(vm.bookmarksRecomputeCount == bmCountBefore + 1)
         #expect(vm.spacesRecomputeCount == spCountBefore)
@@ -184,6 +191,7 @@ struct BookmarkViewModelCacheTests {
 
         vm.clearAllFilters()
         vm.updateSearchQuery("transformers")
+        await vm.waitForPendingDerivations()
         #expect(vm.bookmarks.map(\.id) == ["b1"])
         #expect(vm.bookmarksRecomputeCount == bmCountBefore + 3)
         #expect(vm.spacesRecomputeCount == spCountBefore)
@@ -192,6 +200,7 @@ struct BookmarkViewModelCacheTests {
 
         // `shuffleRediscover` recomputes ONLY `rediscoverPicks`.
         vm.shuffleRediscover()
+        await vm.waitForPendingDerivations()
         #expect(vm.rediscoverPicksRecomputeCount == rdCountBefore + 1)
         #expect(vm.bookmarksRecomputeCount == bmCountBefore + 3)
         #expect(vm.spacesRecomputeCount == spCountBefore)
@@ -199,7 +208,7 @@ struct BookmarkViewModelCacheTests {
 
         // Updating spaces stream recomputes ONLY `spaces`.
         repo.spacesSubject.send(initialSpaces + [makeSpace(id: "sp3", name: "Notes")])
-        await flushMainQueue()
+        await settle(vm)
         #expect(vm.spaces.count == 3)
         #expect(vm.spacesRecomputeCount == spCountBefore + 1)
         #expect(vm.bookmarksRecomputeCount == bmCountBefore + 3)
@@ -222,7 +231,7 @@ struct BookmarkViewModelCacheTests {
         defer { vm.close() }
 
         vm.setUserId("u1")
-        await flushMainQueue()
+        await settle(vm)
 
         let stats = vm.stats
         #expect(stats.totalCount == 4)
@@ -271,8 +280,9 @@ struct BookmarkViewModelCacheTests {
         defer { vm.close() }
 
         vm.setUserId("u1")
-        await flushMainQueue()
+        await settle(vm)
         vm.updateSearchQuery("systems")
+        await vm.waitForPendingDerivations()
 
         // Baseline: uncached computation mirroring the old BookmarkViewModel getters
         // (4 bookmarks + 4 stats + 2 spaces per pass across 50 render passes).

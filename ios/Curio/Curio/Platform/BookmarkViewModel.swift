@@ -207,7 +207,7 @@ final class BookmarkViewModel {
         repository: repository,
         rawBookmarks: { [weak self] in self?.rawBookmarks ?? [] },
         currentUserId: { [weak self] in self?.userId },
-        onFilterChange: { [weak self] in self?.recomputeBookmarks() }
+        onFilterChange: { [weak self] in self?.scheduleFeedDerivation() }
     )
     @ObservationIgnored private let curationController: CurationController
     @ObservationIgnored private lazy var digestController = DigestController(
@@ -395,171 +395,156 @@ final class BookmarkViewModel {
         self.chronosFlowInstalled = ChronosFlowBridge.isAvailable()
     }
 
-    // MARK: - Derived state (cached stored properties; invalidated only when exact inputs change)
+    // MARK: - Derived state (cached @Observable snapshots computed off the main actor)
+
+    /// Background actor executing feed filtering, Space counting, single-pass stats aggregation,
+    /// and rediscovery picks selection off the main actor.
+    @ObservationIgnored private let derivationWorker = LibraryDerivationWorker()
+
+    /// Monotonic generation counters + in-flight tasks for each derived pipeline.
+    @ObservationIgnored private var feedGeneration: UInt64 = 0
+    @ObservationIgnored private var feedDerivationTask: Task<Void, Never>?
+
+    @ObservationIgnored private var spacesGeneration: UInt64 = 0
+    @ObservationIgnored private var spacesDerivationTask: Task<Void, Never>?
+
+    @ObservationIgnored private var statsGeneration: UInt64 = 0
+    @ObservationIgnored private var statsDerivationTask: Task<Void, Never>?
+
+    @ObservationIgnored private var rediscoverGeneration: UInt64 = 0
+    @ObservationIgnored private var rediscoverDerivationTask: Task<Void, Never>?
 
     /// The displayed, filtered feed. **Verbatim** port of the Kotlin 5-input `combine` filter
-    /// (CONVENTIONS §4 "the 5-input feed filter predicate is ported verbatim").
+    /// (CONVENTIONS §4 "the 5-input feed filter predicate is ported verbatim"), cached on
+    /// `@MainActor` and recomputed asynchronously by `LibraryDerivationWorker`.
     private(set) var bookmarks: [Bookmark] = []
 
     /// User-created Spaces with live membership counts, newest first. Port of the Kotlin
     /// `combine(getSpacesFlow(uid), rawBookmarks)` mapping (`groupingBy { it.spaceId }.eachCount()`).
     private(set) var spaces: [Space] = []
 
-    /// Aggregated library statistics. Port of the Kotlin `rawBookmarks.map { … CurioStats(...) }`.
+    /// Aggregated library statistics. Port of the Kotlin `rawBookmarks.map { … CurioStats(...) }`,
+    /// computed in a single pass off the main actor.
     private(set) var stats: CurioStats = CurioStats()
 
     /// A small rotating set of older, not-yet-starred saves with a source link — items worth
     /// revisiting. Oldest-first; `shuffleRediscover` rotates the window. Port of `rediscoverPicks`.
     private(set) var rediscoverPicks: [Bookmark] = []
 
-    /// Diagnostic recomputation counters (non-observed) for regression and benchmark tests.
+    /// Diagnostic derivation counters (non-observed) for regression and benchmark tests: each
+    /// counts how many times its pipeline was (re)scheduled because an exact input changed.
     @ObservationIgnored private(set) var bookmarksRecomputeCount: Int = 0
     @ObservationIgnored private(set) var spacesRecomputeCount: Int = 0
     @ObservationIgnored private(set) var statsRecomputeCount: Int = 0
     @ObservationIgnored private(set) var rediscoverPicksRecomputeCount: Int = 0
 
-    private func recomputeBookmarks() {
-        bookmarksRecomputeCount += 1
-        let list = rawBookmarks
-        let query = searchController.searchQuery
-        let category = searchController.selectedCategory
-        let tag = searchController.selectedTag
-        let mode = searchController.searchMode
-        let semanticList = searchController.semanticResults
-        let quick = searchController.quickFilter
-        let library = searchController.libraryFilter
-        let spaceId = searchController.selectedSpaceId
-
-        let base = (mode == .semantic && !query.isBlank) ? semanticList : list
-        bookmarks = base.filter { item in
-            let matchQuery = mode == .semantic || query.isBlank ||
-                item.text.containsCI(query) ||
-                (item.title?.containsCI(query) ?? false) ||
-                (item.url?.containsCI(query) ?? false) ||
-                (item.summary?.containsCI(query) ?? false) ||
-                (item.ocrText?.containsCI(query) ?? false) ||
-                (item.sourceTitle?.containsCI(query) ?? false) ||
-                (item.sourceAbstract?.containsCI(query) ?? false) ||
-                item.tags.contains { $0.containsCI(query) }
-
-            let matchCategory = category == nil || (item.category?.caseInsensitiveEquals(category!) ?? false)
-            let matchTag = tag == nil || item.tags.contains { $0.caseInsensitiveEquals(tag!) }
-            let matchQuick: Bool
-            switch quick {
-            case .all: matchQuick = true
-            case .favorites: matchQuick = item.isFavorite
-            // The Kotlin `READ_LATER` case maps to the Swift enum's `.saved`.
-            case .saved: matchQuick = item.isSavedForLater
-            // The Swift `QuickFilter` defines three extra pills the Kotlin VM never had
-            // (`.unread`/`.papers`/`.code`). Parity-preserving definitions (see NOTE in result):
-            case .unread: matchQuick = !item.isAnalyzed
-            case .papers: matchQuick = item.sourceType == .ARXIV || item.sourceType == .DOI
-            case .code: matchQuick = item.sourceType == .GITHUB || item.sourceType == .HUGGING_FACE
-            }
-            let matchSpace = spaceId == nil || item.spaceId == spaceId
-            let matchLibrary: Bool
-            switch library {
-            case .all: matchLibrary = true
-            case .hasOCR: matchLibrary = !(item.ocrText?.isBlank ?? true)
-            case .hasSource: matchLibrary = item.sourceType != nil
-            case .deepAnalyzed: matchLibrary = item.isDeepAnalyzed
-            }
-            return matchQuery && matchCategory && matchTag && matchQuick && matchSpace && matchLibrary
-        }
-    }
-
-    private func recomputeSpaces() {
-        spacesRecomputeCount += 1
-        if userId == nil {
-            spaces = []
-            return
-        }
-        var counts: [String: Int] = [:]
-        for b in rawBookmarks {
-            if let sid = b.spaceId { counts[sid, default: 0] += 1 }
-        }
-        spaces = rawSpaces.map { space in
-            Space(
-                id: space.id, userId: space.userId, name: space.name, color: space.color,
-                icon: space.icon, createdAt: space.createdAt, count: counts[space.id] ?? 0,
-                description: space.description, isPinned: space.isPinned,
-                sortIndex: space.sortIndex, rules: space.rules
-            )
-        }
-    }
-
-    private func recomputeStats() {
-        statsRecomputeCount += 1
-        let list = rawBookmarks
-        var curated = 0
-        var ocr = 0
-        var withSource = 0
-        var deepAnalyzed = 0
-        var favorites = 0
-        var readLater = 0
-        var counts: [String: Int] = [:]
-        // `tagsMap` mirrors Kotlin `mutableMapOf` (a LinkedHashMap — **insertion-ordered**). The order
-        // is load-bearing: `sortedByDescending` is a *stable* sort, so tied tag counts keep first-seen
-        // order. A plain Swift `Dictionary` has no stable iteration order, so first-seen order is
-        // tracked explicitly in `tagOrder`.
-        var tagsMap: [String: Int] = [:]
-        var tagOrder: [String] = []
-        for item in list {
-            if item.isAnalyzed { curated += 1 }
-            if !(item.ocrText?.isBlank ?? true) { ocr += 1 }
-            if item.sourceType != nil { withSource += 1 }
-            if item.isDeepAnalyzed { deepAnalyzed += 1 }
-            if item.isFavorite { favorites += 1 }
-            if item.isSavedForLater { readLater += 1 }
-            if let cat = item.category?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
-                counts[cat, default: 0] += 1
-            }
-            for tag in item.tags {
-                let normalized = tag.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                if normalized.isEmpty { continue }
-                if tagsMap[normalized] == nil { tagOrder.append(normalized) }
-                tagsMap[normalized, default: 0] += 1
-            }
-        }
-        // Kotlin `tagsMap.toList().sortedByDescending { it.second }.take(8)`: stable descending sort
-        // over insertion order, then top 8.
-        let topTags = tagOrder.enumerated()
-            .sorted { a, b in
-                let ca = tagsMap[a.element] ?? 0
-                let cb = tagsMap[b.element] ?? 0
-                if ca != cb { return ca > cb }
-                return a.offset < b.offset
-            }
-            .prefix(8)
-            .map { ($0.element, tagsMap[$0.element] ?? 0) }
-        stats = CurioStats(
-            totalCount: list.count, curatedCount: curated, ocrCount: ocr,
-            categoryCounts: counts, topTags: topTags,
-            sourceCount: withSource, deepAnalyzedCount: deepAnalyzed,
-            favoriteCount: favorites, readLaterCount: readLater
-        )
-    }
-
-    private func recomputeRediscoverPicks() {
-        rediscoverPicksRecomputeCount += 1
-        let cutoff = Self.nowMillis() - Self.rediscoverMinAgeMs
-        let candidates = rawBookmarks
-            .filter { !$0.isFavorite && !($0.url?.isBlank ?? true) && $0.createdAt <= cutoff }
-            .sorted { $0.createdAt < $1.createdAt }
-        if candidates.isEmpty {
-            rediscoverPicks = []
-            return
-        }
-        let start = rediscoverOffset % candidates.count
-        rediscoverPicks = (0..<min(Self.rediscoverBatch, candidates.count)).map {
-            candidates[(start + $0) % candidates.count]
-        }
+    /// Awaits all currently scheduled derivation tasks (used by unit tests for deterministic assertions).
+    func waitForPendingDerivations() async {
+        await feedDerivationTask?.value
+        await spacesDerivationTask?.value
+        await statsDerivationTask?.value
+        await rediscoverDerivationTask?.value
     }
 
     /// Rotates to the next batch of rediscovery picks. Port of `shuffleRediscover`.
     func shuffleRediscover() {
         rediscoverOffset += Self.rediscoverBatch
-        recomputeRediscoverPicks()
+        scheduleRediscoverDerivation()
+    }
+
+    private func scheduleFeedDerivation() {
+        bookmarksRecomputeCount += 1
+        feedGeneration &+= 1
+        let generation = feedGeneration
+        feedDerivationTask?.cancel()
+        let input = LibraryFeedFilterInput(
+            rawBookmarks: rawBookmarks,
+            searchQuery: searchController.searchQuery,
+            selectedCategory: searchController.selectedCategory,
+            selectedTag: searchController.selectedTag,
+            searchMode: searchController.searchMode,
+            semanticResults: searchController.semanticResults,
+            quickFilter: searchController.quickFilter,
+            libraryFilter: searchController.libraryFilter,
+            selectedSpaceId: searchController.selectedSpaceId
+        )
+        let worker = derivationWorker
+        feedDerivationTask = Task { [weak self] in
+            guard let derived = await worker.computeBookmarks(input: input) else { return }
+            guard let self, !Task.isCancelled, self.feedGeneration == generation else { return }
+            self.bookmarks = derived
+        }
+    }
+
+    private func scheduleSpacesDerivation() {
+        spacesRecomputeCount += 1
+        spacesGeneration &+= 1
+        let generation = spacesGeneration
+        spacesDerivationTask?.cancel()
+        let uid = userId
+        let bookmarksSnapshot = rawBookmarks
+        let spacesSnapshot = rawSpaces
+        let worker = derivationWorker
+        spacesDerivationTask = Task { [weak self] in
+            guard let derived = await worker.computeSpaces(
+                userId: uid,
+                rawBookmarks: bookmarksSnapshot,
+                rawSpaces: spacesSnapshot
+            ) else { return }
+            guard let self, !Task.isCancelled, self.spacesGeneration == generation else { return }
+            self.spaces = derived
+        }
+    }
+
+    private func scheduleStatsDerivation() {
+        statsRecomputeCount += 1
+        statsGeneration &+= 1
+        let generation = statsGeneration
+        statsDerivationTask?.cancel()
+        let bookmarksSnapshot = rawBookmarks
+        let worker = derivationWorker
+        statsDerivationTask = Task { [weak self] in
+            guard let derived = await worker.computeStats(rawBookmarks: bookmarksSnapshot) else { return }
+            guard let self, !Task.isCancelled, self.statsGeneration == generation else { return }
+            self.stats = derived
+        }
+    }
+
+    private func scheduleRediscoverDerivation() {
+        rediscoverPicksRecomputeCount += 1
+        rediscoverGeneration &+= 1
+        let generation = rediscoverGeneration
+        rediscoverDerivationTask?.cancel()
+        let bookmarksSnapshot = rawBookmarks
+        let offset = rediscoverOffset
+        let now = Self.nowMillis()
+        let worker = derivationWorker
+        rediscoverDerivationTask = Task { [weak self] in
+            guard let derived = await worker.computeRediscoverPicks(
+                rawBookmarks: bookmarksSnapshot,
+                offset: offset,
+                nowMillis: now,
+                minAgeMs: Self.rediscoverMinAgeMs,
+                batchSize: Self.rediscoverBatch
+            ) else { return }
+            guard let self, !Task.isCancelled, self.rediscoverGeneration == generation else { return }
+            self.rediscoverPicks = derived
+        }
+    }
+
+    private func cancelDerivations() {
+        feedGeneration &+= 1
+        spacesGeneration &+= 1
+        statsGeneration &+= 1
+        rediscoverGeneration &+= 1
+        feedDerivationTask?.cancel()
+        feedDerivationTask = nil
+        spacesDerivationTask?.cancel()
+        spacesDerivationTask = nil
+        statsDerivationTask?.cancel()
+        statsDerivationTask = nil
+        rediscoverDerivationTask?.cancel()
+        rediscoverDerivationTask = nil
     }
 
     // MARK: - Embedding model management
@@ -892,7 +877,7 @@ final class BookmarkViewModel {
 
     func setUserId(_ userId: String) {
         self.userId = userId
-        recomputeSpaces()
+        scheduleSpacesDerivation()
         // (Re)subscribe the eager bookmarks + spaces streams for this user.
         subscribeStreams(userId: userId)
 
@@ -1467,6 +1452,7 @@ final class BookmarkViewModel {
     /// work, and the eager subscriptions. Port of `onCleared()` (where `viewModelScope.cancel()`
     /// covered all of these structurally). Called from the owning scene's teardown (CONVENTIONS §2).
     func close() {
+        cancelDerivations()
         rateLimitTask?.cancel()
         for task in inFlightTasks.values { task.cancel() }
         inFlightTasks.removeAll()
@@ -1480,6 +1466,10 @@ final class BookmarkViewModel {
     deinit {
         // `AnyCancellable` subscriptions cancel themselves when the stored cancellables deallocate, so
         // only the in-flight `Task`s (Sendable) need an explicit cancel here.
+        feedDerivationTask?.cancel()
+        spacesDerivationTask?.cancel()
+        statsDerivationTask?.cancel()
+        rediscoverDerivationTask?.cancel()
         rateLimitTask?.cancel()
         for task in inFlightTasks.values { task.cancel() }
     }
@@ -1497,19 +1487,19 @@ final class BookmarkViewModel {
             .sink { [weak self] list in
                 guard let self else { return }
                 self.rawBookmarks = list
-                self.recomputeBookmarks()
-                self.recomputeSpaces()
-                self.recomputeStats()
-                self.recomputeRediscoverPicks()
                 self.pruneStaleSuggestions()
+                self.scheduleFeedDerivation()
+                self.scheduleSpacesDerivation()
+                self.scheduleStatsDerivation()
+                self.scheduleRediscoverDerivation()
             }
         spacesCancellable = repository.getSpacesFlow(userId: userId)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in
                 guard let self else { return }
                 self.rawSpaces = list
-                self.recomputeSpaces()
                 self.pruneStaleSuggestions()
+                self.scheduleSpacesDerivation()
             }
     }
 
@@ -1550,23 +1540,5 @@ final class BookmarkViewModel {
     /// `System.currentTimeMillis()` — Unix epoch milliseconds.
     private static func nowMillis() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000)
-    }
-}
-
-// MARK: - Local string helpers
-//
-// Kotlin `contains(query, ignoreCase = true)` / `equals(x, ignoreCase = true)` are ASCII/locale-
-// independent case-insensitive comparisons. Mirror with `.caseInsensitive` (NOT
-// `localizedStandardContains`, per CONVENTIONS §6 search semantics).
-
-private extension String {
-    /// Mirrors Kotlin `contains(other, ignoreCase = true)`.
-    func containsCI(_ other: String) -> Bool {
-        range(of: other, options: .caseInsensitive) != nil
-    }
-
-    /// Mirrors Kotlin `equals(other, ignoreCase = true)`.
-    func caseInsensitiveEquals(_ other: String) -> Bool {
-        compare(other, options: .caseInsensitive) == .orderedSame
     }
 }

@@ -25,6 +25,8 @@ final class SearchController {
     /// Reads the VM's live library so the controller stays a thin collaborator (no ownership duplication).
     @ObservationIgnored private let rawBookmarks: @MainActor () -> [Bookmark]
     @ObservationIgnored private let currentUserId: @MainActor () -> String?
+    /// Invoked whenever any search/filter/semantic-result input changes so `BookmarkViewModel`
+    /// can schedule an off-main-actor feed derivation.
     @ObservationIgnored private let onFilterChange: (@MainActor () -> Void)?
 
     // MARK: - Published input state (StateFlow → @Observable stored vars)

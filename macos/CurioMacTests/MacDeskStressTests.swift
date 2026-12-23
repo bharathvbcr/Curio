@@ -431,7 +431,7 @@ struct MacDeskStressTests {
 
     @Test("Benchmark: 50 simulated render passes over 5,000 bookmarks and 20 spaces")
     @MainActor
-    func renderPassCachingBenchmark() {
+    func renderPassCachingBenchmark() async {
         var items: [Bookmark] = []
         items.reserveCapacity(5_000)
         for i in 0..<5_000 {
@@ -476,9 +476,10 @@ struct MacDeskStressTests {
         }
         let baselineDuration = ContinuousClock.now - baselineStart
 
-        // Post-fix: cached MacDeskDerivedState read pattern across 50 render passes.
-        let derived = MacDeskDerivedState()
+        // Post-fix: cached MacDeskStore read pattern across 50 render passes.
+        let derived = MacDeskStore()
         derived.update(bookmarks: items, spaces: spaces, scope: .library, query: "systems", sort: .newest)
+        await derived.waitForPendingDerivations()
         let visBefore = derived.visibleRecomputeCount
         let spBefore = derived.spacesRecomputeCount
         let cntBefore = derived.scopeCountsRecomputeCount

@@ -163,7 +163,7 @@ import Testing
         #expect(MacDeskLibrary.scopeSymbol(.space("b"), spacesById: index) == MacDeskLibrary.scopeSymbol(.space("b"), spaces: spaces))
     }
 
-    @Test @MainActor func derivedStateCachesAcrossRepeatedReadsAndInvalidatesGranularly() {
+    @Test @MainActor func deskStoreCachesAcrossRepeatedReadsAndInvalidatesGranularly() async {
         let items = [
             mark(id: "b1", text: "alpha systems", createdAt: 10, favorite: true, spaceId: "s1"),
             mark(id: "b2", text: "beta notes", createdAt: 20, later: true, spaceId: "s2"),
@@ -174,8 +174,9 @@ import Testing
             space(id: "s1", name: "Alpha", pinned: true)
         ]
 
-        let state = MacDeskDerivedState()
+        let state = MacDeskStore()
         state.update(bookmarks: items, spaces: spaces)
+        await state.waitForPendingDerivations()
 
         #expect(state.visible.map(\.id) == MacDeskLibrary.visible(items, scope: .library, query: "", sort: .newest).map(\.id))
         #expect(state.visibleIds == state.visible.map(\.id))
@@ -205,30 +206,35 @@ import Testing
 
         // Scope, query, and sort changes recompute ONLY `visible` / `visibleIds`.
         state.updateScope(.favorites)
+        await state.waitForPendingDerivations()
         #expect(state.visibleIds == ["b1"])
         #expect(state.visibleRecomputeCount == 2)
         #expect(state.spacesRecomputeCount == 1)
         #expect(state.scopeCountsRecomputeCount == 1)
 
         state.updateQuery("alpha")
+        await state.waitForPendingDerivations()
         #expect(state.visibleIds == ["b1"])
         #expect(state.visibleRecomputeCount == 3)
         #expect(state.spacesRecomputeCount == 1)
         #expect(state.scopeCountsRecomputeCount == 1)
 
         state.updateSort(.oldest)
+        await state.waitForPendingDerivations()
         #expect(state.visibleRecomputeCount == 4)
         #expect(state.spacesRecomputeCount == 1)
         #expect(state.scopeCountsRecomputeCount == 1)
 
         // Space change recomputes ONLY `orderedSpaces` / `spacesById`.
         state.updateSpaces(spaces + [space(id: "s3", name: "Beta")])
+        await state.waitForPendingDerivations()
         #expect(state.spacesRecomputeCount == 2)
         #expect(state.visibleRecomputeCount == 4)
         #expect(state.scopeCountsRecomputeCount == 1)
 
         // Bookmark change recomputes `scopeCounts` and `visible`, NOT `orderedSpaces`.
         state.updateBookmarks(items + [mark(id: "b4", text: "alpha new", createdAt: 40, favorite: true)])
+        await state.waitForPendingDerivations()
         #expect(state.scopeCountsRecomputeCount == 2)
         #expect(state.visibleRecomputeCount == 5)
         #expect(state.spacesRecomputeCount == 2)
