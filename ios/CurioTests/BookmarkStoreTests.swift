@@ -228,6 +228,7 @@ struct BookmarkStoreTests {
 
         await store.deleteBookmarks(ids: ids)
         #expect(await store.getBookmarks(userId: uid).isEmpty)
+    }
 
     @Test("updateSpaces assigns multiple spaces, unfiles with nil, and chunks >500 items")
     func updateSpacesBatchAssignments() async {
