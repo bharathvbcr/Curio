@@ -154,10 +154,27 @@ actor BookmarkStore {
         return fetchDomain(descriptor)
     }
 
-    /// `SELECT * FROM bookmarks WHERE id IN (:ids)`.
+    /// `SELECT * FROM bookmarks WHERE id IN (:ids)`. Chunked in 500-ID batches to stay below
+    /// SQLite's bind-parameter limit.
     func getBookmarksByIds(ids: [String]) -> [Bookmark] {
         guard !ids.isEmpty else { return [] }
-        return modelsById(ids: ids).values.map { $0.toDomain() }
+        return fetchModels(ids: ids).map { $0.toDomain() }
+    }
+
+    /// `SELECT id, userId FROM bookmarks WHERE id IN (:ids)` — lightweight projection fetch in
+    /// 500-ID chunks (`propertiesToFetch: [\.id, \.userId]`) that avoids hydrating full `text`,
+    /// `ocrText`, `summary`, or `embedding` columns when callers only need to resolve bookmark
+    /// ownership (e.g. bulk delete and change notifications).
+    ///
+    /// iOS-specific projection extension beyond the 1-to-1 Android `BookmarkDao.kt` method list.
+    func getUserIdsByBookmarkIds(ids: [String]) -> [String: String] {
+        guard !ids.isEmpty else { return [:] }
+        let rows = fetchModels(ids: ids, propertiesToFetch: [\.id, \.userId])
+        var result: [String: String] = Dictionary(minimumCapacity: rows.count)
+        for row in rows {
+            result[row.id] = row.userId
+        }
+        return result
     }
 
     /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
@@ -178,10 +195,12 @@ actor BookmarkStore {
 
     // MARK: - Writes (upsert / clear)
 
-    /// `@Insert(onConflict = REPLACE)` of a batch. Upsert per id (whole-row REPLACE), one `save()`.
+    /// `@Insert(onConflict = REPLACE)` of a batch. Upsert per id (whole-row REPLACE) using 500-ID
+    /// chunked lookups, preserving last-write-wins for duplicate IDs within the same batch, with
+    /// exactly one `save()`.
     func insertBookmarks(_ bookmarks: [Bookmark]) {
         guard !bookmarks.isEmpty else { return }
-        var existingById = modelsById(ids: bookmarks.map(\.id))
+        var existingById = fetchModelsById(bookmarks.map(\.id))
         for b in bookmarks {
             if let existing = existingById[b.id] {
                 existing.apply(b)
@@ -204,11 +223,10 @@ actor BookmarkStore {
         try? modelContext.save()
     }
 
-    /// `DELETE FROM bookmarks WHERE id IN (:ids)`.
+    /// `DELETE FROM bookmarks WHERE id IN (:ids)`. Chunked in 500-ID batches, one `save()`.
     func deleteBookmarks(ids: [String]) {
         guard !ids.isEmpty else { return }
-        let models = modelsById(ids: ids)
-        for row in models.values { modelContext.delete(row) }
+        for row in fetchModels(ids: ids) { modelContext.delete(row) }
         try? modelContext.save()
     }
 
@@ -241,19 +259,39 @@ actor BookmarkStore {
         try? modelContext.save()
     }
 
-    /// `UPDATE … SET category WHERE id IN (:ids)`.
+    /// `UPDATE … SET category WHERE id IN (:ids)`. Chunked in 500-ID batches, one `save()`.
     func updateCategoryForIds(ids: [String], category: String) {
         guard !ids.isEmpty else { return }
-        let models = modelsById(ids: ids)
-        for row in models.values { row.category = category }
+        for row in fetchModels(ids: ids) { row.category = category }
         try? modelContext.save()
     }
 
     /// `UPDATE … SET spaceId WHERE id IN (:ids)` — files (or unfiles, when `spaceId == nil`).
+    /// Chunked in 500-ID batches, one `save()`.
     func updateSpaceForIds(ids: [String], spaceId: String?) {
         guard !ids.isEmpty else { return }
-        let models = modelsById(ids: ids)
-        for row in models.values { row.spaceId = spaceId }
+        for row in fetchModels(ids: ids) { row.spaceId = spaceId }
+        try? modelContext.save()
+    }
+
+    /// Batch-assigns per-bookmark `spaceId` values (or `nil` to unfile) in one transaction: fetches
+    /// all target `BookmarkModel` rows in 500-ID chunks, updates each row's `spaceId`, and executes
+    /// exactly one `modelContext.save()`.
+    ///
+    /// To unfile, the key must be present with an explicit `nil` value (e.g.
+    /// `assignments.updateValue(nil, forKey: id)`); `assignments[id] = nil` removes the key instead,
+    /// leaving that row untouched.
+    ///
+    /// iOS-specific batch extension beyond the 1-to-1 Android `BookmarkDao.kt` method list,
+    /// eliminating per-bookmark fetches and WAL commits during Smart Space rule filing.
+    func updateSpaces(assignments: [String: String?]) {
+        guard !assignments.isEmpty else { return }
+        let rows = fetchModels(ids: Array(assignments.keys))
+        for row in rows {
+            if let spaceId = assignments[row.id] {
+                row.spaceId = spaceId
+            }
+        }
         try? modelContext.save()
     }
 
@@ -330,25 +368,27 @@ actor BookmarkStore {
         try? modelContext.save()
     }
 
-    /// Bulk-write embeddings inside a single transaction (perf-14): all mutations then exactly **one**
+    /// Bulk-write embeddings inside a single transaction (perf-14): fetches target rows in 500-ID
+    /// chunks, applies all mutations in order (last-write-wins), then executes exactly **one**
     /// `save()`. Mirrors `updateEmbeddings(updates: List<Pair<String, ByteArray>>)`.
     func updateEmbeddings(updates: [(String, Data)]) {
         guard !updates.isEmpty else { return }
-        let existingById = modelsById(ids: updates.map(\.0))
+        let existingById = fetchModelsById(updates.map(\.0))
         for (id, vec) in updates {
             existingById[id]?.embedding = vec
         }
         try? modelContext.save()
     }
 
-    /// Parallel-list batch variant (build-16 / Task 4) — same O(1) WAL-flush guarantee. Mirrors
-    /// `batchUpdateEmbeddings(ids, embeddings)` (zips the two lists). Extra elements in the longer
-    /// list are ignored (Kotlin `zip` truncates to the shorter).
+    /// Parallel-list batch variant (build-16 / Task 4) — fetches target rows in 500-ID chunks with
+    /// the same O(1) WAL-flush guarantee. Mirrors `batchUpdateEmbeddings(ids, embeddings)` (zips
+    /// the two lists). Extra elements in the longer list are ignored (Kotlin `zip` truncates to
+    /// the shorter).
     func batchUpdateEmbeddings(ids: [String], embeddings: [Data]) {
         guard !ids.isEmpty, !embeddings.isEmpty else { return }
-        let count = Swift.min(ids.count, embeddings.count)
-        let existingById = modelsById(ids: Array(ids.prefix(count)))
-        for (id, emb) in zip(ids, embeddings) {
+        let pairs = Array(zip(ids, embeddings))
+        let existingById = fetchModelsById(pairs.map(\.0))
+        for (id, emb) in pairs {
             existingById[id]?.embedding = emb
         }
         try? modelContext.save()
@@ -444,14 +484,19 @@ actor BookmarkStore {
 
     // MARK: - Private helpers
 
-    /// Maximum number of IDs per SwiftData `IN` predicate chunk to stay well below SQLite's
-    /// bind-parameter limit.
+    /// Maximum number of IDs per SQLite `IN` predicate chunk (matches Firestore's 500-op batch
+    /// size and stays well below SQLite's bind-parameter ceiling).
     private static let queryChunkSize = 500
 
-    /// Fetches all `BookmarkModel` rows matching `ids`, splitting into chunks of `queryChunkSize`
-    /// (500) and returning a `[String: BookmarkModel]` map.
-    private func modelsById(ids: [String]) -> [String: BookmarkModel] {
-        guard !ids.isEmpty else { return [:] }
+    /// Fetches `BookmarkModel` rows matching `ids` in chunks of `queryChunkSize` (500), deduplicating
+    /// input IDs to avoid redundant fetches across chunks. Optionally restricts loaded columns via
+    /// `propertiesToFetch`.
+    private func fetchModels(
+        ids: [String],
+        propertiesToFetch: [PartialKeyPath<BookmarkModel>] = []
+    ) -> [BookmarkModel] {
+        guard !ids.isEmpty else { return [] }
+        // Order-preserving dedup so chunk boundaries are deterministic for a given input.
         var uniqueIds: [String] = []
         uniqueIds.reserveCapacity(ids.count)
         var seen: Set<String> = []
@@ -459,20 +504,32 @@ actor BookmarkStore {
         for id in ids where seen.insert(id).inserted {
             uniqueIds.append(id)
         }
-        var result: [String: BookmarkModel] = [:]
-        result.reserveCapacity(uniqueIds.count)
+        var results: [BookmarkModel] = []
+        results.reserveCapacity(uniqueIds.count)
         for start in stride(from: 0, to: uniqueIds.count, by: Self.queryChunkSize) {
             let end = Swift.min(start + Self.queryChunkSize, uniqueIds.count)
             let chunkSet = Set(uniqueIds[start..<end])
-            let descriptor = FetchDescriptor<BookmarkModel>(
+            var descriptor = FetchDescriptor<BookmarkModel>(
                 predicate: #Predicate { chunkSet.contains($0.id) }
             )
-            let rows = (try? modelContext.fetch(descriptor)) ?? []
-            for row in rows {
-                result[row.id] = row
+            if !propertiesToFetch.isEmpty {
+                descriptor.propertiesToFetch = propertiesToFetch
+            }
+            if let rows = try? modelContext.fetch(descriptor) {
+                results.append(contentsOf: rows)
             }
         }
-        return result
+        return results
+    }
+
+    /// Fetches `BookmarkModel` rows matching `ids` in 500-ID chunks and indexes them by `id`.
+    private func fetchModelsById(_ ids: [String]) -> [String: BookmarkModel] {
+        let rows = fetchModels(ids: ids)
+        var byId: [String: BookmarkModel] = Dictionary(minimumCapacity: rows.count)
+        for row in rows {
+            byId[row.id] = row
+        }
+        return byId
     }
 
     /// Fetches the single model with the given unique `id` (nil when absent).

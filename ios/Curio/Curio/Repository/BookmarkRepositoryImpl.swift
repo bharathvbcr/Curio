@@ -419,14 +419,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     func deleteBookmarks(ids: [String]) async {
         guard !ids.isEmpty else { return }
-        // Capture the affected bookmarks BEFORE the local delete so we know which user streams to
-        // refresh and which resolved IDs to remove from the cloud mirror.
-        let existing = await store.getBookmarksByIds(ids: ids)
-        let resolvedIds = existing.map(\.id)
-        let affectedUsers = Set(existing.map(\.userId))
+        // Resolve existing bookmark IDs and their owning userIds BEFORE the local delete using a
+        // lightweight projection query so we avoid hydrating full text/OCR/summary columns.
+        let userIdsByBookmarkId = await store.getUserIdsByBookmarkIds(ids: ids)
+        let resolvedIds = Array(userIdsByBookmarkId.keys)
+        let affectedUsers = Set(userIdsByBookmarkId.values)
         await store.deleteBookmarks(ids: ids)
+        // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
+        // FirebaseSyncManager.deleteBookmarks(ids:) already chunks into 500-document Firestore batches.
         if !resolvedIds.isEmpty {
-            // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
             spawnBackground { [firebaseSyncManager] in
                 await firebaseSyncManager.deleteBookmarks(ids: resolvedIds)
             }
@@ -706,27 +707,26 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     }
 
     /// Backfill across all of `userId`'s auto-file Smart Spaces: every eligible bookmark is filed into
-    /// the FIRST Space whose rules match. Idempotent; safe on every login. Returns the number filed.
+    /// the highest-scoring Space whose rules match. Idempotent; safe on every login. Returns the
+    /// number filed.
     func applyRulesToLibrary(userId: String) async -> Int {
         let smartSpaces = await spaceStore.getSpacesDirect(userId: userId)
             .filter { $0.rules.autoFile && $0.rules.isActive }
         if smartSpaces.isEmpty { return 0 }
+        var assignments: [String: String?] = [:]
         let candidates = await store.getRuleFilingCandidates(userId: userId)
-        var idsBySpace: [String: [String]] = [:]
-        var filed = 0
         for bookmark in candidates {
             guard let target = smartSpaces
                 .filter({ $0.rules.matches(bookmark) })
                 .max(by: { $0.rules.matchScore(bookmark) < $1.rules.matchScore(bookmark) })
             else { continue }
-            idsBySpace[target.id, default: []].append(bookmark.id)
-            filed += 1
+            assignments[bookmark.id] = target.id
         }
-        for (spaceId, ids) in idsBySpace {
-            await store.updateSpaceForIds(ids: ids, spaceId: spaceId)
+        if !assignments.isEmpty {
+            await store.updateSpaces(assignments: assignments)
+            notifyChange(userId: userId)
         }
-        if filed > 0 { notifyChange(userId: userId) }
-        return filed
+        return assignments.count
     }
 
     /// Ensures the canonical default Space for an AI `category` exists for `userId` (creating it from
@@ -1239,13 +1239,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         }
     }
 
-    /// Re-emits the streams affected by a set of bookmark ids (resolves their distinct userIds).
+    /// Re-emits the streams affected by a set of bookmark ids (resolves their distinct userIds
+    /// via a single lightweight projection query).
     private func notifyChange(forBookmarkIds ids: [String]) {
         guard !ids.isEmpty else { return }
         Task {
-            let bookmarks = await self.store.getBookmarksByIds(ids: ids)
-            let users = Set(bookmarks.map(\.userId))
-            for user in users { self.notifyChange(userId: user) }
+            let userIdsByBookmarkId = await self.store.getUserIdsByBookmarkIds(ids: ids)
+            for user in Set(userIdsByBookmarkId.values) {
+                self.notifyChange(userId: user)
+            }
         }
     }
 

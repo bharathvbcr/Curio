@@ -4,8 +4,9 @@ import Testing
 @testable import Curio
 
 /// Recording `BookmarkCloudMirror` stub for verifying batched cloud delete behavior without
-/// touching Firestore.
-private actor RecordingBookmarkCloudMirror: BookmarkCloudMirror {
+/// touching Firestore. Shared (internal) with `RepositoryBatchAndNotificationTests` in
+/// RepositorySyncTests.swift.
+actor RecordingBookmarkCloudMirror: BookmarkCloudMirror {
     private(set) var deleteCalls: [[String]] = []
     private var deleteWaiters: [CheckedContinuation<Void, Never>] = []
 
