@@ -3,7 +3,9 @@ package com.example
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.content.pm.ProviderInfo
+import android.content.pm.Signature
 import android.database.Cursor
 import android.net.Uri
 import androidx.appfunctions.AppFunctionContext
@@ -21,6 +23,7 @@ import com.example.data.repo.AuthRepositoryImpl
 import com.example.data.repo.BookmarkRepositoryImpl
 import com.example.interop.ChronosFlowBridge
 import com.example.interop.ChronosInteropContract
+import com.example.interop.ShadowSigningCertificatePackageManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.runBlocking
@@ -40,13 +43,14 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.security.MessageDigest
 
 /**
  * Offline Robolectric verification that all Android AppFunctions by-ID handlers enforce active-user
  * authentication and per-account ownership isolation across sign-out and account switching.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], shadows = [ShadowSigningCertificatePackageManager::class])
 class CurioFunctionsAuthTest {
 
     private lateinit var context: Context
@@ -92,6 +96,16 @@ class CurioFunctionsAuthTest {
         RecordingChronosProvider.recordedInserts.clear()
         context = ApplicationProvider.getApplicationContext()
 
+        // ChronosFlowBridge pins ChronosFlow's signing certificate, so install the provider package
+        // with a known signature and trust its digest; otherwise every handoff fails closed.
+        val chronosSignature = Signature("test-chronosflow-signing-cert".toByteArray())
+        Shadows.shadowOf(context.packageManager).installPackage(
+            PackageInfo().apply {
+                packageName = ChronosInteropContract.CHRONOSFLOW_PACKAGE
+                @Suppress("DEPRECATION")
+                signatures = arrayOf(chronosSignature)
+            }
+        )
         val providerInfo = ProviderInfo().apply {
             authority = ChronosInteropContract.PROVIDER_AUTHORITY
             packageName = ChronosInteropContract.CHRONOSFLOW_PACKAGE
@@ -129,7 +143,12 @@ class CurioFunctionsAuthTest {
         curioFunctions = CurioFunctions(
             bookmarkRepository = bookmarkRepo,
             tokenStore = tokenStore,
-            chronosFlowBridge = ChronosFlowBridge(context)
+            chronosFlowBridge = ChronosFlowBridge(
+                context,
+                allowedSigningCertDigests = listOf(
+                    MessageDigest.getInstance("SHA-256").digest(chronosSignature.toByteArray())
+                ),
+            )
         )
         fnCtx = object : AppFunctionContext {
             override val context: Context get() = this@CurioFunctionsAuthTest.context

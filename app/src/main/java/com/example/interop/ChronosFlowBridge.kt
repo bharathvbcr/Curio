@@ -2,6 +2,7 @@ package com.example.interop
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
 
 /**
@@ -10,18 +11,30 @@ import android.util.Log
  * a Curio bookmark becomes a ChronosFlow reading-list item (optionally with a scheduled reminder),
  * an inbox capture, or a follow-up task.
  *
- * Every call is best-effort. When ChronosFlow isn't installed, wasn't built to accept handoffs, or
- * rejects the caller's signature, the call returns a failed [Result] and Curio carries on
- * standalone — nothing here is allowed to crash a bookmark action.
+ * Every call is best-effort. When ChronosFlow isn't installed, fails signing-certificate
+ * verification, wasn't built to accept handoffs, or rejects the caller's signature, the call
+ * returns a failed [Result] and Curio carries on standalone — nothing here is allowed to crash a
+ * bookmark action.
  */
-class ChronosFlowBridge(private val context: Context) {
+class ChronosFlowBridge(
+    private val context: Context,
+    private val allowedSigningCertDigests: List<ByteArray> =
+        ChronosInteropContract.allowedSigningCertSha256Digests(),
+) {
 
-    /** True when ChronosFlow is installed and its handoff provider is reachable from this app. */
-    fun isAvailable(): Boolean = providerOwnerPackage() == ChronosInteropContract.CHRONOSFLOW_PACKAGE
+    /**
+     * True when ChronosFlow is installed, owns the handoff provider authority, and its signing
+     * certificate matches one of the pinned SHA-256 digests.
+     */
+    fun isAvailable(): Boolean {
+        val ownerPackage = providerOwnerPackage() ?: return false
+        if (ownerPackage != ChronosInteropContract.CHRONOSFLOW_PACKAGE) return false
+        return hasPinnedSigningCertificate(ownerPackage)
+    }
 
     /**
      * Package that actually owns the handoff authority, or null if unresolved. Guards against an app
-     * squatting `com.ChronosFlow.VBCR.share`; the real signature check happens on the provider side.
+     * squatting `com.ChronosFlow.VBCR.share`.
      */
     private fun providerOwnerPackage(): String? = try {
         context.packageManager
@@ -29,6 +42,28 @@ class ChronosFlowBridge(private val context: Context) {
             ?.packageName
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Verifies [packageName] against [allowedSigningCertDigests] via
+     * [PackageManager.hasSigningCertificate]. Fails closed (returns false) when no digests are
+     * configured, none match, or [PackageManager] throws an exception.
+     */
+    private fun hasPinnedSigningCertificate(packageName: String): Boolean {
+        if (allowedSigningCertDigests.isEmpty()) return false
+        return try {
+            allowedSigningCertDigests.any { digest ->
+                digest.size == ChronosInteropContract.SHA256_DIGEST_BYTES &&
+                    context.packageManager.hasSigningCertificate(
+                        packageName,
+                        digest,
+                        PackageManager.CERT_INPUT_SHA256,
+                    )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to verify ChronosFlow signing certificate: ${e.message}")
+            false
+        }
     }
 
     /**
