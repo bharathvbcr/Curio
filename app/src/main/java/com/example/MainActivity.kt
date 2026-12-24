@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.example.ui.BookmarkApp
 import com.example.ui.CurioNotifier
+import com.example.ui.safeOAuthUri
 import com.example.ui.BookmarkViewModel
 import com.example.ui.screens.auth.AuthViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -109,8 +110,12 @@ class MainActivity : ComponentActivity() {
      * Helper action to trigger the native device browser or deep links for OAuth PKCE authorization
      */
     fun launchOAuthBrowser(url: String) {
+        val uri = safeOAuthUri(url) ?: run {
+            CurioNotifier.notify(this, getString(R.string.browser_open_error))
+            return
+        }
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)

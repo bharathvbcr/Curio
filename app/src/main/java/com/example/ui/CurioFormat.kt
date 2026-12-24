@@ -264,6 +264,12 @@ internal fun safeWebUri(rawUrl: String?): Uri? {
 }
 
 /**
+ * Validates an OAuth authorization URL before it is handed to the system browser: same rules as
+ * [safeWebUri], but `https` only, so credentials are never sent to a cleartext or non-web target.
+ */
+internal fun safeOAuthUri(rawUrl: String?): Uri? = safeWebUri(rawUrl)?.takeIf { it.scheme == "https" }
+
+/**
  * Resolves [rawUrl] into a validated `http` or `https` [Uri], allowing bare-host normalization
  * (e.g. `example.com` or `example.com:8080/path`) while rejecting explicit non-HTTP(S) schemes.
  */

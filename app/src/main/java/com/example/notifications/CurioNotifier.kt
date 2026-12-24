@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ui.safeWebUri
 
 /**
  * Renders the unified [CurioActivityState] as EXACTLY ONE ongoing notification and fires read-later
@@ -126,8 +127,9 @@ class CurioNotifier(private val context: Context) {
     }
 
     private fun reminderIntent(bookmarkId: String, url: String?): PendingIntent {
-        val intent = if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val linkUri = reminderLinkUri(url)
+        val intent = if (linkUri != null) {
+            Intent(Intent.ACTION_VIEW, linkUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } else {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
@@ -163,3 +165,9 @@ class CurioNotifier(private val context: Context) {
         private const val PROGRESS_MAX = 100
     }
 }
+
+/**
+ * The link a reminder notification opens directly, or null to open the app instead. Uses the
+ * shared [safeWebUri] http(s) allowlist so a stored bookmark URL can't launch an arbitrary scheme.
+ */
+internal fun reminderLinkUri(url: String?): Uri? = safeWebUri(url)
