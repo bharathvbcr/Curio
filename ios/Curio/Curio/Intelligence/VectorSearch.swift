@@ -89,6 +89,31 @@ enum VectorSearch {
         return heap.elements.sorted { $0.score > $1.score }.map { ($0.id, $0.score) }
     }
 
+    /// Cancellation-aware variant of `topKScored` for background compute loops.
+    /// Produces identical output to `topKScored` while checking `Task.checkCancellation()`
+    /// before and during candidate scoring.
+    static func topKScoredCancellable(
+        query: [Float],
+        candidates: [(String, [Float])],
+        k: Int = 15,
+        minSimilarity: Float = DEFAULT_MIN_SIMILARITY
+    ) throws -> [(String, Float)] {
+        try Task.checkCancellation()
+        var heap = MinScoreHeap(capacity: max(k + 1, 1))
+        for (id, emb) in candidates {
+            try Task.checkCancellation()
+            let score = cosineSimilarity(query, emb)
+            if score < minSimilarity { continue }
+            let threshold = heap.peek()?.score ?? Float.leastNormalMagnitude
+            if heap.count < k || score > threshold {
+                heap.offer((id, score))
+                if heap.count > k { _ = heap.poll() }
+            }
+        }
+        try Task.checkCancellation()
+        return heap.elements.sorted { $0.score > $1.score }.map { ($0.id, $0.score) }
+    }
+
     // MARK: - Little-endian Float32 blob
 
     /// Serializes `[Float]` to a little-endian Float32 `Data` blob. Port of `FloatArray.toByteArray()`.

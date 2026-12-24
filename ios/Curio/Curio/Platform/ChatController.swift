@@ -21,6 +21,7 @@ final class ChatController {
     @ObservationIgnored private let embeddingService: EmbeddingProvider
     @ObservationIgnored private let repository: BookmarkRepository
     @ObservationIgnored private let semanticLayer: OnDeviceSemanticLayer
+    @ObservationIgnored private let vectorSearchActor: VectorSearchActor
     @ObservationIgnored private let rawBookmarks: @MainActor () -> [Bookmark]
     @ObservationIgnored private let currentUserId: @MainActor () -> String?
 
@@ -44,6 +45,7 @@ final class ChatController {
         embeddingService: EmbeddingProvider,
         repository: BookmarkRepository,
         semanticLayer: OnDeviceSemanticLayer,
+        vectorSearchActor: VectorSearchActor = VectorSearchActor(),
         rawBookmarks: @escaping @MainActor () -> [Bookmark],
         currentUserId: @escaping @MainActor () -> String?
     ) {
@@ -51,6 +53,7 @@ final class ChatController {
         self.embeddingService = embeddingService
         self.repository = repository
         self.semanticLayer = semanticLayer
+        self.vectorSearchActor = vectorSearchActor
         self.rawBookmarks = rawBookmarks
         self.currentUserId = currentUserId
     }
@@ -114,7 +117,7 @@ final class ChatController {
                 let scored: [(bookmark: Bookmark, embedding: [Float])]
                 if useLibrary {
                     if let uid {
-                        scored = await self.retrieveRagContextScored(queryEmbedding: queryEmbedding, userId: uid)
+                        scored = try await self.retrieveRagContextScored(queryEmbedding: queryEmbedding, userId: uid)
                     } else {
                         scored = Array(self.rawBookmarks().prefix(15)).map { ($0, []) }
                     }
@@ -144,9 +147,9 @@ final class ChatController {
                     return
                 }
 
-                // 2. Compress retrieved context (MMR) before building the prompt.
+                // 2. Compress retrieved context (MMR) off MainActor before building the prompt.
                 let contextItems = semanticEnabled
-                    ? self.semanticLayer.compress(queryEmbedding: queryEmbedding, scored: scored)
+                    ? try await self.semanticLayer.compressAsync(queryEmbedding: queryEmbedding, scored: scored)
                     : scored.map { $0.bookmark }
                 let libraryCitations = useLibrary ? contextItems.compactMap { self.citationUrl($0) } : []
 
@@ -188,6 +191,8 @@ final class ChatController {
                         semanticModelTier: route?.tier
                     )
                 )
+            } catch is CancellationError {
+                // Cooperative cancellation (e.g. close() called while in flight): drop silently.
             } catch {
                 self.chatMessages.append(
                     ChatMessage(
@@ -265,21 +270,21 @@ final class ChatController {
     private func retrieveRagContextScored(
         queryEmbedding: [Float]?,
         userId: String
-    ) async -> [(bookmark: Bookmark, embedding: [Float])] {
+    ) async throws -> [(bookmark: Bookmark, embedding: [Float])] {
+        try Task.checkCancellation()
         guard let queryEmbedding else {
             return Array(rawBookmarks().prefix(15)).map { ($0, []) }
         }
         let stored = await repository.getBookmarksWithEmbeddings(userId: userId)
-        let allEmbeddings: [(String, [Float])] = stored.map { (id, bytes) in
-            (id, VectorSearch.dataToFloatArray(bytes))
-        }
-        if allEmbeddings.isEmpty { return Array(rawBookmarks().prefix(15)).map { ($0, []) } }
-        let embById = Dictionary(allEmbeddings, uniquingKeysWith: { _, last in last })
-        let topScored = VectorSearch.topKScored(query: queryEmbedding, candidates: allEmbeddings, k: 15)
-        let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return topScored.compactMap { pair in
-            bookmarkMap[pair.0].map { ($0, embById[pair.0] ?? []) }
-        }
+        try Task.checkCancellation()
+        if stored.isEmpty { return Array(rawBookmarks().prefix(15)).map { ($0, []) } }
+        let bookmarks = rawBookmarks()
+        return try await vectorSearchActor.retrieveRagContextScored(
+            queryEmbedding: queryEmbedding,
+            storedEmbeddings: stored,
+            bookmarks: bookmarks,
+            k: 15
+        )
     }
 }
 

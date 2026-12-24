@@ -60,6 +60,58 @@ struct OnDeviceSemanticLayerTests {
         #expect(kept.map { $0.id } == ["c"])
     }
 
+    @Test("compressAsync matches synchronous compress and executes off MainActor")
+    @MainActor
+    func compressAsyncMatchesSyncAndRunsOffMainActor() async throws {
+        let schema = Schema([BookmarkModel.self, SpaceModel.self, SemanticCacheEntry.self])
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let actor = VectorSearchActor()
+        let asyncLayer = OnDeviceSemanticLayer(
+            cacheStore: SemanticCacheStore(modelContainer: container),
+            vectorSearchActor: actor
+        )
+
+        let query: [Float] = [1, 0]
+        let scored: [(bookmark: Bookmark, embedding: [Float])] = [
+            (bookmark("a"), [1, 0]),
+            (bookmark("b"), [0, 1]),
+            (bookmark("c"), [])
+        ]
+
+        let syncResult = asyncLayer.compress(queryEmbedding: query, scored: scored)
+        let asyncResult = try await asyncLayer.compressAsync(queryEmbedding: query, scored: scored)
+        #expect(asyncResult.map(\.id) == syncResult.map(\.id))
+
+        let nilPassThrough = try await asyncLayer.compressAsync(queryEmbedding: nil, scored: scored)
+        #expect(nilPassThrough.map(\.id) == scored.map { $0.bookmark.id })
+
+        let ranOnMain = await actor.isExecutingOnMainThread()
+        #expect(!ranOnMain)
+    }
+
+    @Test("compressAsync honors cooperative Task cancellation")
+    func compressAsyncHonorsCancellation() async {
+        let targetLayer = layer
+        let scored: [(bookmark: Bookmark, embedding: [Float])] = [(bookmark("a"), [1, 0])]
+        let gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream { break }
+            return try await targetLayer.compressAsync(queryEmbedding: [1, 0], scored: scored)
+        }
+        task.cancel()
+        gate.continuation.finish()
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError when compressAsync runs in a cancelled Task")
+        } catch is CancellationError {
+            // Expected cooperative cancellation.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
     // MARK: - Cache
 
     @Test("Exact repeat of a query is served from cache")

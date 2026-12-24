@@ -20,6 +20,7 @@ final class OnDeviceSemanticLayer: Sendable {
     private let cacheStore: SemanticCacheStore
     private let router: ComplexityRouter
     private let compressor: RagCompressor
+    private let vectorSearchActor: VectorSearchActor
     private let ttlMillis: Int64
     private let maxEntriesPerUser: Int
 
@@ -27,12 +28,14 @@ final class OnDeviceSemanticLayer: Sendable {
         cacheStore: SemanticCacheStore,
         router: ComplexityRouter = ComplexityRouter(),
         compressor: RagCompressor = RagCompressor(),
+        vectorSearchActor: VectorSearchActor = VectorSearchActor(),
         ttlMillis: Int64 = 24 * 60 * 60 * 1000,
         maxEntriesPerUser: Int = 500
     ) {
         self.cacheStore = cacheStore
         self.router = router
         self.compressor = compressor
+        self.vectorSearchActor = vectorSearchActor
         self.ttlMillis = ttlMillis
         self.maxEntriesPerUser = maxEntriesPerUser
     }
@@ -49,6 +52,22 @@ final class OnDeviceSemanticLayer: Sendable {
         return compressor.compress(queryEmbedding: q, scored: scored)
     }
 
+    /// Off-main-actor async MMR compression of retrieved RAG context.
+    /// Produces identical output to `compress(queryEmbedding:scored:)` while running off `@MainActor`
+    /// and honoring cooperative cancellation.
+    func compressAsync(
+        queryEmbedding: [Float]?,
+        scored: [(bookmark: Bookmark, embedding: [Float])]
+    ) async throws -> [Bookmark] {
+        try Task.checkCancellation()
+        guard let q = queryEmbedding, !q.isEmpty else { return scored.map { $0.bookmark } }
+        return try await vectorSearchActor.compress(
+            compressor: compressor,
+            queryEmbedding: q,
+            scored: scored
+        )
+    }
+
     /// Returns a cached answer for a semantically-equivalent past query, or nil.
     func lookup(query: String, queryEmbedding: [Float]?, userId: String?) async -> CachedAnswer? {
         let uid = userId ?? ""
@@ -63,14 +82,18 @@ final class OnDeviceSemanticLayer: Sendable {
 
         // 2. Semantic match over this user's cached queries.
         guard let q = queryEmbedding, !q.isEmpty else { return nil }
-        let candidates: [(String, [Float])] = await cacheStore.vectors(userId: uid, now: now)
+        let stored: [(String, Data)] = await cacheStore.vectors(userId: uid, now: now)
             .compactMap { row in
                 guard let data = row.embedding else { return nil }
-                return (row.id, VectorSearch.dataToFloatArray(data))
+                return (row.id, data)
             }
-        if candidates.isEmpty { return nil }
-        guard let best = VectorSearch.topKScored(query: q, candidates: candidates, k: 1, minSimilarity: 0).first
-        else { return nil }
+        if stored.isEmpty { return nil }
+        guard let best = try? await vectorSearchActor.topKScored(
+            query: q,
+            storedEmbeddings: stored,
+            k: 1,
+            minSimilarity: 0
+        ).first else { return nil }
         if best.1 < SemanticPreference.cacheThreshold() { return nil }
         guard let hit = await cacheStore.hitById(id: best.0, now: now) else { return nil }
         return CachedAnswer(entryId: hit.id, response: hit.response, similarity: best.1, modelTier: hit.modelTier)

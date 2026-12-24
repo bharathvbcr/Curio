@@ -22,6 +22,7 @@ final class SearchController {
     /// On-device (or cloud-fallback) embedding provider used to embed the query for semantic search.
     @ObservationIgnored private let embeddingService: EmbeddingProvider
     @ObservationIgnored private let repository: BookmarkRepository
+    @ObservationIgnored private let vectorSearchActor: VectorSearchActor
     /// Reads the VM's live library so the controller stays a thin collaborator (no ownership duplication).
     @ObservationIgnored private let rawBookmarks: @MainActor () -> [Bookmark]
     @ObservationIgnored private let currentUserId: @MainActor () -> String?
@@ -62,12 +63,14 @@ final class SearchController {
     init(
         embeddingService: EmbeddingProvider,
         repository: BookmarkRepository,
+        vectorSearchActor: VectorSearchActor = VectorSearchActor(),
         rawBookmarks: @escaping @MainActor () -> [Bookmark],
         currentUserId: @escaping @MainActor () -> String?,
         onFilterChange: (@MainActor () -> Void)? = nil
     ) {
         self.embeddingService = embeddingService
         self.repository = repository
+        self.vectorSearchActor = vectorSearchActor
         self.rawBookmarks = rawBookmarks
         self.currentUserId = currentUserId
         self.onFilterChange = onFilterChange
@@ -164,16 +167,18 @@ final class SearchController {
             guard let queryEmbedding = await embeddingService.embedQuery(query) else { return }
             try Task.checkCancellation()
             let stored = await repository.getBookmarksWithEmbeddings(userId: uid)
-            let allEmbeddings: [(String, [Float])] = stored.map { (id, bytes) in
-                (id, VectorSearch.dataToFloatArray(bytes))
-            }
-            if allEmbeddings.isEmpty { return }
+            if stored.isEmpty { return }
+            try Task.checkCancellation()
 
-            let topIds = Set(VectorSearch.topK(query: queryEmbedding, candidates: allEmbeddings, k: 20))
-            // Kotlin `associateBy { it.id }` keeps the LAST value on key collision (ids are unique
-            // here, so this is academic — preserved for fidelity).
-            let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            semanticResults = topIds.compactMap { bookmarkMap[$0] }
+            let bookmarks = rawBookmarks()
+            let results = try await vectorSearchActor.searchBookmarks(
+                query: queryEmbedding,
+                storedEmbeddings: stored,
+                bookmarks: bookmarks,
+                k: 20
+            )
+            try Task.checkCancellation()
+            semanticResults = results
             onFilterChange?()
         } catch is CancellationError {
             // Cooperative cancellation: drop silently, mirroring Kotlin `if (e is CancellationException) throw e`.
