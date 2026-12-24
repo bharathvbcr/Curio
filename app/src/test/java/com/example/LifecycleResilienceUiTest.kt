@@ -120,23 +120,34 @@ class LifecycleResilienceUiTest {
             BookmarkApp(authViewModel = authVm, bookmarkViewModel = bookmarkVm)
         }
 
-        // Navigate to the Spaces tab via the bottom bar.
-        composeRule.onNodeWithText("Spaces").performClick()
+        // Navigate to Settings via the feed's Settings gear. (The bottom bar is hidden under
+        // Robolectric because `WindowInsets.isImeVisible` stays true until real insets are
+        // dispatched, so the drawerless shell is driven through the gear instead.)
+        composeRule.onNodeWithTag("feed_settings_button").performClick()
         composeRule.waitForIdle()
 
         // Simulate configuration change / process recreation.
         restorationTester.emulateSavedInstanceStateRestore()
         composeRule.waitForIdle()
 
-        // Both the Spaces top bar title and bottom-nav tab should be present, and the Bookmarks
-        // search bar should not be shown.
+        // The Settings route (with its top-bar Back button) should survive restoration, and the
+        // Bookmarks search bar should not be shown.
         assertTrue(
-            "Expected Spaces top bar and nav tab to remain visible after restoration",
-            composeRule.onAllNodesWithText("Spaces", useUnmergedTree = true).fetchSemanticsNodes().size >= 2
+            "Expected Settings top bar to remain visible after restoration",
+            composeRule.onAllNodesWithTag("settings_back_button").fetchSemanticsNodes().isNotEmpty()
         )
         assertEquals(
-            "Bookmarks search bar should not be displayed when Spaces tab is restored",
+            "Bookmarks search bar should not be displayed when Settings is restored",
             0,
+            composeRule.onAllNodesWithTag("search_field_input").fetchSemanticsNodes().size
+        )
+
+        // Back returns to the restored previous tab (Bookmarks).
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Back from restored Settings should return to the Bookmarks feed",
+            1,
             composeRule.onAllNodesWithTag("search_field_input").fetchSemanticsNodes().size
         )
     }
