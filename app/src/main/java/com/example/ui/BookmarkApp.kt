@@ -89,8 +89,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -182,12 +180,13 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
     val loginError by authViewModel.loginError.collectAsStateWithLifecycle()
     val loginSuccessMessage by authViewModel.loginSuccessMessage.collectAsStateWithLifecycle()
-    var currentRoute by rememberSaveable(
-        stateSaver = Saver(
-            save = { it.id },
-            restore = { CurioDestination.fromId(it) }
-        )
-    ) { mutableStateOf(CurioDestination.Bookmarks) }
+    var currentRoute by rememberSaveable(stateSaver = CurioDestinationSaver) {
+        mutableStateOf(CurioDestination.Bookmarks)
+    }
+    // Tab to return to when leaving Settings (Back / top-bar Back).
+    var previousTab by rememberSaveable(stateSaver = CurioDestinationSaver) {
+        mutableStateOf(CurioDestination.Bookmarks)
+    }
     val useDynamicColor by bookmarkViewModel.useDynamicColor.collectAsStateWithLifecycle()
     val glassTierOverride by bookmarkViewModel.glassTierOverride.collectAsStateWithLifecycle()
     var showInputForm by rememberSaveable { mutableStateOf(false) }
@@ -256,19 +255,30 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
         activeReaderBookmarkId?.let { id -> allBookmarks.firstOrNull { it.id == id } }
     }
     val isKeyboardOpen = WindowInsets.isImeVisible
-    val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
+    // Settings and its Advanced & Maintenance sub-screen are reached from the top-bar gear (not the
+    // bottom bar), so they hide the tab bar and show a Back button instead of the gear.
+    val isSettingsRoute = currentRoute == CurioDestination.Settings ||
+        currentRoute == CurioDestination.SettingsMaintenance
 
-    // System Back handling for the shell (the Reader overlay adds its own on top). Close the
-    // drawer if it's open, otherwise fall back from any sub-screen to the Bookmarks home. Only
-    // enabled when there's something to handle, so Back still exits the app from the home feed.
+    val openSettings: () -> Unit = {
+        if (!isSettingsRoute) {
+            previousTab = currentRoute
+            currentRoute = CurioDestination.Settings
+        }
+    }
+
+    // System Back handling for the shell (the Reader overlay adds its own on top). From Advanced &
+    // Maintenance return to Settings; from Settings return to the prior tab; from any other non-home
+    // tab return to Bookmarks. Only enabled when there's something to handle, so Back still exits
+    // the app from the home feed.
     androidx.activity.compose.BackHandler(
-        enabled = drawerState.isOpen || currentRoute != CurioDestination.Bookmarks
+        enabled = currentRoute != CurioDestination.Bookmarks
     ) {
-        when {
-            drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
-            currentRoute == CurioDestination.SettingsMaintenance -> currentRoute = CurioDestination.Settings
-            else -> currentRoute = CurioDestination.Bookmarks
+        currentRoute = when (currentRoute) {
+            CurioDestination.SettingsMaintenance -> CurioDestination.Settings
+            CurioDestination.Settings -> previousTab
+            else -> CurioDestination.Bookmarks
         }
     }
 
@@ -276,329 +286,224 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
         darkTheme = darkTheme,
         dynamicColor = useDynamicColor
     ) {
-        androidx.compose.material3.ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                androidx.compose.material3.ModalDrawerSheet(
-                    modifier = Modifier
-                        .width(310.dp)
-                        .fillMaxHeight(),
-                    drawerContainerColor = MaterialTheme.colorScheme.background,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .padding(20.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Brand + signed-in identity header
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .glassSurface(tier = resolvedTier, shape = RoundedCornerShape(16.dp))
-                                .padding(16.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Bookmarks,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Curio", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black))
-                                    Text(
-                                        "Your research index",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        // Divider line
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
-
-                        Text(
-                            "WORKSPACE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp),
-                            color = MaterialTheme.colorScheme.primary
+        // Aesthetic layered radial color effect for premium background depth
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.background,
+                            MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.5f)
                         )
-
-                        val navigate: (CurioDestination) -> Unit = { dest ->
-                            currentRoute = dest
-                            coroutineScope.launch { drawerState.close() }
-                        }
-
-                        DrawerNavRow(
-                            icon = Icons.Filled.Bookmarks,
-                            label = "My Bookmarks",
-                            selected = currentRoute == CurioDestination.Bookmarks,
-                            onClick = { navigate(CurioDestination.Bookmarks) }
-                        )
-                        DrawerNavRow(
-                            icon = Icons.Filled.Workspaces,
-                            label = "Spaces",
-                            selected = currentRoute == CurioDestination.Spaces,
-                            onClick = { navigate(CurioDestination.Spaces) }
-                        )
-                        DrawerNavRow(
-                            icon = Icons.Filled.BarChart,
-                            label = "Insights",
-                            selected = currentRoute == CurioDestination.Insights,
-                            onClick = { navigate(CurioDestination.Insights) }
-                        )
-                        DrawerNavRow(
-                            icon = Icons.Filled.Psychology,
-                            label = "Curio AI Chat",
-                            selected = currentRoute == CurioDestination.Chat,
-                            onClick = { navigate(CurioDestination.Chat) }
-                        )
-                        DrawerNavRow(
-                            icon = Icons.Filled.Settings,
-                            label = "Settings",
-                            selected = currentRoute == CurioDestination.Settings ||
-                                currentRoute == CurioDestination.SettingsMaintenance,
-                            onClick = { navigate(CurioDestination.Settings) }
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        // Divider line
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
-
-                        // Connected X account — tap to manage the session (sign out lives in Settings)
-                        XAccountCard(
-                            name = signedInState.name,
-                            username = signedInState.username,
-                            userId = signedInState.userId,
-                            tier = resolvedTier,
-                            onClick = { navigate(CurioDestination.Settings) }
-                        )
-                    }
-                }
-            }
+                    )
+                )
         ) {
-            // Aesthetic layered radial color effect for premium background depth
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.background,
-                                MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.5f)
-                            )
-                        )
-                    )
-            ) {
-                val globalSnackbar = remember { SnackbarHostState() }
-                DisposableEffect(coroutineScope) {
-                    CurioNotifier.showMessage = { msg ->
-                        coroutineScope.launch {
-                            globalSnackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
-                        }
+            val globalSnackbar = remember { SnackbarHostState() }
+            DisposableEffect(coroutineScope) {
+                CurioNotifier.showMessage = { msg ->
+                    coroutineScope.launch {
+                        globalSnackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
                     }
-                    onDispose { CurioNotifier.showMessage = null }
                 }
+                onDispose { CurioNotifier.showMessage = null }
+            }
 
-                val navItems = listOf(
-                    GlassNavigationItem(
-                        selectedIcon = Icons.Filled.Bookmarks,
-                        unselectedIcon = Icons.Outlined.Bookmarks,
-                        label = "Bookmarks",
-                        route = "bookmarks"
-                    ),
-                    GlassNavigationItem(
-                        selectedIcon = Icons.Filled.Workspaces,
-                        unselectedIcon = Icons.Outlined.Workspaces,
-                        label = "Spaces",
-                        route = "spaces"
-                    ),
-                    GlassNavigationItem(
-                        selectedIcon = Icons.Filled.Psychology,
-                        unselectedIcon = Icons.Filled.Psychology,
-                        label = "Curio AI",
-                        route = "chatbot"
-                    )
+            val navItems = listOf(
+                GlassNavigationItem(
+                    selectedIcon = Icons.Filled.Bookmarks,
+                    unselectedIcon = Icons.Outlined.Bookmarks,
+                    label = "Bookmarks",
+                    route = "bookmarks"
+                ),
+                GlassNavigationItem(
+                    selectedIcon = Icons.Filled.Workspaces,
+                    unselectedIcon = Icons.Outlined.Workspaces,
+                    label = "Spaces",
+                    route = "spaces"
+                ),
+                GlassNavigationItem(
+                    selectedIcon = Icons.Filled.BarChart,
+                    unselectedIcon = Icons.Outlined.BarChart,
+                    label = "Insights",
+                    route = "insights"
+                ),
+                GlassNavigationItem(
+                    selectedIcon = Icons.Filled.Psychology,
+                    unselectedIcon = Icons.Filled.Psychology,
+                    label = "Curio AI",
+                    route = "chatbot"
                 )
+            )
 
-                GlassScaffold(
-                    topBar = { tier ->
-                        // The bookmarks feed embeds its own merged search header (menu + search),
-                        // so we skip the separate title bar there to reclaim vertical space.
-                        if (currentRoute != CurioDestination.Bookmarks) {
-                            GlassTopBar(
-                                title = currentRoute.title,
-                                tier = resolvedTier,
-                                navigationIcon = {
-                                    // Insights / Settings are reached from the drawer (not the bottom bar),
-                                    // so give them an explicit Up arrow back to Bookmarks. The bottom-bar
-                                    // tabs (Spaces, Chat) keep the hamburger to reach the workspace drawer.
-                                    val isDrawerReached = currentRoute == CurioDestination.Insights ||
-                                        currentRoute == CurioDestination.Settings
-                                    when {
-                                        currentRoute == CurioDestination.SettingsMaintenance -> {
-                                            IconButton(onClick = { currentRoute = CurioDestination.Settings }) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back to settings",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                        isDrawerReached -> {
-                                            IconButton(onClick = { currentRoute = CurioDestination.Bookmarks }) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back to bookmarks",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                        else -> {
-                                            IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Menu,
-                                                    contentDescription = "Open side workspace menu",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    },
-                    bottomBar = { tier ->
-                        val isDrawerOnlyRoute = currentRoute == CurioDestination.Insights ||
-                            currentRoute == CurioDestination.Settings ||
-                            currentRoute == CurioDestination.SettingsMaintenance
-                        if (!isKeyboardOpen && !isDrawerOnlyRoute) {
-                            GlassBottomBar(
-                                items = navItems,
-                                currentRoute = currentRoute.id,
-                                tier = resolvedTier,
-                                onNavigate = { route ->
-                                    currentRoute = CurioDestination.fromId(route)
-                                }
-                            )
-                        }
-                    },
-                    floatingActionButton = { tier ->
-                        if (currentRoute == CurioDestination.Bookmarks) {
-                            LiquidGlassFab(
-                                onClick = { showInputForm = true },
-                                tier = resolvedTier,
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Add manual bookmark",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp).testTag("fab_add_bookmark")
-                                    )
-                                }
-                            )
-                        }
-                    }
-                ) { innerPadding, tier ->
-                    if (showInputForm) {
-                        ManualAddBookmarkDialog(
-                            onDismissRequest = { showInputForm = false },
-                            onAddBookmark = { text ->
-                                bookmarkViewModel.addManualBookmark(text) { result ->
-                                    result.onSuccess { newBookmark ->
-                                        bookmarkViewModel.runAiAnalysis(newBookmark)
-                                    }
-                                }
-                            },
+            GlassScaffold(
+                topBar = { tier ->
+                    // The bookmarks feed embeds its own merged search header (search + Settings gear),
+                    // so we skip the separate title bar there to reclaim vertical space.
+                    if (currentRoute != CurioDestination.Bookmarks) {
+                        GlassTopBar(
+                            title = currentRoute.title,
                             tier = resolvedTier,
-                            viewModel = bookmarkViewModel
+                            navigationIcon = when (currentRoute) {
+                                CurioDestination.SettingsMaintenance -> {
+                                    {
+                                        IconButton(onClick = { currentRoute = CurioDestination.Settings }) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Back to settings",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                CurioDestination.Settings -> {
+                                    {
+                                        IconButton(
+                                            onClick = { currentRoute = previousTab },
+                                            modifier = Modifier.testTag("settings_back_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Back",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> null
+                            },
+                            actions = if (!isSettingsRoute) {
+                                {
+                                    IconButton(
+                                        onClick = openSettings,
+                                        modifier = Modifier.testTag("topbar_settings_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Settings,
+                                            contentDescription = "Open settings",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            }
                         )
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                    ) {
-                        // Cross-dissolve between top-level screens instead of snapping instantly.
-                        // Honours the system reduce-motion setting (instant when animations are off).
-                        val screenAnim = androidx.compose.animation.core.tween<Float>(
-                            durationMillis = if (rememberReduceMotion()) 0 else 260,
-                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                },
+                bottomBar = { tier ->
+                    if (!isKeyboardOpen && !isSettingsRoute) {
+                        GlassBottomBar(
+                            items = navItems,
+                            currentRoute = currentRoute.id,
+                            tier = resolvedTier,
+                            onNavigate = { route ->
+                                currentRoute = CurioDestination.fromId(route)
+                            }
                         )
-                        androidx.compose.animation.Crossfade(
-                            targetState = currentRoute,
-                            animationSpec = screenAnim,
-                            label = "screenSwitch",
-                            modifier = Modifier.fillMaxSize()
-                        ) { route ->
-                            when (route) {
-                                CurioDestination.Bookmarks -> BookmarkFeedScreen(
-                                    viewModel = bookmarkViewModel,
-                                    tier = resolvedTier,
-                                    onBookmarkClick = { activeReaderBookmarkId = it.id },
-                                    onOpenMenu = { coroutineScope.launch { drawerState.open() } },
-                                    onNavigateToSettings = { currentRoute = CurioDestination.Settings },
-                                    loginSuccessMessage = loginSuccessMessage,
-                                    onDismissLoginSuccess = { authViewModel.clearLoginSuccess() }
-                                )
-                                CurioDestination.Spaces -> CurioSpacesScreen(
-                                    viewModel = bookmarkViewModel,
-                                    tier = resolvedTier,
-                                    onOpenSpace = { space ->
-                                        bookmarkViewModel.selectSpace(space.id)
-                                        currentRoute = CurioDestination.Bookmarks
-                                    }
-                                )
-                                CurioDestination.Insights -> CurioInsightsScreen(
-                                    viewModel = bookmarkViewModel,
-                                    tier = resolvedTier,
-                                    onNavigateToFeed = { currentRoute = CurioDestination.Bookmarks },
-                                    onNavigateToSettings = { currentRoute = CurioDestination.Settings }
-                                )
-                                CurioDestination.Chat -> CurioChatScreen(
-                                    viewModel = bookmarkViewModel,
-                                    tier = resolvedTier,
-                                    onNavigateToBookmarks = { currentRoute = CurioDestination.Bookmarks },
-                                    onNavigateToSettings = { currentRoute = CurioDestination.Settings }
-                                )
-                                CurioDestination.Settings -> SettingsScreen(
-                                    onLogout = { authViewModel.onLogout() },
-                                    onOpenMaintenance = { currentRoute = CurioDestination.SettingsMaintenance },
-                                    viewModel = bookmarkViewModel
-                                )
-                                CurioDestination.SettingsMaintenance -> SettingsMaintenanceScreen(
-                                    viewModel = bookmarkViewModel
+                    }
+                },
+                floatingActionButton = { tier ->
+                    if (currentRoute == CurioDestination.Bookmarks) {
+                        LiquidGlassFab(
+                            onClick = { showInputForm = true },
+                            tier = resolvedTier,
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add manual bookmark",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp).testTag("fab_add_bookmark")
                                 )
                             }
+                        )
+                    }
+                }
+            ) { innerPadding, tier ->
+                if (showInputForm) {
+                    ManualAddBookmarkDialog(
+                        onDismissRequest = { showInputForm = false },
+                        onAddBookmark = { text ->
+                            bookmarkViewModel.addManualBookmark(text) { result ->
+                                result.onSuccess { newBookmark ->
+                                    bookmarkViewModel.runAiAnalysis(newBookmark)
+                                }
+                            }
+                        },
+                        tier = resolvedTier,
+                        viewModel = bookmarkViewModel
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                ) {
+                    // Cross-dissolve between top-level screens instead of snapping instantly.
+                    // Honours the system reduce-motion setting (instant when animations are off).
+                    val screenAnim = androidx.compose.animation.core.tween<Float>(
+                        durationMillis = if (rememberReduceMotion()) 0 else 260,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing
+                    )
+                    androidx.compose.animation.Crossfade(
+                        targetState = currentRoute,
+                        animationSpec = screenAnim,
+                        label = "screenSwitch",
+                        modifier = Modifier.fillMaxSize()
+                    ) { route ->
+                        when (route) {
+                            CurioDestination.Bookmarks -> BookmarkFeedScreen(
+                                viewModel = bookmarkViewModel,
+                                tier = resolvedTier,
+                                onBookmarkClick = { activeReaderBookmarkId = it.id },
+                                onNavigateToSettings = openSettings,
+                                loginSuccessMessage = loginSuccessMessage,
+                                onDismissLoginSuccess = { authViewModel.clearLoginSuccess() }
+                            )
+                            CurioDestination.Spaces -> CurioSpacesScreen(
+                                viewModel = bookmarkViewModel,
+                                tier = resolvedTier,
+                                onOpenSpace = { space ->
+                                    bookmarkViewModel.selectSpace(space.id)
+                                    currentRoute = CurioDestination.Bookmarks
+                                }
+                            )
+                            CurioDestination.Insights -> CurioInsightsScreen(
+                                viewModel = bookmarkViewModel,
+                                tier = resolvedTier,
+                                onNavigateToFeed = { currentRoute = CurioDestination.Bookmarks },
+                                onNavigateToSettings = openSettings
+                            )
+                            CurioDestination.Chat -> CurioChatScreen(
+                                viewModel = bookmarkViewModel,
+                                tier = resolvedTier,
+                                onNavigateToBookmarks = { currentRoute = CurioDestination.Bookmarks },
+                                onNavigateToSettings = openSettings
+                            )
+                            CurioDestination.Settings -> SettingsScreen(
+                                onLogout = { authViewModel.onLogout() },
+                                onOpenMaintenance = { currentRoute = CurioDestination.SettingsMaintenance },
+                                viewModel = bookmarkViewModel,
+                                fallbackAccountName = signedInState.name,
+                                fallbackAccountUsername = signedInState.username,
+                                fallbackAccountUserId = signedInState.userId
+                            )
+                            CurioDestination.SettingsMaintenance -> SettingsMaintenanceScreen(
+                                viewModel = bookmarkViewModel
+                            )
                         }
                     }
                 }
-                SnackbarHost(
-                    hostState = globalSnackbar,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 88.dp)
-                        .navigationBarsPadding()
-                )
             }
+            SnackbarHost(
+                hostState = globalSnackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 88.dp)
+                    .navigationBarsPadding()
+            )
         }
     }
 
@@ -612,6 +517,12 @@ fun BookmarkApp(authViewModel: AuthViewModel, bookmarkViewModel: BookmarkViewMod
         )
     }
 }
+
+/** Persists a [CurioDestination] across configuration changes / process death by its stable id. */
+private val CurioDestinationSaver = Saver<CurioDestination, String>(
+    save = { it.id },
+    restore = { CurioDestination.fromId(it) }
+)
 
 /**
  * Neutral themed splash/loading surface displayed while [AuthRepositoryImpl] reads persisted
@@ -645,135 +556,6 @@ private fun AuthLoadingPlaceholder() {
                 modifier = Modifier.size(24.dp),
                 strokeWidth = 2.5.dp,
                 color = MaterialTheme.colorScheme.primary
-            )
-        }
-    }
-}
-
-/**
- * A single navigation row inside the workspace drawer. Highlights itself when [selected]
- * and falls back to a neutral tint otherwise. Pass [tint] to force an accent colour
- * (e.g. destructive actions such as Sign Out).
- */
-@Composable
-internal fun DrawerNavRow(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tint: Color? = null
-) {
-    val contentTint = tint
-        ?: if (selected) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-            .tappable(onClick = onClick)
-            .padding(start = if (selected) 0.dp else 12.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight(0.55f)
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-            Spacer(Modifier.width(9.dp))
-        }
-        Icon(icon, contentDescription = null, tint = contentTint)
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                color = tint ?: MaterialTheme.colorScheme.onSurface,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-            )
-        )
-    }
-}
-
-/**
- * Compact card showing the connected X (Twitter) account at the bottom of the drawer.
- * Falls back gracefully when only the numeric user id is known (e.g. a session restored
- * from before the handle was persisted). Tapping it opens Settings, where the session can
- * be signed out.
- */
-@Composable
-internal fun XAccountCard(
-    name: String?,
-    username: String?,
-    userId: String,
-    tier: GlassTier,
-    onClick: () -> Unit
-) {
-    val displayName = name?.takeIf { it.isNotBlank() } ?: "X Account"
-    val handle = username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "ID $userId"
-    val initial = (name ?: username ?: "X").trim().firstOrNull()?.uppercaseChar()?.toString() ?: "X"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .glassSurface(tier = tier, shape = RoundedCornerShape(16.dp))
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$displayName, $handle. Open Settings"
-            }
-            .tappable(onClick = onClick)
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                initial,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                displayName,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                handle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                "𝕏",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                )
-            )
-            Icon(
-                imageVector = Icons.Filled.Settings,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                modifier = Modifier.size(16.dp)
             )
         }
     }

@@ -429,6 +429,7 @@ struct CurioChatView: View {
                 .disabled(viewModel.isChatLoading)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
+                .padding(.leading, 6)
                 .accessibilityIdentifier("chatbot_text_input")
 
                 Button {

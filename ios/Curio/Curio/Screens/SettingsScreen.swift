@@ -75,6 +75,12 @@ struct SettingsView: View {
     let onOpenMaintenance: () -> Void
     /// Shared library view model.
     @Bindable var viewModel: BookmarkViewModel
+    /// Connected X account display name (optional fallback from auth session).
+    var accountName: String? = nil
+    /// Connected X account handle without leading `@` (optional fallback from auth session).
+    var accountUsername: String? = nil
+    /// Connected X numeric user id (optional fallback from auth session).
+    var accountUserId: String = ""
 
     @Environment(\.curioColors) private var colors
 
@@ -235,15 +241,41 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CurioSectionHeader(title: "X Live Session Control")
 
-                // Authenticated row + LOG OUT pill.
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Authenticated with PKCE")
+                // Connected X account identity + LOG OUT pill.
+                let trimmedName = accountName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedUsername = accountUsername?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayName = (trimmedName?.isEmpty == false ? trimmedName! : "Signed in with X")
+                let displayHandle: String = {
+                    if let handle = trimmedUsername, !handle.isEmpty { return "@\(handle)" }
+                    if !accountUserId.isEmpty { return "ID \(accountUserId)" }
+                    return "Locally encrypted security token handles active"
+                }()
+                let initial: String = {
+                    let source = (trimmedName?.isEmpty == false ? trimmedName : trimmedUsername) ?? "X"
+                    return source.first.map { String($0).uppercased() } ?? "X"
+                }()
+
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        Circle().fill(colors.primary.opacity(0.15))
+                        Text(initial)
+                            .curioText(CurioFont.bodyLarge.with(weight: .black, tracking: 0))
+                            .foregroundStyle(colors.primary)
+                    }
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName)
                             .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
-                        Text("Locally encrypted security token handles active")
-                            .curioText(CurioFont.labelSmall)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(displayHandle)
+                            .curioText(CurioFont.captionBold.with(weight: .semibold))
                             .foregroundStyle(colors.onSurface.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 

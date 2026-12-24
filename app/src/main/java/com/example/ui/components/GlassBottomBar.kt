@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -47,6 +48,8 @@ data class GlassNavigationItem(
 
 /**
  * Bottom Nav bar finished in liquid glass styling, responsive to standard GlassTiers.
+ * Uses stacked icon-above-label tabs with persistent labels so all four destinations
+ * remain legible and fit comfortably on narrow (360dp) screens.
  */
 @Composable
 fun GlassBottomBar(
@@ -68,10 +71,12 @@ fun GlassBottomBar(
                 tint = tintColor,
                 borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
             )
-            .height(72.dp)
+            .height(68.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -81,7 +86,7 @@ fun GlassBottomBar(
                 val contentColor = if (isSelected) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 }
 
                 CurioSelectableChip(
@@ -106,17 +111,17 @@ fun GlassBottomBar(
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                         modifier = Modifier
                             .bounceScale(isSelected, activeScale = 1.04f)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
-                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else androidx.compose.ui.graphics.Color.Transparent
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
                             )
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = contentColor,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                         Text(
                             text = item.label,
