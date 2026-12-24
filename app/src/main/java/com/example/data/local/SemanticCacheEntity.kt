@@ -87,6 +87,9 @@ interface SemanticCacheDao {
     @Query("DELETE FROM semantic_cache WHERE expiresAt <= :now")
     suspend fun deleteExpired(now: Long)
 
+    @Query("DELETE FROM semantic_cache WHERE userId = :userId")
+    suspend fun clearForUser(userId: String)
+
     @Query("SELECT COUNT(*) FROM semantic_cache WHERE userId = :userId")
     suspend fun count(userId: String): Int
 

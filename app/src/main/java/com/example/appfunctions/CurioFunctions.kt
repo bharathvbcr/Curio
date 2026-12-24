@@ -157,8 +157,8 @@ class CurioFunctions(
         appFunctionContext: AppFunctionContext,
         bookmarkId: String,
     ): BookmarkDetail? = withContext(Dispatchers.IO) {
-        requireUserId()
-        bookmarkRepository.getBookmarkById(bookmarkId)?.toDetail()
+        val userId = requireUserId()
+        bookmarkRepository.getBookmarkById(bookmarkId, userId)?.toDetail()
     }
 
     /**
@@ -178,9 +178,11 @@ class CurioFunctions(
         note: String,
     ): BookmarkSummary? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val stored = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
-        bookmarkRepository.updateNotes(bookmarkId, note.takeIf { it.isNotBlank() })
-        stored.copy(notes = note.takeIf { it.isNotBlank() }).toSummary()
+        val userId = requireUserId()
+        val stored = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
+        val cleaned = note.takeIf { it.isNotBlank() }
+        bookmarkRepository.updateNotes(bookmarkId, userId, cleaned)
+        stored.copy(notes = cleaned).toSummary()
     }
 
     /**
@@ -200,8 +202,9 @@ class CurioFunctions(
         favorite: Boolean = true,
     ): BookmarkSummary? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val stored = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
-        bookmarkRepository.setFavorite(bookmarkId, favorite)
+        val userId = requireUserId()
+        val stored = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
+        bookmarkRepository.setFavorite(bookmarkId, userId, favorite)
         stored.copy(isFavorite = favorite).toSummary()
     }
 
@@ -221,7 +224,8 @@ class CurioFunctions(
         appFunctionContext: AppFunctionContext,
         bookmarkId: String,
     ): String? = withContext(Dispatchers.IO) {
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
+        val userId = requireUserId()
+        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         BibtexExporter.toBibtex(bookmark)
     }
 
@@ -255,8 +259,9 @@ class CurioFunctions(
         remindInMinutes: Int? = null,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
+        val userId = requireUserId()
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
+        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val url = bookmark.bestUrl()
             ?: return@withContext ChronosHandoffResult(false, "This bookmark has no link to read later.", null)
         val reminderAt = remindInMinutes
@@ -295,8 +300,9 @@ class CurioFunctions(
         bookmarkId: String,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
+        val userId = requireUserId()
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
+        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val text = listOfNotNull(bookmark.bestTitle(), bookmark.bestUrl() ?: bookmark.text)
             .distinct()
             .joinToString("\n")
@@ -324,8 +330,9 @@ class CurioFunctions(
         title: String? = null,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
+        val userId = requireUserId()
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId) ?: return@withContext null
+        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val taskTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: bookmark.bestTitle()
             ?: bookmark.text.take(80)

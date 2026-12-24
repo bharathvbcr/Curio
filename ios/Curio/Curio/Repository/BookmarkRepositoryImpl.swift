@@ -52,6 +52,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// can resume. Actor isolation replaces the Kotlin `ConcurrentHashMap<String, String>`.
     private var cursors: [String: String] = [:]
 
+    /// Per-user logout generation counter. Bumped by `clearUserData(userId:)` so any in-flight
+    /// `syncBookmarks` call that resumes after a network await aborts before writing back to disk.
+    private var userEpochs: [String: UInt64] = [:]
+
     /// Lock guarding the two subject caches. The flow getters are `nonisolated` (a
     /// `CurrentValueSubject`/`AnyPublisher` is not `Sendable` and so cannot cross the actor boundary,
     /// which a non-`nonisolated` requirement would force), so the caches live outside actor isolation
@@ -140,6 +144,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         await store.getBookmarkById(id: id)
     }
 
+    func getBookmarkById(id: String, userId: String) async -> Bookmark? {
+        await store.getBookmarkById(id: id, userId: userId)
+    }
+
     /// Searches across text/title/summary/OCR for `userId`. Blank query ⇒ all bookmarks newest-first
     /// (the store treats blank as "all", matching the Kotlin `if (query.isBlank()) getBookmarks else
     /// search`). Plain `suspend` (no `Result`) ⇒ `async` (no throws).
@@ -158,6 +166,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// 3-phase X sync. Throws `RateLimitError` on 429 (the only typed failure surfaced here). The
     /// Kotlin `Result<Unit>` collapses to `async throws` (no return) per CONVENTIONS §3.
     func syncBookmarks(userId: String, fetchNextPage: Bool) async throws {
+        let syncEpoch = userEpochs[userId, default: 0]
         var firebaseSyncSuccess = false
         var xSyncSuccess = false
         var lastError: Error?
@@ -175,6 +184,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let cloudBookmarks: [Bookmark]? = try await withTimeout(Const.firebaseTimeoutMs) {
             await self.firebaseSyncManager.pullBookmarks(userId: userId)
         }
+        guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
         if cloudBookmarks == nil {
             Self.logger.warning("Firebase pull timed out after \(Const.firebaseTimeoutMs)ms; continuing with X sync")
         } else if let cloud = cloudBookmarks, !cloud.isEmpty {
@@ -188,6 +198,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                 guard let existing = existingMap[fresh.id] else { return fresh }
                 return mergeCloudPull(fresh: fresh, existing: existing, userId: userId)
             }
+            guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
             await store.insertBookmarks(merged)
         }
         firebaseSyncSuccess = true
@@ -288,6 +299,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
                         }
                         // Persist each page as it arrives so partial progress survives a later
                         // rate-limit or network error mid-pagination.
+                        guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
                         if !merged.isEmpty { await store.insertBookmarks(merged) }
                         totalFetched += merged.count
                         pagesFetched += 1
@@ -297,6 +309,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
                     // Save the cursor if we stopped at the page cap so a follow-up sync can resume;
                     // clear it once we've reached the end.
+                    guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
                     if let token = paginationToken {
                         cursors[userId] = token
                     } else {
@@ -334,6 +347,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         //    (non-throwing) `pushBookmarks` cannot throw, so the Kotlin try/catch collapses to a plain
         //    sequence here — a cooperative cancellation surfaces through the `await`s. The `withTimeout`
         //    bound returns `nil` on timeout (swallowed, matching `withTimeoutOrNull`).
+        guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
         let local = await store.getBookmarksByUserDirect(userId: userId)
         if !local.isEmpty {
             _ = try await withTimeout(Const.firebaseTimeoutMs) {
@@ -343,6 +357,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         }
 
         // Re-emit the merged library after a sync so subscribers refresh.
+        guard await isSyncStillActive(userId: userId, epoch: syncEpoch) else { return }
         notifyChange(userId: userId)
 
         // Result resolution (X-authoritative precedence).
@@ -362,6 +377,25 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         await store.clearBookmarks(userId: userId)
         cursors.removeValue(forKey: userId)
         notifyChange(userId: userId)
+    }
+
+    /// Cancels in-flight sync/cloud-mirror work and wipes all local bookmarks, spaces, and
+    /// pagination cursors for `userId`. Unlike `close()`, keeps the repository usable for a
+    /// subsequent sign-in in the same process.
+    func clearUserData(userId: String) async {
+        userEpochs[userId, default: 0] &+= 1
+        for task in backgroundTasks.values { task.cancel() }
+        backgroundTasks.removeAll()
+        await store.clearBookmarks(userId: userId)
+        await spaceStore.clearSpaces(userId: userId)
+        cursors.removeValue(forKey: userId)
+        notifyChange(userId: userId)
+        notifySpaceChange(userId: userId)
+    }
+
+    private func isSyncStillActive(userId: String, epoch: UInt64) async -> Bool {
+        guard !Task.isCancelled, userEpochs[userId, default: 0] == epoch else { return false }
+        return await tokenStore.getUserId() == userId
     }
 
     // MARK: - Analysis / OCR
@@ -569,6 +603,14 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         notifyChange(forBookmarkId: id)
     }
 
+    func setFavorite(id: String, userId: String, isFavorite: Bool) async {
+        let updated = await store.updateFavorite(id: id, userId: userId, isFavorite: isFavorite)
+        if updated {
+            mirrorToCloud(id, expectedUserId: userId)
+            notifyChange(userId: userId)
+        }
+    }
+
     func setSavedForLater(id: String, isSavedForLater: Bool) async {
         await store.updateSavedForLater(id: id, isSavedForLater: isSavedForLater)
         mirrorToCloud(id)
@@ -583,6 +625,15 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
         await store.updateNotes(id: id, notes: normalized)
         notifyChange(forBookmarkId: id)
+    }
+
+    func updateNotes(id: String, userId: String, notes: String?) async {
+        let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        let updated = await store.updateNotes(id: id, userId: userId, notes: normalized)
+        if updated {
+            notifyChange(userId: userId)
+        }
     }
 
     // MARK: - Spaces
@@ -854,11 +905,18 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     /// Fire-and-forget cloud mirror for a single bookmark id. Port of Kotlin `mirrorToCloud`. Spawns
     /// a detached, tracked task (no-op after `close()`).
-    private func mirrorToCloud(_ id: String) {
-        spawnBackground { [store, firebaseSyncManager] in
-            if let b = await store.getBookmarkById(id: id) {
-                await firebaseSyncManager.pushBookmark(userId: b.userId, bookmark: b)
+    private func mirrorToCloud(_ id: String, expectedUserId: String? = nil) {
+        spawnBackground { [store, firebaseSyncManager, tokenStore] in
+            guard !Task.isCancelled else { return }
+            let bookmark: Bookmark?
+            if let expectedUserId {
+                bookmark = await store.getBookmarkById(id: id, userId: expectedUserId)
+            } else {
+                bookmark = await store.getBookmarkById(id: id)
             }
+            guard let b = bookmark, !Task.isCancelled else { return }
+            guard await tokenStore.getUserId() == b.userId else { return }
+            await firebaseSyncManager.pushBookmark(userId: b.userId, bookmark: b)
         }
     }
 

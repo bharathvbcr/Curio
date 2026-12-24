@@ -66,6 +66,16 @@ actor SpaceStore {
         try? modelContext.save()
     }
 
+    /// `DELETE FROM spaces WHERE userId = ?`.
+    func clearSpaces(userId: String) {
+        let descriptor = FetchDescriptor<SpaceModel>(
+            predicate: #Predicate { $0.userId == userId }
+        )
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        for row in rows { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+
     /// `SELECT * FROM spaces WHERE id = ?`.
     func getSpaceById(id: String) -> Space? {
         firstModel(id: id)?.toDomain()

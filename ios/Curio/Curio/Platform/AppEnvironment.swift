@@ -86,7 +86,19 @@ final class AppEnvironment {
     /// (`AuthRepositoryImpl(xAuthApi, tokenStore)`). Stored behind the `AuthRepository` protocol
     /// (Koin `single<AuthRepository>`).
     @ObservationIgnored lazy var authRepository: AuthRepository =
-        AuthRepositoryImpl(api: xAuthApi, tokenStore: tokenStore)
+        AuthRepositoryImpl(
+            api: xAuthApi,
+            tokenStore: tokenStore,
+            onLogoutCleanup: { [weak self] userId in
+                guard let self else { return }
+                let (repo, cacheStore, cards) = await MainActor.run {
+                    (self.bookmarkRepository, self.semanticCacheStore, self.researchCardStore)
+                }
+                await repo.clearUserData(userId: userId)
+                await cacheStore.clearForUser(userId: userId)
+                await cards.deleteAll(forUser: userId)
+            }
+        )
 
     /// Stateless login pass-through. Port of `AppContainer.loginUseCase`.
     @ObservationIgnored lazy var loginUseCase: LoginUseCase =
@@ -300,13 +312,19 @@ final class AppEnvironment {
             authApi: xAuthApi
         )
 
-    /// Agent tools over the same repository the screens use. Read tools do not require the Mac
-    /// agent-access switch; the socket listener checks that switch before it calls this API.
-    func makeLibraryAgentAPI() -> LibraryAgentAPI {
+    /// File-backed store for saved agent research cards, shared between `makeLibraryAgentAPI()` and
+    /// logout cleanup so signed-out users' saved cards are wiped from disk.
+    @ObservationIgnored lazy var researchCardStore: ResearchCardFileStore = {
         let support = (try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )) ?? FileManager.default.temporaryDirectory
-        let cards = ResearchCardFileStore(directory: support.appendingPathComponent("research-cards", isDirectory: true))
+        return ResearchCardFileStore(directory: support.appendingPathComponent("research-cards", isDirectory: true))
+    }()
+
+    /// Agent tools over the same repository the screens use. Read tools do not require the Mac
+    /// agent-access switch; the socket listener checks that switch before it calls this API.
+    func makeLibraryAgentAPI() -> LibraryAgentAPI {
+        let cards = researchCardStore
         let store = tokenStore
         let writes: @Sendable () async -> Bool = {
             #if os(macOS)

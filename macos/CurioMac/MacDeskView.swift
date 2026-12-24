@@ -32,6 +32,7 @@ struct MacDeskView: View {
     @State private var showingNewBookmark = false
     @State private var pendingDeletion: [Bookmark] = []
     @State private var spaceToDelete: Space?
+    @State private var showSignOutConfirm = false
 
     private var sort: DeskSort { DeskSort(rawValue: sortRaw) ?? .newest }
 
@@ -168,6 +169,18 @@ struct MacDeskView: View {
         } message: { space in
             Text("“\(space.name)” will be deleted. Its bookmarks become unfiled.")
         }
+        .confirmationDialog(
+            "Sign out?",
+            isPresented: $showSignOutConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Sign Out", role: .destructive) {
+                signOut()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Signing out removes local bookmarks, spaces, saved research cards, personal notes, and any unsynced manual bookmarks from this Mac. Your bookmarks on X will re-sync when you sign back in, and your API keys and appearance preferences will be kept.")
+        }
     }
 
     private var launching: some View {
@@ -275,7 +288,7 @@ struct MacDeskView: View {
             },
             newSpace: { spaceEditor = .new },
             research: { Task { await research() } },
-            signOut: { signOut() }
+            signOut: { showSignOutConfirm = true }
         )
     }
 
@@ -341,7 +354,7 @@ struct MacDeskView: View {
             Menu {
                 Text(accountLabel)
                 Divider()
-                Button("Sign Out", role: .destructive) { signOut() }
+                Button("Sign Out", role: .destructive) { showSignOutConfirm = true }
                     .accessibilityIdentifier("mac_sign_out_button")
             } label: {
                 Label(accountLabel, systemImage: "person.crop.circle")
@@ -1070,13 +1083,6 @@ struct MacDeskView: View {
     }
 
     private func signOut() {
-        if let bookmark = selected, MacDeskLibrary.notesChanged(draft: notesDraft, saved: bookmark.notes) {
-            let pending = notesDraft
-            let id = bookmark.id
-            let repository = environment.bookmarkRepository
-            let trimmed = pending.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task { await repository.updateNotes(id: id, notes: trimmed.isEmpty ? nil : trimmed) }
-        }
         epoch += 1
         isSyncing = false
         isResearching = false

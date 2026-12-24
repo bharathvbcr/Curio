@@ -37,6 +37,7 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
     private let api: XAuthApi
     private let tokenStore: TokenStore
     private let webAuth: WebAuthSession?
+    private let onLogoutCleanup: (@Sendable (String) async -> Void)?
 
     /// Backing session subject (initial `.signedOut`). `CurrentValueSubject` is thread-safe for
     /// `value` reads and `send`, so it is the actor-free analogue of `MutableStateFlow`.
@@ -55,10 +56,16 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
     ///   - webAuth: present for completeness/DI; the browser handoff itself is driven by the
     ///     presentation layer (`AuthViewModel` + `WebAuthSession`), mirroring how Android launched
     ///     the Custom Tab from the UI. Unused by the repository's own flow.
-    init(api: XAuthApi, tokenStore: TokenStore, webAuth: WebAuthSession? = nil) {
+    init(
+        api: XAuthApi,
+        tokenStore: TokenStore,
+        webAuth: WebAuthSession? = nil,
+        onLogoutCleanup: (@Sendable (String) async -> Void)? = nil
+    ) {
         self.api = api
         self.tokenStore = tokenStore
         self.webAuth = webAuth
+        self.onLogoutCleanup = onLogoutCleanup
         startBootRestore()
     }
 
@@ -175,10 +182,14 @@ final class AuthRepositoryImpl: AuthRepository, @unchecked Sendable {
         await tokenStore.getUserId()
     }
 
-    /// Purges credentials and publishes `.signedOut`. Plain `async` (no throws).
+    /// Purges credentials and local user data, then publishes `.signedOut`. Plain `async` (no throws).
     func logout() async {
         sessionEpoch.bump()
+        let outgoingUserId = await tokenStore.getUserId()
         await tokenStore.clear()
+        if let outgoingUserId, let onLogoutCleanup {
+            await onLogoutCleanup(outgoingUserId)
+        }
         authStateSubject.send(.signedOut)
     }
 }

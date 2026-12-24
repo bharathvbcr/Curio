@@ -21,7 +21,11 @@ import com.example.domain.model.SourceType
 import com.example.domain.repo.BookmarkRepository
 import com.example.domain.repo.EmbeddingInvalidationSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -33,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CopyOnWriteArraySet
 
 // bug-24: was Int — overflows post-2038 (2^31 = Jan 19 2038). Unix reset timestamps
 // returned by the X API are seconds-since-epoch, so Long is required.
@@ -62,6 +67,8 @@ class BookmarkRepositoryImpl(
         embeddingInvalidationListeners.forEach { it() }
     }
 
+    private val activeSyncJobs = ConcurrentHashMap<String, CopyOnWriteArraySet<Job>>()
+
     // Serializes token refresh. X rotates the refresh token on every use, so two concurrent
     // 401s must not both call refresh with the same (now single-use) token — the loser would
     // invalidate the session. Holders re-check the stored token under the lock.
@@ -75,13 +82,18 @@ class BookmarkRepositoryImpl(
     private val mirrorScope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
 
     /** Fire-and-forget cloud mirror for a single bookmark id. */
-    private fun mirrorToCloud(id: String) {
+    private fun mirrorToCloud(id: String, expectedUserId: String? = null) {
         // Bounded like every other Firestore call: a hung backend must not leak a parked
         // coroutine per local write (the mock backend can hang indefinitely on .set()).
         mirrorScope.launch {
             try {
                 withTimeoutOrNull(FIREBASE_TIMEOUT_MS) {
-                    dao.getBookmarkById(id)?.let { firebaseSyncManager.pushBookmark(it.userId, it.toDomain()) }
+                    val entity = if (expectedUserId != null) {
+                        dao.getBookmarkByIdForUser(id, expectedUserId)
+                    } else {
+                        dao.getBookmarkById(id)
+                    }
+                    entity?.let { firebaseSyncManager.pushBookmark(it.userId, it.toDomain()) }
                 } ?: Log.w("BookmarkRepo", "Cloud mirror timed out for $id")
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -224,6 +236,10 @@ class BookmarkRepositoryImpl(
         dao.getBookmarkById(id)?.toDomain()
     }
 
+    override suspend fun getBookmarkById(id: String, userId: String): Bookmark? = withContext(Dispatchers.IO) {
+        dao.getBookmarkByIdForUser(id, userId)?.toDomain()
+    }
+
     override suspend fun searchBookmarks(userId: String, query: String): List<Bookmark> =
         withContext(Dispatchers.IO) {
             val entities = if (query.isBlank()) {
@@ -241,6 +257,10 @@ class BookmarkRepositoryImpl(
 
     override suspend fun syncBookmarks(userId: String, fetchNextPage: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
+            val syncJob = currentCoroutineContext()[Job]
+            val userJobs = activeSyncJobs.computeIfAbsent(userId) { CopyOnWriteArraySet() }
+            if (syncJob != null) userJobs.add(syncJob)
+            try {
             var firebaseSyncSuccess = false
             var xSyncSuccess = false
             var lastError: Exception? = null
@@ -278,6 +298,8 @@ class BookmarkRepositoryImpl(
                         .flatMap { dao.getBookmarksByIds(it) }
                         .associateBy { it.id }
                     val merged = mergeCloudPull(existingMap, freshEntities, cloudPull.updatedAtById)
+                    currentCoroutineContext().ensureActive()
+                    if (tokenStore.getUserId() != userId) return@withContext Result.success(Unit)
                     if (merged.isNotEmpty()) dao.insertBookmarks(merged)
                 }
                 firebaseSyncSuccess = true
@@ -381,6 +403,8 @@ class BookmarkRepositoryImpl(
                             }
                             // Persist each page as it arrives so partial progress survives a
                             // later rate-limit or network error mid-pagination.
+                            currentCoroutineContext().ensureActive()
+                            if (tokenStore.getUserId() != userId) return@withContext Result.success(Unit)
                             if (merged.isNotEmpty()) dao.insertBookmarks(merged)
                             totalFetched += merged.size
                             pagesFetched++
@@ -427,6 +451,8 @@ class BookmarkRepositoryImpl(
 
             // 3. Firebase push (bounded for the same reason as the pull)
             try {
+                currentCoroutineContext().ensureActive()
+                if (tokenStore.getUserId() != userId) return@withContext Result.success(Unit)
                 val local = dao.getBookmarksByUserDirect(userId)
                 if (local.isNotEmpty()) withTimeoutOrNull(FIREBASE_TIMEOUT_MS) {
                     firebaseSyncManager.pushBookmarks(userId, local.map { it.toDomain() })
@@ -443,10 +469,25 @@ class BookmarkRepositoryImpl(
                 firebaseSyncSuccess -> Result.success(Unit)
                 else -> Result.failure(lastError ?: Exception("Sync failed"))
             }
+            } finally {
+                if (syncJob != null) userJobs.remove(syncJob)
+            }
         }
 
     override suspend fun clearAll(userId: String) = withContext(Dispatchers.IO) {
         dao.clearBookmarks(userId)
+        cursors.remove(userId)
+        notifyEmbeddingsInvalidated()
+        Unit
+    }
+
+    override suspend fun clearLocalUserData(userId: String) = withContext(Dispatchers.IO) {
+        // Cancel in-flight sync and cloud-mirror coroutines before purging local tables
+        // so background writes cannot re-insert rows after logout.
+        activeSyncJobs.remove(userId)?.forEach { it.cancel() }
+        mirrorScope.coroutineContext.cancelChildren()
+        dao.clearBookmarks(userId)
+        spaceDao.clearSpaces(userId)
         cursors.remove(userId)
         notifyEmbeddingsInvalidated()
         Unit
@@ -635,6 +676,13 @@ class BookmarkRepositoryImpl(
         Unit
     }
 
+    override suspend fun setFavorite(id: String, userId: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        if (dao.updateFavoriteForUser(id, userId, isFavorite) > 0) {
+            mirrorToCloud(id, userId)
+        }
+        Unit
+    }
+
     override suspend fun setSavedForLater(id: String, isSavedForLater: Boolean) = withContext(Dispatchers.IO) {
         dao.updateSavedForLater(id, isSavedForLater)
         mirrorToCloud(id)
@@ -645,6 +693,11 @@ class BookmarkRepositoryImpl(
         // Blank in → cleared (null) so an empty editor removes the note rather than storing "".
         dao.updateNotes(id, notes?.trim()?.takeIf { it.isNotEmpty() })
         // Local-only annotation — intentionally not mirrored to the cloud.
+        Unit
+    }
+
+    override suspend fun updateNotes(id: String, userId: String, notes: String?) = withContext(Dispatchers.IO) {
+        dao.updateNotesForUser(id, userId, notes?.trim()?.takeIf { it.isNotEmpty() })
         Unit
     }
 
