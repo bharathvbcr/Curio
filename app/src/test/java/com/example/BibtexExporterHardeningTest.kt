@@ -80,4 +80,109 @@ class BibtexExporterHardeningTest {
         assertEquals(2, keys.size)
         assertEquals("duplicate BibTeX keys: $keys", keys.size, keys.toSet().size)
     }
+
+    @Test
+    fun `doi bibtex escapes authors doi url and normalizes newlines`() {
+        val bm = Bookmark(
+            id = "d1",
+            text = "body",
+            createdAt = 1_700_000_000_000L,
+            userId = "u1",
+            sourceType = SourceType.DOI,
+            sourceId = "10.1000/test}, custom = {DOI_MARKER",
+            sourceTitle = "Normal\r\nTitle",
+            sourceAuthors = "Alice}\\marker{INJECTED_AUTHOR, Bob_Smith",
+            sourceAbstract = "Line 1\nLine 2",
+            sourceExtra = """{"published":"2024-01-15"}"""
+        )
+        val bib = BibtexExporter.toBibtex(bm)!!
+        assertFalse(bib.contains("author  = {Alice}\\marker{INJECTED_AUTHOR}"))
+        assertFalse(bib.contains("doi     = {10.1000/test}, custom = {DOI_MARKER}"))
+        assertTrue(bib.contains("title   = {Normal Title},"))
+        assertTrue(bib.contains("author  = {Alice\\}\\textbackslash{}marker\\{INJECTED\\_AUTHOR and Bob\\_Smith},"))
+        assertTrue(bib.contains("doi     = {10.1000/test\\}, custom = \\{DOI\\_MARKER},"))
+        assertTrue(bib.contains("abstract= {Line 1 Line 2},"))
+        assertTrue(bib.contains("url     = {https://doi.org/10.1000/test\\}, custom = \\{DOI\\_MARKER}"))
+    }
+
+    @Test
+    fun `arxiv bibtex escapes id authors primaryClass doi and url`() {
+        val bm = Bookmark(
+            id = "a1",
+            text = "body",
+            createdAt = 1_700_000_000_000L,
+            userId = "u1",
+            sourceType = SourceType.ARXIV,
+            sourceId = "2401.00001}\\cmd{ID",
+            sourceTitle = "Paper\nTitle",
+            sourceAuthors = "Ada\\Lovelace, Grace {Hopper}",
+            sourceAbstract = "First\r\nSecond",
+            sourceExtra = """{"published":"2024-01-15","categories":["cs.LG}\\cat{X"],"doi":"10.1000/a}\\d{B"}"""
+        )
+        val bib = BibtexExporter.toBibtex(bm)!!
+        assertTrue(bib.contains("title         = {Paper Title},"))
+        assertTrue(bib.contains("author        = {Ada\\textbackslash{}Lovelace and Grace \\{Hopper\\}},"))
+        assertTrue(bib.contains("journal       = {arXiv preprint arXiv:2401.00001\\}\\textbackslash{}cmd\\{ID},"))
+        assertTrue(bib.contains("eprint        = {2401.00001\\}\\textbackslash{}cmd\\{ID},"))
+        assertTrue(bib.contains("primaryClass  = {cs.LG\\}\\textbackslash{}cat\\{X},"))
+        assertTrue(bib.contains("doi           = {10.1000/a\\}\\textbackslash{}d\\{B},"))
+        assertTrue(bib.contains("abstract      = {First Second},"))
+        assertTrue(bib.contains("url           = {https://arxiv.org/abs/2401.00001\\}\\textbackslash{}cmd\\{ID}"))
+    }
+
+    @Test
+    fun `github and huggingface bibtex preserve double title braces while escaping inner braces and url`() {
+        val gh = Bookmark(
+            id = "g1",
+            text = "body",
+            createdAt = 1_700_000_000_000L,
+            userId = "u1",
+            sourceType = SourceType.GITHUB,
+            sourceId = "org/repo}, note = {INJECTED",
+            sourceTitle = "Repo {Core}\\v1",
+            sourceAuthors = "Dev One, Dev {Two}",
+            sourceExtra = """{"published":"2024-05-01"}"""
+        )
+        val ghBib = BibtexExporter.toBibtex(gh)!!
+        assertTrue(ghBib.contains("title  = {{Repo \\{Core\\}\\textbackslash{}v1}},"))
+        assertTrue(ghBib.contains("author = {Dev One and Dev \\{Two\\}},"))
+        assertTrue(ghBib.contains("url    = {https://github.com/org/repo\\}, note = \\{INJECTED},"))
+
+        val hf = gh.copy(
+            id = "h1",
+            sourceType = SourceType.HUGGING_FACE,
+            sourceId = "org/model}\\cmd{X"
+        )
+        val hfBib = BibtexExporter.toBibtex(hf)!!
+        assertTrue(hfBib.contains("title  = {{Repo \\{Core\\}\\textbackslash{}v1}},"))
+        assertTrue(hfBib.contains("url    = {https://huggingface.co/org/model\\}\\textbackslash{}cmd\\{X},"))
+    }
+
+    @Test
+    fun `ris export sanitizes newlines and control chars to prevent tag injection`() {
+        val bm = Bookmark(
+            id = "r1",
+            text = "body",
+            createdAt = 1_700_000_000_000L,
+            userId = "u1",
+            sourceType = SourceType.DOI,
+            sourceId = "10.1000/ris-test\nUR  - https://evil.invalid",
+            sourceTitle = "Paper Title\nUR  - https://example.invalid/marker",
+            sourceAuthors = "Alice\r\nTY  - COMP, Bob\u0007Smith",
+            sourceAbstract = "Abstract line 1\r\nER  - \r\nTY  - JOUR\r\nTI  - Forged Record",
+            sourceExtra = """{"published":"2024-01-15","doi":"10.1000/x\r\nTI  - Forged"}"""
+        )
+        val ris = BibtexExporter.toRis(bm)!!
+        val lines = ris.lines()
+        assertFalse(lines.any { it == "UR  - https://example.invalid/marker" })
+        assertFalse(lines.any { it == "TI  - Forged Record" })
+        assertFalse(lines.any { it == "TI  - Forged" })
+        assertFalse(lines.any { it == "TY  - COMP" })
+        assertEquals(1, lines.count { it.startsWith("TY  - ") })
+        assertEquals(1, lines.count { it.startsWith("TI  - ") })
+        assertEquals(1, lines.count { it.startsWith("UR  - ") })
+        assertEquals(1, lines.count { it.trimEnd() == "ER  -" })
+        assertTrue(lines.contains("AU  - Alice TY  - COMP"))
+        assertTrue(lines.contains("AU  - BobSmith"))
+    }
 }

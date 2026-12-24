@@ -28,15 +28,15 @@ object BibtexExporter {
         return buildString {
             appendLine("@article{${generateKey(bookmark, year)},")
             appendLine("  title   = {${escapeLatex(title)}},")
-            if (authors.isNotEmpty()) appendLine("  author  = {$authors},")
+            if (authors.isNotEmpty()) appendLine("  author  = {${escapeLatex(authors)}},")
             if (container != null) appendLine("  journal = {${escapeLatex(container)}},")
             appendLine("  year    = {$year},")
             if (month != null) appendLine("  month   = {$month},")
-            appendLine("  doi     = {$doi},")
+            appendLine("  doi     = {${escapeLatex(doi)}},")
             if (!bookmark.sourceAbstract.isNullOrBlank()) {
                 appendLine("  abstract= {${escapeLatex(bookmark.sourceAbstract)}},")
             }
-            append("  url     = {https://doi.org/$doi}")
+            append("  url     = {https://doi.org/${escapeLatex(doi)}}")
             append("\n}")
         }
     }
@@ -48,15 +48,21 @@ object BibtexExporter {
         if (bookmark.sourceType == null) return null
         return buildString {
             appendLine(if (paper) "TY  - JOUR" else "TY  - COMP")
-            appendLine("TI  - $title")
-            bookmark.sourceAuthors?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            appendLine("TI  - ${sanitizeRisValue(title)}")
+            bookmark.sourceAuthors?.split(",")?.map { sanitizeRisValue(it) }?.filter { it.isNotEmpty() }
                 ?.forEach { appendLine("AU  - $it") }
-            if (bookmark.sourceType == SourceType.ARXIV) appendLine("T2  - arXiv preprint arXiv:$id")
+            if (bookmark.sourceType == SourceType.ARXIV) {
+                appendLine("T2  - arXiv preprint arXiv:${sanitizeRisValue(id)}")
+            }
             appendLine("PY  - ${extractYear(bookmark)}")
-            extractDoi(bookmark)?.let { appendLine("DO  - $it") }
-            appendLine("UR  - ${sourceUrl(bookmark)}")
+            extractDoi(bookmark)?.let { sanitizeRisValue(it) }?.takeIf { it.isNotEmpty() }
+                ?.let { appendLine("DO  - $it") }
+            appendLine("UR  - ${sanitizeRisValue(sourceUrl(bookmark))}")
             if (!bookmark.sourceAbstract.isNullOrBlank()) {
-                appendLine("N2  - ${bookmark.sourceAbstract.take(500)}")
+                val sanitizedAbstract = sanitizeRisValue(bookmark.sourceAbstract)
+                if (sanitizedAbstract.isNotEmpty()) {
+                    appendLine("N2  - ${sanitizedAbstract.take(500)}")
+                }
             }
             appendLine("ER  - ")
         }
@@ -146,18 +152,18 @@ object BibtexExporter {
         return buildString {
             appendLine("@article{$key,")
             appendLine("  title         = {${escapeLatex(title)}},")
-            if (authors.isNotEmpty()) appendLine("  author        = {$authors},")
-            appendLine("  journal       = {arXiv preprint arXiv:$id},")
+            if (authors.isNotEmpty()) appendLine("  author        = {${escapeLatex(authors)}},")
+            appendLine("  journal       = {arXiv preprint arXiv:${escapeLatex(id)}},")
             appendLine("  year          = {$year},")
             if (month != null) appendLine("  month         = {$month},")
-            appendLine("  eprint        = {$id},")
+            appendLine("  eprint        = {${escapeLatex(id)}},")
             appendLine("  archivePrefix = {arXiv},")
-            if (primaryClass != null) appendLine("  primaryClass  = {$primaryClass},")
-            if (doi != null) appendLine("  doi           = {$doi},")
+            if (primaryClass != null) appendLine("  primaryClass  = {${escapeLatex(primaryClass)}},")
+            if (doi != null) appendLine("  doi           = {${escapeLatex(doi)}},")
             if (!bookmark.sourceAbstract.isNullOrBlank()) {
                 appendLine("  abstract      = {${escapeLatex(bookmark.sourceAbstract)}},")
             }
-            append("  url           = {https://arxiv.org/abs/$id}")
+            append("  url           = {https://arxiv.org/abs/${escapeLatex(id)}}")
             append("\n}")
         }
     }
@@ -174,7 +180,7 @@ object BibtexExporter {
             appendLine("  title  = {{${escapeLatex(title)}}},")
             appendLine("  author = {${escapeLatex(author)}},")
             appendLine("  year   = {$year},")
-            appendLine("  url    = {https://github.com/$id},")
+            appendLine("  url    = {https://github.com/${escapeLatex(id)}},")
             append("  note   = {GitHub repository}")
             append("\n}")
         }
@@ -191,7 +197,7 @@ object BibtexExporter {
             appendLine("  title  = {{${escapeLatex(title)}}},")
             appendLine("  author = {${escapeLatex(author)}},")
             appendLine("  year   = {$year},")
-            appendLine("  url    = {https://huggingface.co/$id},")
+            appendLine("  url    = {https://huggingface.co/${escapeLatex(id)}},")
             append("  note   = {HuggingFace model/dataset}")
             append("\n}")
         }
@@ -264,12 +270,19 @@ object BibtexExporter {
         // contain ONLY control characters, since every printable special is itself rewritten.
         val backslashSentinel = "\u0000\u0001\u0002"
         return text
+            .replace(NEWLINE_REGEX, " ")
             .replace("\\", backslashSentinel)
             .replace("{", "\\{").replace("}", "\\}")
             .replace("&", "\\&").replace("%", "\\%").replace("$", "\\$")
             .replace("#", "\\#").replace("_", "\\_")
             .replace(backslashSentinel, "\\textbackslash{}")
     }
+
+    private fun sanitizeRisValue(value: String): String =
+        value
+            .replace(NEWLINE_REGEX, " ")
+            .replace(CONTROL_CHAR_REGEX, "")
+            .trim()
 
     private fun extractYear(bookmark: Bookmark): String {
         val fromExtra = bookmark.sourceExtra?.let {
@@ -287,6 +300,9 @@ object BibtexExporter {
         cal.timeInMillis = if (epochMs > 1_000_000_000_000L) epochMs else epochMs * 1000
         return cal.get(java.util.Calendar.YEAR).toString()
     }
+
+    private val NEWLINE_REGEX = Regex("[\\r\\n]+")
+    private val CONTROL_CHAR_REGEX = Regex("[\\u0000-\\u001F\\u007F-\\u009F]")
 
     private val MONTHS = listOf(
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
