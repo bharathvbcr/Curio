@@ -19,12 +19,11 @@ import AppIntents
 //     registered once at launch via `AppDependencyManager.shared.add { … }` in `CurioApp.init`.
 //
 // PORTED SEMANTICS (faithful to `CurioFunctions.kt`, CONVENTIONS §9):
-//   - **Signed-in gate** (`requireUserId()`): every function that needs a user reads the current X
-//     userId and throws a `LocalizedError` with the EXACT Android message
-//     ("Not signed in. Open the Curio app and sign in with X to use these functions.") when absent.
-//     `searchBookmarks`/`addBookmark`/`getBookmarkDetail` gate on it (matching current Android);
-//     `addNoteToBookmark`/`toggleFavorite`/`exportCitation` operate on a `bookmarkId` and do NOT
-//     call `requireUserId()` — that distinction is preserved.
+//   - **Signed-in gate** (`requireUserId()`): every intent reads the current X userId and throws a
+//     `LocalizedError` with the EXACT Android message ("Not signed in. Open the Curio app and sign
+//     in with X to use these functions.") when absent, and resolves bookmarks only through
+//     user-scoped `(id, userId)` lookups before reading, mutating, exporting, or forwarding any
+//     bookmark by ID.
 //   - **Agent-write gate** (`requireAgentWritesAllowed`): Android replaced its old caller allowlist
 //     with a user-controlled Settings toggle ("Allow assistants to modify my bookmarks", persisted in
 //     `TokenStore`), because the platform does not expose the calling package to function code. The

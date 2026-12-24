@@ -46,6 +46,9 @@ class FakeBookmarkRepository : BookmarkRepository {
     override suspend fun getBookmarkById(id: String): Bookmark? =
         bookmarksFlow.value.find { it.id == id }
 
+    override suspend fun getBookmarkById(id: String, userId: String): Bookmark? =
+        bookmarksFlow.value.find { it.id == id && it.userId == userId }
+
     override suspend fun searchBookmarks(userId: String, query: String): List<Bookmark> {
         val all = bookmarksFlow.value.sortedByDescending { it.createdAt }
         if (query.isBlank()) return all
@@ -157,6 +160,12 @@ class FakeBookmarkRepository : BookmarkRepository {
         }
     }
 
+    override suspend fun setFavorite(id: String, userId: String, isFavorite: Boolean) {
+        bookmarksFlow.value = bookmarksFlow.value.map {
+            if (it.id == id && it.userId == userId) it.copy(isFavorite = isFavorite) else it
+        }
+    }
+
     override suspend fun setSavedForLater(id: String, isSavedForLater: Boolean) {
         bookmarksFlow.value = bookmarksFlow.value.map {
             if (it.id == id) it.copy(isSavedForLater = isSavedForLater) else it
@@ -166,6 +175,12 @@ class FakeBookmarkRepository : BookmarkRepository {
     override suspend fun updateNotes(id: String, notes: String?) {
         bookmarksFlow.value = bookmarksFlow.value.map {
             if (it.id == id) it.copy(notes = notes?.trim()?.takeIf { n -> n.isNotEmpty() }) else it
+        }
+    }
+
+    override suspend fun updateNotes(id: String, userId: String, notes: String?) {
+        bookmarksFlow.value = bookmarksFlow.value.map {
+            if (it.id == id && it.userId == userId) it.copy(notes = notes?.trim()?.takeIf { n -> n.isNotEmpty() }) else it
         }
     }
 

@@ -333,6 +333,19 @@ struct AgentAPITests {
         )
         #expect(signedOutRead.contains(AgentFailure.notSignedIn.rawValue))
         #expect(!signedOutRead.contains("Secret synthesis"))
+
+        // Legacy saved JSON without userId decodes safely with userId == nil and is never exposed.
+        library.userId = "userA"
+        let legacyJSON = #"{"id":"research_legacy","question":"Legacy?","brief":{"answer":"Old answer","claimBookmarkIds":[],"caveats":"","readingList":[],"citationURLs":[],"tier":"saved"},"createdAt":1}"#
+        let legacyCard = try JSONDecoder().decode(ResearchCard.self, from: Data(legacyJSON.utf8))
+        #expect(legacyCard.userId == nil)
+        library.saved.append(legacyCard)
+        let legacyRead = await api.call(
+            tool: "read_resource",
+            argumentsJSON: #"{"uri":"curio://research/research_legacy"}"#
+        )
+        #expect(legacyRead.contains(AgentFailure.notFound.rawValue))
+        #expect(!legacyRead.contains("Old answer"))
     }
 
     @Test("research card file store wipes outgoing user cards and legacy unowned cards")

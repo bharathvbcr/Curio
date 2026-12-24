@@ -219,4 +219,32 @@ class BookmarkDaoTest {
         assertEquals("full-1", stored.id)
         assertTrue(embedding.contentEquals(stored.embedding))
     }
+
+    @Test
+    fun `user-scoped getBookmarkById, updateFavorite, and updateNotes isolate accounts`() = runTest {
+        dao.insertBookmarks(
+            listOf(
+                entity("b1", text = "user-A bookmark").copy(userId = "user-A", isFavorite = false, notes = "orig"),
+                entity("b2", text = "user-B bookmark").copy(userId = "user-B", isFavorite = false, notes = null)
+            )
+        )
+
+        // Cross-account lookup returns null; owner lookup returns the entity.
+        assertEquals(null, dao.getBookmarkByIdForUser("b1", "user-B"))
+        assertEquals("b1", dao.getBookmarkByIdForUser("b1", "user-A")?.id)
+
+        // Cross-account mutations affect 0 rows and leave user-A's row untouched.
+        assertEquals(0, dao.updateFavoriteForUser("b1", "user-B", true))
+        assertEquals(0, dao.updateNotesForUser("b1", "user-B", "hijacked"))
+        val untouched = dao.getBookmarkByIdForUser("b1", "user-A")!!
+        assertEquals(false, untouched.isFavorite)
+        assertEquals("orig", untouched.notes)
+
+        // Owner mutations succeed.
+        assertEquals(1, dao.updateFavoriteForUser("b1", "user-A", true))
+        assertEquals(1, dao.updateNotesForUser("b1", "user-A", "updated"))
+        val updated = dao.getBookmarkByIdForUser("b1", "user-A")!!
+        assertEquals(true, updated.isFavorite)
+        assertEquals("updated", updated.notes)
+    }
 }

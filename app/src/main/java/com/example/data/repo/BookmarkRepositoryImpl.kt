@@ -697,7 +697,9 @@ class BookmarkRepositoryImpl(
     }
 
     override suspend fun updateNotes(id: String, userId: String, notes: String?) = withContext(Dispatchers.IO) {
+        // Blank in → cleared (null) so an empty editor removes the note rather than storing "".
         dao.updateNotesForUser(id, userId, notes?.trim()?.takeIf { it.isNotEmpty() })
+        // Local-only annotation — intentionally not mirrored to the cloud.
         Unit
     }
 
