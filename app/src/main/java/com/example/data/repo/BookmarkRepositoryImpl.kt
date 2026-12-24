@@ -7,7 +7,6 @@ import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.BuildConfig
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
-import com.example.data.local.BookmarkRecord
 import com.example.data.local.SpaceDao
 import com.example.data.local.SpaceEntity
 import com.example.domain.model.CategorySpaces
@@ -164,7 +163,7 @@ class BookmarkRepositoryImpl(
          *   exceeds the local trigger-maintained stamp), the cloud side wins — except that
          *   [pick] never lets a blank winner erase real content. Otherwise the local side
          *   wins with gaps filled from the cloud.
-         * - embedding/spaceId/notes are local-only and always preserved.
+         * - spaceId/notes are local-only and always preserved (embeddings live in `bookmark_embeddings`).
          * - The merged row carries the newer of the two stamps.
          */
         internal fun mergeCloudPull(
@@ -208,7 +207,6 @@ class BookmarkRepositoryImpl(
                     deepSummary = pick(winner.deepSummary, loser.deepSummary),
                     isDeepAnalyzed = existing.isDeepAnalyzed || cloud.isDeepAnalyzed,
                     referenceCount = maxOf(existing.referenceCount, cloud.referenceCount),
-                    embedding = existing.embedding,
                     isFavorite = existing.isFavorite,
                     isSavedForLater = existing.isSavedForLater,
                     spaceId = existing.spaceId,
@@ -376,7 +374,6 @@ class BookmarkRepositoryImpl(
                                         sourceAbstract = existing.sourceAbstract, sourceExtra = existing.sourceExtra,
                                         referenceCount = existing.referenceCount, entities = existing.entities,
                                         isDeepAnalyzed = existing.isDeepAnalyzed, deepSummary = existing.deepSummary,
-                                        embedding = existing.embedding,
                                         isFavorite = existing.isFavorite, isSavedForLater = existing.isSavedForLater,
                                         spaceId = existing.spaceId, notes = existing.notes
                                     )
@@ -824,7 +821,7 @@ class BookmarkRepositoryImpl(
             val takenNames = spaceDao.getSpacesDirect(userId).map { it.name.lowercase() }.toMutableSet()
             plan.clusters.forEachIndexed { index, cluster ->
                 val members = cluster.bookmarkIds.chunked(SQLITE_IN_CHUNK)
-                    .flatMap { dao.getBookmarkRecordsByIds(it) }
+                    .flatMap { dao.getBookmarksByIds(it) }
                     .map { it.toDomain() }
                 val name = deriveClusterName(members, takenNames, index)
                 takenNames += name.lowercase()
@@ -1036,25 +1033,6 @@ class BookmarkRepositoryImpl(
         )
     }
 
-    private fun BookmarkRecord.toDomain(): Bookmark {
-        val tagList = com.example.data.local.TagCodec.decode(tags)
-        val srcType = sourceType?.let { runCatching { SourceType.valueOf(it) }.getOrNull() }
-        return Bookmark(
-            id = id, text = text, createdAt = createdAt, userId = userId,
-            title = title, url = url, summary = summary, tags = tagList,
-            category = category, imageUrl = imageUrl, ocrText = ocrText,
-            isOcrScheduled = isOcrScheduled, isAnalyzed = isAnalyzed,
-            sourceType = srcType, sourceId = sourceId,
-            sourceTitle = sourceTitle, sourceAuthors = sourceAuthors,
-            sourceAbstract = sourceAbstract, sourceExtra = sourceExtra,
-            referenceCount = referenceCount, entities = entities,
-            isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
-            isFavorite = isFavorite, isSavedForLater = isSavedForLater,
-            authorName = authorName, authorUsername = authorUsername,
-            imageAltText = imageAltText, spaceId = spaceId?.takeIf { it.isNotBlank() }, notes = notes
-        )
-    }
-
     /** Inverse of [toDomain] — used by [restoreBookmarks] to re-insert a full row after an Undo. */
     private fun Bookmark.toEntity(): BookmarkEntity = BookmarkEntity(
         id = id, text = text, createdAt = createdAt, userId = userId,
@@ -1067,7 +1045,6 @@ class BookmarkRepositoryImpl(
         sourceAbstract = sourceAbstract, sourceExtra = sourceExtra,
         referenceCount = referenceCount, entities = entities,
         isDeepAnalyzed = isDeepAnalyzed, deepSummary = deepSummary,
-        embedding = null,
         isFavorite = isFavorite, isSavedForLater = isSavedForLater,
         authorName = authorName, authorUsername = authorUsername,
         imageAltText = imageAltText, spaceId = spaceId, notes = notes

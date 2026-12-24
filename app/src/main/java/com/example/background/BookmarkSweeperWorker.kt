@@ -42,23 +42,21 @@ class BookmarkSweeperWorker(
         return try {
             Log.d(TAG, "Background link-validation sweep started…")
 
-            // Bound the work: only (id, url) rows with a non-empty URL, capped in SQL per cycle.
-            val toCheck = db.bookmarkDao().getBookmarkUrls(MAX_CHECKS_PER_CYCLE)
-                .filter { it.url.isNotBlank() }
+            // Bound the work: select only (id, url) for non-blank URLs, capped in SQL per cycle.
+            val toCheck = db.bookmarkDao().getBookmarkUrlsForSweep(MAX_CHECKS_PER_CYCLE)
 
             // Surface the sweep in Curio's single live activity (no-op when nothing to check).
             val activity = appContainer.curioActivityController
             if (toCheck.isNotEmpty()) activity.taskStarted(CurioTask.SWEEP)
             try {
-                for ((index, row) in toCheck.withIndex()) {
+                for ((index, item) in toCheck.withIndex()) {
                     if (isStopped) break
                     activity.taskProgress(CurioTask.SWEEP, index, toCheck.size)
-                    val url = row.url
-                    if (checkUrlIsBroken(okHttpClient, url)) {
-                        Log.w(TAG, "Dead bookmark link (404/410): $url. Removing.")
-                        db.bookmarkDao().deleteBookmarks(listOf(row.id))
+                    if (checkUrlIsBroken(okHttpClient, item.url)) {
+                        Log.w(TAG, "Dead bookmark link (404/410): ${item.url}. Removing.")
+                        db.bookmarkDao().deleteBookmarks(listOf(item.id))
                         try {
-                            appContainer.firebaseSyncManager.deleteBookmarks(listOf(row.id))
+                            appContainer.firebaseSyncManager.deleteBookmarks(listOf(item.id))
                         } catch (e: Exception) {
                             Log.e(TAG, "Failed to sync link deletion to Firestore: ${e.message}")
                         }

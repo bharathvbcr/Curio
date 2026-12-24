@@ -43,8 +43,6 @@ data class BookmarkEntity(
     val entities: String? = null,
     val isDeepAnalyzed: Boolean = false,
     val deepSummary: String? = null,
-    // Phase 10
-    val embedding: ByteArray? = null,
     // Phase 12: personal curation
     val isFavorite: Boolean = false,
     val isSavedForLater: Boolean = false,

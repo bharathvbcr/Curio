@@ -143,11 +143,10 @@ class RepositoryHardeningTest {
         assertTrue("expected ~now, got ${stored.createdAt}", stored.createdAt >= before)
     }
 
-    // ── BookmarkRecord -> Bookmark round-trip field fidelity ─────────────────
+    // ── BookmarkEntity -> Bookmark round-trip field fidelity ─────────────────
 
     @Test
-    fun `BookmarkRecord toDomain preserves all non-embedding fields and null handling`() = runBlocking {
-        val embedding = ByteArray(768 * 4) { (it % 97).toByte() }
+    fun `BookmarkEntity toDomain preserves all fields and null handling`() = runBlocking {
         val entity = BookmarkEntity(
             id = "fidelity-1",
             text = "FlashAttention-2 IO-aware attention",
@@ -172,7 +171,6 @@ class RepositoryHardeningTest {
             entities = """{"methods":["FlashAttention-2"]}""",
             isDeepAnalyzed = true,
             deepSummary = "Detailed kernel-level improvements.",
-            embedding = embedding,
             isFavorite = true,
             isSavedForLater = true,
             authorName = "Tri Dao",
@@ -234,11 +232,11 @@ class RepositoryHardeningTest {
                     createdAt = 1_700_000_000_000L,
                     userId = uid,
                     summary = "local summary",
-                    embedding = originalEmbedding,
                     isFavorite = true
                 )
             )
         )
+        db.bookmarkDao().updateEmbedding("emb-x-1", originalEmbedding)
 
         server.enqueue(
             MockResponse().setBody(
@@ -251,7 +249,8 @@ class RepositoryHardeningTest {
         val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-x-1")).single()
         assertEquals("updated tweet body from X", stored.text)
         assertEquals("local summary", stored.summary)
-        assertTrue("existing embedding must survive X pull REPLACE upsert", originalEmbedding.contentEquals(stored.embedding))
+        val storedEmbedding = db.bookmarkDao().getIdsAndEmbeddings(uid).single { it.id == "emb-x-1" }.embedding
+        assertTrue("existing embedding must survive X pull REPLACE upsert", originalEmbedding.contentEquals(storedEmbedding))
     }
 
     @Test
@@ -264,11 +263,11 @@ class RepositoryHardeningTest {
                     text = "local body",
                     createdAt = 1_700_000_000_000L,
                     userId = uid,
-                    embedding = originalEmbedding,
                     updatedAt = 1_000L
                 )
             )
         )
+        db.bookmarkDao().updateEmbedding("emb-cloud-1", originalEmbedding)
 
         val existingMap = db.bookmarkDao().getBookmarksByIds(listOf("emb-cloud-1")).associateBy { it.id }
         val cloudFresh = listOf(
@@ -277,8 +276,7 @@ class RepositoryHardeningTest {
                 text = "newer cloud body",
                 createdAt = 1_700_000_000_000L,
                 userId = uid,
-                summary = "cloud summary",
-                embedding = null
+                summary = "cloud summary"
             )
         )
         val merged = BookmarkRepositoryImpl.mergeCloudPull(
@@ -291,6 +289,7 @@ class RepositoryHardeningTest {
         val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-cloud-1")).single()
         assertEquals("newer cloud body", stored.text)
         assertEquals("cloud summary", stored.summary)
-        assertTrue("existing embedding must survive cloud pull REPLACE upsert", originalEmbedding.contentEquals(stored.embedding))
+        val storedEmbedding = db.bookmarkDao().getIdsAndEmbeddings(uid).single { it.id == "emb-cloud-1" }.embedding
+        assertTrue("existing embedding must survive cloud pull REPLACE upsert", originalEmbedding.contentEquals(storedEmbedding))
     }
 }
