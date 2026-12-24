@@ -21,7 +21,6 @@ final class ChatController {
     @ObservationIgnored private let embeddingService: EmbeddingProvider
     @ObservationIgnored private let repository: BookmarkRepository
     @ObservationIgnored private let semanticLayer: OnDeviceSemanticLayer
-    @ObservationIgnored private let vectorSearchActor: VectorSearchActor
     @ObservationIgnored private let rawBookmarks: @MainActor () -> [Bookmark]
     @ObservationIgnored private let currentUserId: @MainActor () -> String?
 
@@ -45,7 +44,6 @@ final class ChatController {
         embeddingService: EmbeddingProvider,
         repository: BookmarkRepository,
         semanticLayer: OnDeviceSemanticLayer,
-        vectorSearchActor: VectorSearchActor = VectorSearchActor(),
         rawBookmarks: @escaping @MainActor () -> [Bookmark],
         currentUserId: @escaping @MainActor () -> String?
     ) {
@@ -53,7 +51,6 @@ final class ChatController {
         self.embeddingService = embeddingService
         self.repository = repository
         self.semanticLayer = semanticLayer
-        self.vectorSearchActor = vectorSearchActor
         self.rawBookmarks = rawBookmarks
         self.currentUserId = currentUserId
     }
@@ -147,10 +144,14 @@ final class ChatController {
                     return
                 }
 
-                // 2. Compress retrieved context (MMR) off MainActor before building the prompt.
-                let contextItems = semanticEnabled
-                    ? try await self.semanticLayer.compressAsync(queryEmbedding: queryEmbedding, scored: scored)
-                    : scored.map { $0.bookmark }
+                // 2. Compress retrieved context (MMR) off @MainActor before building the prompt.
+                let contextItems: [Bookmark]
+                if semanticEnabled {
+                    contextItems = try await self.semanticLayer.compress(queryEmbedding: queryEmbedding, scored: scored)
+                } else {
+                    contextItems = scored.map { $0.bookmark }
+                }
+                try Task.checkCancellation()
                 let libraryCitations = useLibrary ? contextItems.compactMap { self.citationUrl($0) } : []
 
                 // 3. Route reasoning effort by query complexity.
@@ -192,7 +193,8 @@ final class ChatController {
                     )
                 )
             } catch is CancellationError {
-                // Cooperative cancellation (e.g. close() called while in flight): drop silently.
+                // Cooperative cancellation (e.g. close() called while in flight): exit promptly
+                // without appending an error message.
             } catch {
                 self.chatMessages.append(
                     ChatMessage(
@@ -275,16 +277,25 @@ final class ChatController {
         guard let queryEmbedding else {
             return Array(rawBookmarks().prefix(15)).map { ($0, []) }
         }
-        let stored = await repository.getBookmarksWithEmbeddings(userId: userId)
-        try Task.checkCancellation()
-        if stored.isEmpty { return Array(rawBookmarks().prefix(15)).map { ($0, []) } }
-        let bookmarks = rawBookmarks()
-        return try await vectorSearchActor.retrieveRagContextScored(
-            queryEmbedding: queryEmbedding,
-            storedEmbeddings: stored,
-            bookmarks: bookmarks,
-            k: 15
+        let topScored = try await repository.semanticTopKScored(
+            userId: userId,
+            query: queryEmbedding,
+            k: 15,
+            minSimilarity: VectorSearch.DEFAULT_MIN_SIMILARITY
         )
+        try Task.checkCancellation()
+        if topScored.isEmpty {
+            let hasAny = try await repository.hasIndexedEmbeddings(userId: userId)
+            try Task.checkCancellation()
+            if !hasAny {
+                return Array(rawBookmarks().prefix(15)).map { ($0, []) }
+            }
+            return []
+        }
+        let bookmarkMap = Dictionary(rawBookmarks().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        return topScored.compactMap { match in
+            bookmarkMap[match.id].map { ($0, match.embedding) }
+        }
     }
 }
 

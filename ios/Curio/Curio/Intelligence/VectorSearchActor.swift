@@ -1,75 +1,18 @@
 import Foundation
 
-/// Stateless background compute actor for vector decoding, cosine similarity top-K scoring,
-/// bookmark matching, and MMR RAG context compression.
+/// Stateless background compute actor for one-shot vector work that is not backed by the
+/// incremental bookmark `VectorIndex`: decoding + cosine top-K scoring of ad-hoc embedding blobs
+/// (e.g. `OnDeviceSemanticLayer`'s semantic response-cache lookup) and MMR RAG context
+/// compression (`OnDeviceSemanticLayer.compress`, called from `ChatController`).
 ///
-/// Offloads `O(N * D)` Float32 blob decoding + vDSP cosine scoring and `O(K^2 * D)` pairwise
-/// MMR compression off `@MainActor` so `SearchController` and `ChatController` keep the UI
-/// responsive as bookmark libraries grow. All inputs and outputs are `Sendable` value types
-/// for strict Swift 6 concurrency safety.
+/// Bookmark semantic search / RAG retrieval goes through `VectorIndex` (via
+/// `BookmarkRepository.semanticTopK` / `semanticTopKScored`) instead, which keeps pre-decoded
+/// vectors in memory. Offloads `O(N * D)` Float32 blob decoding + vDSP cosine scoring and
+/// `O(K^2 * D)` pairwise MMR compression off `@MainActor`. All inputs and outputs are `Sendable`
+/// value types for strict Swift 6 concurrency safety.
 actor VectorSearchActor {
 
     init() {}
-
-    /// Decodes stored Float32 embedding blobs, scores them against `query`, and maps the top-K
-    /// bookmark IDs to matching `Bookmark` values in ranked order.
-    func searchBookmarks(
-        query: [Float],
-        storedEmbeddings: [(String, Data)],
-        bookmarks: [Bookmark],
-        k: Int = 20,
-        minSimilarity: Float = VectorSearch.DEFAULT_MIN_SIMILARITY
-    ) throws -> [Bookmark] {
-        try Task.checkCancellation()
-        if storedEmbeddings.isEmpty { return [] }
-
-        let allEmbeddings = try decodeEmbeddings(storedEmbeddings)
-        let topScored = try VectorSearch.topKScoredCancellable(
-            query: query,
-            candidates: allEmbeddings,
-            k: k,
-            minSimilarity: minSimilarity
-        )
-        try Task.checkCancellation()
-
-        var seen = Set<String>()
-        let topIds = topScored.map { $0.0 }.filter { seen.insert($0).inserted }
-        // Kotlin `associateBy { it.id }` keeps the LAST value on key collision (ids are unique
-        // here, so this is academic — preserved for fidelity).
-        let bookmarkMap = Dictionary(bookmarks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return topIds.compactMap { bookmarkMap[$0] }
-    }
-
-    /// Decodes stored Float32 embedding blobs, selects the top-K scored candidates, and pairs
-    /// each matched `Bookmark` with its decoded embedding for downstream MMR compression.
-    /// Falls back to the first `k` bookmarks with empty embeddings when `storedEmbeddings` is empty.
-    func retrieveRagContextScored(
-        queryEmbedding: [Float],
-        storedEmbeddings: [(String, Data)],
-        bookmarks: [Bookmark],
-        k: Int = 15,
-        minSimilarity: Float = VectorSearch.DEFAULT_MIN_SIMILARITY
-    ) throws -> [(bookmark: Bookmark, embedding: [Float])] {
-        try Task.checkCancellation()
-        if storedEmbeddings.isEmpty {
-            return Array(bookmarks.prefix(k)).map { ($0, []) }
-        }
-
-        let allEmbeddings = try decodeEmbeddings(storedEmbeddings)
-        let embById = Dictionary(allEmbeddings, uniquingKeysWith: { _, last in last })
-        let topScored = try VectorSearch.topKScoredCancellable(
-            query: queryEmbedding,
-            candidates: allEmbeddings,
-            k: k,
-            minSimilarity: minSimilarity
-        )
-        try Task.checkCancellation()
-
-        let bookmarkMap = Dictionary(bookmarks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return topScored.compactMap { pair in
-            bookmarkMap[pair.0].map { ($0, embById[pair.0] ?? []) }
-        }
-    }
 
     /// Decodes stored Float32 embedding blobs and returns the top-K `(id, score)` pairs sorted
     /// descending by cosine similarity.

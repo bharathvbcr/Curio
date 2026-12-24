@@ -383,6 +383,9 @@ private final class FakeCacheBookmarkRepository: BookmarkRepository, @unchecked 
     func updateEmbedding(id: String, embedding: Data) async {}
     func updateEmbeddings(updates: [(String, Data)]) async {}
     func getBookmarksWithEmbeddings(userId: String) async -> [(String, Data)] { [] }
+    func semanticTopK(userId: String, query: [Float], k: Int, minSimilarity: Float) async throws -> [String] { [] }
+    func semanticTopKScored(userId: String, query: [Float], k: Int, minSimilarity: Float) async throws -> [VectorMatch] { [] }
+    func hasIndexedEmbeddings(userId: String) async throws -> Bool { false }
     func getUnembeddedAnalyzed(userId: String) async -> [Bookmark] { [] }
     func clearAllEmbeddings() async {}
     func updateDeepSummary(id: String, deepSummary: String) async {}

@@ -89,15 +89,16 @@ enum VectorSearch {
         return heap.elements.sorted { $0.score > $1.score }.map { ($0.id, $0.score) }
     }
 
-    /// Cancellation-aware variant of `topKScored` for background compute loops.
-    /// Produces identical output to `topKScored` while checking `Task.checkCancellation()`
-    /// before and during candidate scoring.
-    static func topKScoredCancellable(
+    /// Cancellation-aware variant of `topKScored` for background compute loops (`VectorIndex`,
+    /// `VectorSearchActor`). Produces identical output to `topKScored` while checking
+    /// `Task.checkCancellation()` before and during candidate scoring. Generic over any sequence of
+    /// `(id, vector)` pairs so `VectorIndex` can scan its dictionary lazily without copying.
+    static func topKScoredCancellable<Candidates: Sequence>(
         query: [Float],
-        candidates: [(String, [Float])],
+        candidates: Candidates,
         k: Int = 15,
         minSimilarity: Float = DEFAULT_MIN_SIMILARITY
-    ) throws -> [(String, Float)] {
+    ) throws -> [(String, Float)] where Candidates.Element == (String, [Float]) {
         try Task.checkCancellation()
         var heap = MinScoreHeap(capacity: max(k + 1, 1))
         for (id, emb) in candidates {

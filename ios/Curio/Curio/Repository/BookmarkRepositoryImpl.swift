@@ -43,6 +43,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     private let tokenStore: TokenStore
     private let firebaseSyncManager: any BookmarkCloudMirror
     private let authApi: XAuthApi
+    let vectorIndex: VectorIndex
 
     private static let logger = Logger(subsystem: "com.curio.app", category: "BookmarkRepo")
 
@@ -111,7 +112,8 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         spaceStore: SpaceStore,
         tokenStore: TokenStore,
         firebaseSyncManager: any BookmarkCloudMirror,
-        authApi: XAuthApi
+        authApi: XAuthApi,
+        vectorIndex: VectorIndex? = nil
     ) {
         self.api = api
         self.store = store
@@ -119,19 +121,21 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         self.tokenStore = tokenStore
         self.firebaseSyncManager = firebaseSyncManager
         self.authApi = authApi
+        self.vectorIndex = vectorIndex ?? VectorIndex(store: store)
     }
 
     deinit {
         for task in backgroundTasks.values { task.cancel() }
     }
 
-    /// Cancels the background mirror tasks. Must be called when the repository is no longer needed
-    /// (e.g. from `AppEnvironment.close()`) to avoid leaking detached work. Port of Kotlin `close()`
-    /// (`mirrorScope.cancel()`).
-    func close() {
+    /// Cancels the background mirror tasks and clears the in-memory vector index. Must be called
+    /// when the repository is no longer needed (e.g. from `AppEnvironment.close()`) to avoid
+    /// leaking detached work or cached vectors. Port of Kotlin `close()` (`mirrorScope.cancel()`).
+    func close() async {
         isClosed = true
         for task in backgroundTasks.values { task.cancel() }
         backgroundTasks.removeAll()
+        await vectorIndex.clearAll()
     }
 
     // MARK: - Reads / streams
@@ -375,6 +379,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     func clearAll(userId: String) async {
         await store.clearBookmarks(userId: userId)
+        await vectorIndex.clear(userId: userId)
         cursors.removeValue(forKey: userId)
         notifyChange(userId: userId)
     }
@@ -387,6 +392,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         for task in backgroundTasks.values { task.cancel() }
         backgroundTasks.removeAll()
         await store.clearBookmarks(userId: userId)
+        await vectorIndex.clear(userId: userId)
         await spaceStore.clearSpaces(userId: userId)
         cursors.removeValue(forKey: userId)
         notifyChange(userId: userId)
@@ -459,6 +465,19 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
         let resolvedIds = Array(userIdsByBookmarkId.keys)
         let affectedUsers = Set(userIdsByBookmarkId.values)
         await store.deleteBookmarks(ids: ids)
+        // Keep the in-memory VectorIndex coherent: remove per owning user where resolved, and
+        // fall back to a cross-user removal for any IDs whose owner couldn't be resolved.
+        var idsByUser: [String: [String]] = [:]
+        for (bookmarkId, userId) in userIdsByBookmarkId {
+            idsByUser[userId, default: []].append(bookmarkId)
+        }
+        for (userId, userIds) in idsByUser {
+            await vectorIndex.remove(userId: userId, ids: userIds)
+        }
+        let unresolvedIds = ids.filter { userIdsByBookmarkId[$0] == nil }
+        if !unresolvedIds.isEmpty {
+            await vectorIndex.remove(ids: unresolvedIds)
+        }
         // Fire-and-forget cloud delete — never block the local delete on a slow/unreachable Firestore.
         // FirebaseSyncManager.deleteBookmarks(ids:) already chunks into 500-document Firestore batches.
         if !resolvedIds.isEmpty {
@@ -551,7 +570,10 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             Self.logger.debug("Deduped \(sourceId): kept \(canonical.id), removing \(duplicateIds.count) duplicate(s)")
         }
         // Single bulk delete — one DB op instead of N separate deletes in the loop.
-        if !allDuplicateIds.isEmpty { await store.deleteBookmarks(ids: allDuplicateIds) }
+        if !allDuplicateIds.isEmpty {
+            await store.deleteBookmarks(ids: allDuplicateIds)
+            await vectorIndex.remove(userId: userId, ids: allDuplicateIds)
+        }
         notifyChange(userId: userId)
     }
 
@@ -560,11 +582,35 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
     /// NOT mirrored to cloud (matches Kotlin — embeddings stay on-device).
     func updateEmbedding(id: String, embedding: Data) async {
         await store.updateEmbedding(id: id, embedding: embedding)
+        // Lightweight (id, userId) projection — avoids hydrating full bookmark columns.
+        if let userId = await store.getUserIdsByBookmarkIds(ids: [id])[id] {
+            await vectorIndex.upsert(userId: userId, id: id, embeddingData: embedding)
+        } else {
+            await vectorIndex.remove(ids: [id])
+        }
     }
 
     /// Bulk-write embeddings in a single store transaction (exactly one `save()`). NOT mirrored.
     func updateEmbeddings(updates: [(String, Data)]) async {
         await store.updateEmbeddings(updates: updates)
+        guard !updates.isEmpty else { return }
+        // Lightweight (id, userId) projection — avoids hydrating full bookmark columns.
+        let userById = await store.getUserIdsByBookmarkIds(ids: updates.map { $0.0 })
+        var grouped: [String: [(String, Data)]] = [:]
+        var unknownIds: [String] = []
+        for (id, data) in updates {
+            if let userId = userById[id] {
+                grouped[userId, default: []].append((id, data))
+            } else {
+                unknownIds.append(id)
+            }
+        }
+        for (userId, userUpdates) in grouped {
+            await vectorIndex.upsertBatch(userId: userId, updates: userUpdates)
+        }
+        if !unknownIds.isEmpty {
+            await vectorIndex.remove(ids: unknownIds)
+        }
     }
 
     func getBookmarksWithEmbeddings(userId: String) async -> [(String, Data)] {
@@ -573,6 +619,38 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
             guard let bytes = row.embedding else { return nil }
             return (row.id, bytes)
         }
+    }
+
+    nonisolated func semanticTopK(
+        userId: String,
+        query: [Float],
+        k: Int,
+        minSimilarity: Float
+    ) async throws -> [String] {
+        try await vectorIndex.topK(
+            userId: userId,
+            query: query,
+            k: k,
+            minSimilarity: minSimilarity
+        )
+    }
+
+    nonisolated func semanticTopKScored(
+        userId: String,
+        query: [Float],
+        k: Int,
+        minSimilarity: Float
+    ) async throws -> [VectorMatch] {
+        try await vectorIndex.topKScored(
+            userId: userId,
+            query: query,
+            k: k,
+            minSimilarity: minSimilarity
+        )
+    }
+
+    nonisolated func hasIndexedEmbeddings(userId: String) async throws -> Bool {
+        try await vectorIndex.hasEmbeddings(userId: userId)
     }
 
     func getUnembeddedAnalyzed(userId: String) async -> [Bookmark] {
@@ -585,6 +663,7 @@ actor BookmarkRepositoryImpl: BookmarkRepository {
 
     func clearAllEmbeddings() async {
         await store.clearAllEmbeddings()
+        await vectorIndex.clearAll()
     }
 
     // MARK: - Phase 9 — deep analysis

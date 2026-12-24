@@ -117,6 +117,7 @@ targets:
       - path: ../ios/CurioTests/SemanticOrganizerTests.swift
       - path: ../ios/CurioTests/SpaceRuleTests.swift
       - path: ../ios/CurioTests/StringBlankTests.swift
+      - path: ../ios/CurioTests/VectorIndexTests.swift
       - path: ../ios/CurioTests/VectorSearchTests.swift
       - path: ../ios/CurioTests/VectorSearchActorTests.swift
     settings:

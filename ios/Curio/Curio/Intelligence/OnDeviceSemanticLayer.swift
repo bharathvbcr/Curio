@@ -46,16 +46,10 @@ final class OnDeviceSemanticLayer: Sendable {
     /// Complexity → xAI reasoning effort + display tier.
     func route(_ query: String) -> RouteDecision { router.route(query) }
 
-    /// MMR-compress retrieved RAG context. No-op passthrough when the query wasn't embedded.
-    func compress(queryEmbedding: [Float]?, scored: [(bookmark: Bookmark, embedding: [Float])]) -> [Bookmark] {
-        guard let q = queryEmbedding, !q.isEmpty else { return scored.map { $0.bookmark } }
-        return compressor.compress(queryEmbedding: q, scored: scored)
-    }
-
-    /// Off-main-actor async MMR compression of retrieved RAG context.
-    /// Produces identical output to `compress(queryEmbedding:scored:)` while running off `@MainActor`
-    /// and honoring cooperative cancellation.
-    func compressAsync(
+    /// MMR-compress retrieved RAG context off `@MainActor` on the background `VectorSearchActor`.
+    /// No-op passthrough when the query wasn't embedded. Honors cooperative cancellation by
+    /// throwing `CancellationError`.
+    func compress(
         queryEmbedding: [Float]?,
         scored: [(bookmark: Bookmark, embedding: [Float])]
     ) async throws -> [Bookmark] {
