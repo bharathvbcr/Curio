@@ -14,6 +14,7 @@ private final class FakeAgentLibrary: AgentLibrary, @unchecked Sendable {
     var keyOn = false
     var secretValues: [String] = []
     var saved: [ResearchCard] = []
+    var researchCardLookups = 0
     var added = 0
 
     func currentUserId() async -> String? { userId }
@@ -36,7 +37,10 @@ private final class FakeAgentLibrary: AgentLibrary, @unchecked Sendable {
     func setFavorite(id: String, isFavorite: Bool) async {}
     func assignToSpace(ids: [String], spaceId: String?) async {}
     func saveResearch(_ card: ResearchCard) async throws { saved.append(card) }
-    func researchCard(id: String) async -> ResearchCard? { saved.first { $0.id == id } }
+    func researchCard(id: String) async -> ResearchCard? {
+        researchCardLookups += 1
+        return saved.first { $0.id == id }
+    }
 }
 
 private struct ScriptedSynthesizer: ResearchSynthesizer {
@@ -368,6 +372,106 @@ struct AgentAPITests {
         #expect(await store.load(id: "card-legacy") == nil)
         #expect(await store.load(id: "card-b")?.brief.answer == "Body B")
         #expect(await store.load(id: "../card-b") == nil)
+    }
+
+    @Test("research card store saves and loads valid identifiers")
+    func researchCardStoreRoundTrip() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("curio-cards-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = ResearchCardFileStore(directory: root)
+        let card = ResearchCard(
+            id: "research_\(UUID().uuidString)",
+            question: "What are diffusion models?",
+            brief: ResearchBrief(
+                answer: "Generative models.",
+                claimBookmarkIds: ["a"],
+                caveats: "",
+                readingList: ["Paper A"],
+                citationURLs: ["https://example.com/a"],
+                tier: "saved"
+            ),
+            createdAt: 1_700_000_000_000
+        )
+
+        try await store.save(card)
+        let loaded = await store.load(id: card.id)
+        #expect(loaded == card)
+    }
+
+    @Test("research card store rejects path traversal, invalid ids, and symlinks")
+    func researchCardStoreRejectsTraversal() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("curio-cards-sec-\(UUID().uuidString)", isDirectory: true)
+        let cardsDir = root.appendingPathComponent("research-cards", isDirectory: true)
+        let nestedDir = cardsDir.appendingPathComponent("sub", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let brief = ResearchBrief(answer: "secret", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved")
+        let decoyCard = ResearchCard(id: "other", question: "q", brief: brief, createdAt: 1)
+        let decoyData = try JSONEncoder().encode(decoyCard)
+        let outsideFile = root.appendingPathComponent("other.json")
+        try decoyData.write(to: outsideFile)
+        try decoyData.write(to: nestedDir.appendingPathComponent("card.json"))
+
+        let symlinkFile = cardsDir.appendingPathComponent("research_link.json")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: outsideFile)
+
+        let store = ResearchCardFileStore(directory: cardsDir)
+
+        for invalidID in ["../other", "sub/card", "..\\other", "", ".", "..", "%2e%2e%2fother", "research_link"] {
+            #expect(await store.load(id: invalidID) == nil)
+        }
+
+        for invalidID in ["../escape", "sub/escape", "..\\escape", "", ".", "..", "%2e%2e%2fescape", "research_link"] {
+            let badCard = ResearchCard(id: invalidID, question: "q", brief: brief, createdAt: 2)
+            await #expect(throws: ResearchCardFileStore.StoreError.self) {
+                try await store.save(badCard)
+            }
+        }
+
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("escape.json").path) == false)
+        #expect(FileManager.default.fileExists(atPath: nestedDir.appendingPathComponent("escape.json").path) == false)
+        #expect(try Data(contentsOf: outsideFile) == decoyData)
+    }
+
+    @Test("read_resource rejects malformed research uris before hitting storage")
+    func readResourceRejectsMalformedResearchURI() async throws {
+        let library = FakeAgentLibrary()
+        let brief = ResearchBrief(answer: "grounded", claimBookmarkIds: [], caveats: "", readingList: [], citationURLs: [], tier: "saved")
+        let validCard = ResearchCard(id: "research_\(UUID().uuidString)", userId: "user", question: "q", brief: brief, createdAt: 1)
+        library.saved = [validCard]
+        let api = LibraryAgentAPI(
+            library: library,
+            synthesizer: ScriptedSynthesizer(briefToReturn: brief),
+            privateContextBudget: 1_500
+        )
+
+        for uri in [
+            "curio://research/",
+            "curio://research/../other",
+            "curio://research/sub/card",
+            "curio://research/..\\other",
+            "curio://research/%2e%2e%2fother"
+        ] {
+            let argsData = try JSONSerialization.data(withJSONObject: ["uri": uri])
+            let argsJSON = try #require(String(data: argsData, encoding: .utf8))
+            let raw = await api.call(tool: "read_resource", argumentsJSON: argsJSON)
+            let object = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+            #expect(object["ok"] as? Bool == false)
+            #expect(object["code"] as? String == AgentFailure.invalidArguments.rawValue)
+        }
+        #expect(library.researchCardLookups == 0)
+
+        let validArgsData = try JSONSerialization.data(withJSONObject: ["uri": "curio://research/\(validCard.id)"])
+        let validArgsJSON = try #require(String(data: validArgsData, encoding: .utf8))
+        let validRaw = await api.call(tool: "read_resource", argumentsJSON: validArgsJSON)
+        let validObject = try #require(JSONSerialization.jsonObject(with: Data(validRaw.utf8)) as? [String: Any])
+        #expect(validObject["ok"] as? Bool == true)
+        #expect((validObject["payload"] as? String)?.contains(validCard.id) == true)
+        #expect(library.researchCardLookups == 1)
     }
 
     @Test("live sources turn on xAI web search")

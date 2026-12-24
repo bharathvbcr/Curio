@@ -487,8 +487,10 @@ struct LibraryAgentAPI: Sendable {
         if uri.hasPrefix("curio://research/") {
             guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
             let id = String(uri.dropFirst("curio://research/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty,
-                  let card = await library.researchCard(id: id),
+            guard ResearchCardFileStore.isValidID(id) else {
+                return .failure(.invalidArguments, payload: "invalid_research_id")
+            }
+            guard let card = await library.researchCard(id: id),
                   card.userId == userId else {
                 return .failure(.notFound, payload: "not_found")
             }
