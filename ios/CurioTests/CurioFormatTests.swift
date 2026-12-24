@@ -85,4 +85,62 @@ struct CurioFormatTests {
         #expect(CurioFormat.displayAuthor(bm(authorName: "Ada Lovelace")) == "Ada Lovelace")
         #expect(CurioFormat.displayAuthor(bm(sourceType: .GITHUB)) == "GitHub")
     }
+
+    /// Kotlin: `exportBackupJson escapes quotes, backslashes, and control characters without key injection`.
+    @Test("exportBackupJson escapes quotes, backslashes, and control characters without key injection")
+    func exportBackupJsonEscapesSpecialCharacters() throws {
+        let bookmark = Bookmark(
+            id: "bm-\"1\"\\id",
+            text: "trailing-backslash\\\t\r\nline2",
+            createdAt: 1_700_000_000_000,
+            userId: "u",
+            summary: "summary\\end\t\r\n\"quoted\"",
+            tags: ["news\", \"injected_tag", "plain\\tag"],
+            category: "tech\", \"injected_key\": \"marker_value",
+            ocrText: "ocr \"quote\" \\\t\r\n\u{07}"
+        )
+
+        let json = CurioFormat.exportBackupJson([bookmark])
+        let parsed = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        #expect(parsed.count == 1)
+
+        let entry = parsed[0]
+        #expect(entry["injected_key"] == nil)
+        #expect(entry.count == 7)
+        #expect(entry["id"] as? String == bookmark.id)
+        #expect(entry["text"] as? String == bookmark.text)
+        #expect((entry["createdAt"] as? NSNumber)?.int64Value == bookmark.createdAt)
+        #expect(entry["ocrText"] as? String == bookmark.ocrText)
+        #expect(entry["summary"] as? String == bookmark.summary)
+        #expect(entry["category"] as? String == bookmark.category)
+        #expect(entry["tags"] as? [String] == ["news\", \"injected_tag", "plain\\tag"])
+    }
+
+    /// Kotlin: `exportBackupJson preserves empty strings for null fields and empty arrays`.
+    @Test("exportBackupJson preserves empty strings for nil fields and empty arrays")
+    func exportBackupJsonPreservesEmptyDefaults() throws {
+        let emptyJson = CurioFormat.exportBackupJson([])
+        let emptyParsed = try #require(JSONSerialization.jsonObject(with: Data(emptyJson.utf8)) as? [[String: Any]])
+        #expect(emptyParsed.isEmpty)
+
+        let minimal = Bookmark(
+            id: "bm-empty",
+            text: "hello",
+            createdAt: 42,
+            userId: "u",
+            summary: nil,
+            tags: [],
+            category: nil,
+            ocrText: nil
+        )
+        let json = CurioFormat.exportBackupJson([minimal])
+        let parsed = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        #expect(parsed.count == 1)
+
+        let entry = parsed[0]
+        #expect(entry["ocrText"] as? String == "")
+        #expect(entry["summary"] as? String == "")
+        #expect(entry["category"] as? String == "")
+        #expect(entry["tags"] as? [String] == [])
+    }
 }
