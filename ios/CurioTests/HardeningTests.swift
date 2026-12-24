@@ -85,7 +85,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession(), hostResolver: { _ in ["93.184.216.34"] })
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -101,7 +101,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession(), hostResolver: { _ in ["93.184.216.34"] })
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -117,7 +117,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession(), hostResolver: { _ in ["93.184.216.34"] })
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
@@ -136,7 +136,7 @@ struct HardeningTests {
         defer { StubURLProtocol.handler = nil }
 
         let mirror = MirrorSpy()
-        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession())
+        let sweeper = LinkSweeper(store: store, cloudMirror: mirror, session: Self.stubbedSession(), hostResolver: { _ in ["93.184.216.34"] })
         await sweeper.runOneCycle()
 
         let all = await store.getAllBookmarksDirect()
