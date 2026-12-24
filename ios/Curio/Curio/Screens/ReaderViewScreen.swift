@@ -52,8 +52,6 @@ struct ReaderView: View {
     /// Drives the slide-up + fade entrance (Compose `AnimatedVisibility` `visible` flag).
     @State private var visible: Bool = false
 
-    @Environment(\.openURL) private var openURL
-
     /// `SimpleDateFormat("MMM dd, yyyy - HH:mm", Locale.getDefault()).format(Date(createdAt))`.
     /// `createdAt` is epoch milliseconds (CONVENTIONS §6); the formatter uses the current locale and
     /// device time zone, matching `Locale.getDefault()` + the default `SimpleDateFormat` zone.
@@ -253,16 +251,20 @@ struct ReaderView: View {
     private func urlBlock(colors: CurioColorScheme) -> some View {
         // `bookmark.url?.ifBlank { null }?.let { … }`.
         if let raw = bookmark.url, !raw.isBlank {
-            Text(raw)
-                .curioText(CurioFont.bodySmall)
-                .underline()
-                .foregroundStyle(colors.secondary)
-                .onTapGesture {
-                    // try { startActivity(ACTION_VIEW, url) } catch { /* ignored */ }
-                    if let url = URL(string: raw) {
-                        openURL(url)
-                    }
+            if let url = URL(string: raw) {
+                Link(destination: url) {
+                    Text(raw)
+                        .curioText(CurioFont.bodySmall)
+                        .underline()
+                        .foregroundStyle(colors.secondary)
+                        .multilineTextAlignment(.leading)
                 }
+            } else {
+                Text(raw)
+                    .curioText(CurioFont.bodySmall)
+                    .underline()
+                    .foregroundStyle(colors.secondary)
+            }
         }
     }
 

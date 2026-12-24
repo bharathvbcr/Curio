@@ -738,33 +738,48 @@ struct BookmarkFeedView: View {
     @ViewBuilder
     private var byokSetupBanner: some View {
         if !viewModel.xaiKeyConfigured {
-            Button(action: onNavigateToSettings) {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "gearshape.fill")
-                        .curioSymbol(size: 14, weight: .semibold, relativeTo: .footnote)
-                        .foregroundStyle(colors.tertiary)
-                        .accessibilityHidden(true)
-                    Text("Add xAI API key for AI features")
-                        .curioText(CurioFont.bodySmallBold.with(weight: .semibold))
-                        .foregroundStyle(colors.onSurface)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Text("Set up")
-                        .curioText(CurioFont.captionBold)
-                        .foregroundStyle(colors.primary)
-                    Image(systemName: "chevron.right")
-                        .curioSymbol(size: 11, weight: .bold, relativeTo: .caption2)
-                        .foregroundStyle(colors.primary)
-                        .accessibilityHidden(true)
+            HStack(alignment: .center, spacing: 8) {
+                Button(action: onNavigateToSettings) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "gearshape.fill")
+                            .curioSymbol(size: 14, weight: .semibold, relativeTo: .footnote)
+                            .foregroundStyle(colors.tertiary)
+                            .accessibilityHidden(true)
+                        Text("Add xAI API key for AI features")
+                            .curioText(CurioFont.bodySmallBold.with(weight: .semibold))
+                            .foregroundStyle(colors.onSurface)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Text("Set up")
+                            .curioText(CurioFont.captionBold)
+                            .foregroundStyle(colors.primary)
+                        Image(systemName: "chevron.right")
+                            .curioSymbol(size: 11, weight: .bold, relativeTo: .caption2)
+                            .foregroundStyle(colors.primary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassSurface(tier: tier, tint: colors.tertiaryContainer.opacity(0.35))
-                .contentShape(Rectangle())
+                .buttonStyle(.curioPressBounce)
+                .accessibilityLabel("Open Settings to add xAI API key")
+                .accessibilityIdentifier("byok_open_settings_button")
+
+                if let consoleUrl = URL(string: "https://console.x.ai") {
+                    Link(destination: consoleUrl) {
+                        Image(systemName: "arrow.up.forward.square")
+                            .curioSymbol(size: 14, weight: .semibold, relativeTo: .footnote)
+                            .foregroundStyle(colors.primary)
+                            .minTouchTarget(44)
+                    }
+                    .accessibilityLabel("Get an API key at console.x.ai")
+                    .accessibilityIdentifier("byok_console_link")
+                }
             }
-            .buttonStyle(.curioPressBounce)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassSurface(tier: tier, tint: colors.tertiaryContainer.opacity(0.35))
             .accessibilityIdentifier("byok_setup_banner")
         }
     }

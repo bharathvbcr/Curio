@@ -147,9 +147,16 @@ struct LoginView: View {
                         .curioText(CurioFont.bodySmallBold)
                         .foregroundStyle(colors.error)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: onDismissError) {
+                        Image(systemName: "xmark")
+                            .curioSymbol(size: 14, weight: .semibold, relativeTo: .body)
+                            .foregroundStyle(colors.error.opacity(0.8))
+                            .minTouchTarget(44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss login error")
+                    .accessibilityIdentifier("login_error_dismiss_button")
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .onTapGesture(perform: onDismissError)
                 .accessibilityIdentifier("login_error_banner")
             }
 
