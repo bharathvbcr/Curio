@@ -16,7 +16,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,7 +31,7 @@ import java.nio.ByteOrder
  * 3. Writing embeddings via `updateEmbeddings` / `updateEmbedding` / `clearAllEmbeddings` emits
  *    zero new values on an active `getBookmarks` Flow.
  * 4. Embedding query methods (`getIdsAndEmbeddings`, `getSpaceEmbeddings`, `getUnembedded`,
- *    `getAllUnembedded`, `batchUpdateEmbeddings`, `clearAllEmbeddings`) and `getBookmarkUrlsForSweep`
+ *    `getAllUnembedded`, `updateEmbeddings`, `clearAllEmbeddings`) and `getBookmarkUrlsForSweep`
  *    behave as specified.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -188,15 +187,7 @@ class BookmarkEmbeddingTableTest {
 
         val vec1 = vectorBytes(1)
         val vec2 = vectorBytes(2)
-        dao.batchUpdateEmbeddings(listOf("b1", "b2"), listOf(vec1, vec2))
-
-        // Length mismatch still fails loudly.
-        try {
-            dao.batchUpdateEmbeddings(listOf("b1", "b2"), listOf(vec1))
-            fail("Expected IllegalArgumentException on mismatched sizes")
-        } catch (_: IllegalArgumentException) {
-            // expected
-        }
+        dao.updateEmbeddings(listOf("b1" to vec1, "b2" to vec2))
 
         val spaceRows = dao.getSpaceEmbeddings("u1").associateBy { it.id }
         assertEquals(2, spaceRows.size)

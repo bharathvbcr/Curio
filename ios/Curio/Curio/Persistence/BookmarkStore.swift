@@ -30,7 +30,7 @@ struct IdEmbeddingRow: Sendable {
 ///   `spaceId == nil || spaceId == ""`).
 /// - **Atomic batches**: `swapCreatedAt` and bulk embedding writes do all mutations then exactly
 ///   **one** `save()` (TOCTOU + O(1) WAL flush).
-/// - **userId scoping** vs deliberate **device-wide** sweeps (`observeAll`, `getAllBookmarksDirect`,
+/// - **userId scoping** vs deliberate **device-wide** sweeps (`getAllBookmarksDirect`,
 ///   `clearAllEmbeddings`).
 @ModelActor
 actor BookmarkStore {
@@ -41,15 +41,6 @@ actor BookmarkStore {
     func getBookmarks(userId: String) -> [Bookmark] {
         var descriptor = FetchDescriptor<BookmarkModel>(
             predicate: #Predicate { $0.userId == userId },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
-    }
-
-    /// `SELECT * FROM bookmarks ORDER BY createdAt DESC` — **all users** (device-wide sweep).
-    func observeAll() -> [Bookmark] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
         descriptor.includePendingChanges = true
@@ -83,40 +74,6 @@ actor BookmarkStore {
         return matched.map { $0.toDomain() }
     }
 
-    /// `SELECT * FROM bookmarks WHERE userId = ? AND category = ? ORDER BY createdAt DESC`.
-    func byCategory(userId: String, category: String) -> [Bookmark] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId && $0.category == category },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        descriptor.includePendingChanges = true
-        return fetchDomain(descriptor)
-    }
-
-    /// Distinct non-null categories for a user, sorted ascending. Mirrors
-    /// `SELECT DISTINCT category … WHERE category IS NOT NULL ORDER BY category`.
-    func categories(userId: String) -> [String] {
-        var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.userId == userId && $0.category != nil }
-        )
-        descriptor.includePendingChanges = true
-        let rows = (try? modelContext.fetch(descriptor)) ?? []
-        let set = Set(rows.compactMap { $0.category })
-        return set.sorted()
-    }
-
-    /// Bookmarks not yet enriched (no AI analysis OR no summary). Mirrors
-    /// `WHERE userId = ? AND (isAnalyzed = 0 OR summary IS NULL OR summary = '')`.
-    /// Preserves the `'' vs nil` distinction exactly.
-    func unenriched(userId: String) -> [Bookmark] {
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate {
-                $0.userId == userId && (!$0.isAnalyzed || $0.summary == nil || $0.summary == "")
-            }
-        )
-        return fetchDomain(descriptor)
-    }
-
     /// `SELECT * FROM bookmarks WHERE id = ?` (single, any user).
     func getBookmarkById(id: String) -> Bookmark? {
         firstModel(id: id)?.toDomain()
@@ -125,15 +82,6 @@ actor BookmarkStore {
     /// `SELECT * FROM bookmarks WHERE id = ? AND userId = ?`.
     func getBookmarkById(id: String, userId: String) -> Bookmark? {
         firstModel(id: id, userId: userId)?.toDomain()
-    }
-
-    /// `SELECT * … WHERE sourceId = ? AND userId = ? LIMIT 1`.
-    func getBookmarkBySourceId(sourceId: String, userId: String) -> Bookmark? {
-        var descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate { $0.sourceId == sourceId && $0.userId == userId }
-        )
-        descriptor.fetchLimit = 1
-        return (try? modelContext.fetch(descriptor))?.first?.toDomain()
     }
 
     /// `SELECT * … WHERE userId = ? AND sourceId IS NOT NULL`.
@@ -180,16 +128,6 @@ actor BookmarkStore {
             result[row.id] = row.userId
         }
         return result
-    }
-
-    /// Unfiled bookmarks (`spaceId IS NULL OR spaceId = ''`) — `'' vs nil` preserved.
-    func getUnfiledBookmarks(userId: String) -> [Bookmark] {
-        let descriptor = FetchDescriptor<BookmarkModel>(
-            predicate: #Predicate {
-                $0.userId == userId && ($0.spaceId == nil || $0.spaceId == "")
-            }
-        )
-        return fetchDomain(descriptor)
     }
 
     /// Unfiled bookmarks plus those in AI category Spaces — eligible for Smart-Space rule filing.
@@ -381,20 +319,6 @@ actor BookmarkStore {
         let existingById = fetchModelsById(updates.map(\.0))
         for (id, vec) in updates {
             existingById[id]?.embedding = vec
-        }
-        try? modelContext.save()
-    }
-
-    /// Parallel-list batch variant (build-16 / Task 4) — fetches target rows in 500-ID chunks with
-    /// the same O(1) WAL-flush guarantee. Mirrors `batchUpdateEmbeddings(ids, embeddings)` (zips
-    /// the two lists). Extra elements in the longer list are ignored (Kotlin `zip` truncates to
-    /// the shorter).
-    func batchUpdateEmbeddings(ids: [String], embeddings: [Data]) {
-        guard !ids.isEmpty, !embeddings.isEmpty else { return }
-        let pairs = Array(zip(ids, embeddings))
-        let existingById = fetchModelsById(pairs.map(\.0))
-        for (id, emb) in pairs {
-            existingById[id]?.embedding = emb
         }
         try? modelContext.save()
     }

@@ -3,8 +3,7 @@ import SwiftData
 import Testing
 @testable import Curio
 
-/// In-memory persistence-layer test covering the query surface added for the checklist
-/// (search / byCategory / categories / unenriched) plus upsert + round-trip.
+/// In-memory persistence-layer test covering the active query surface (search) plus upsert + round-trip.
 ///
 /// Port of `app/src/test/java/com/example/BookmarkDaoTest.kt` (JUnit + Robolectric + in-memory
 /// Room). The mapping:
@@ -95,32 +94,6 @@ struct BookmarkStoreTests {
         #expect(await store.search(userId: uid, query: "PagedAttention").map(\.id) == ["3"])
     }
 
-    /// Kotlin: `byCategory and categories`.
-    @Test("byCategory and categories")
-    func byCategoryAndCategories() async {
-        await store.insertBookmarks([
-            entity("1", category: "training"),
-            entity("2", category: "training"),
-            entity("3", category: "inference-opt"),
-            entity("4", category: nil)
-        ])
-        #expect(await store.byCategory(userId: uid, category: "training").count == 2)
-        #expect(await store.categories(userId: uid) == ["inference-opt", "training"])
-    }
-
-    /// Kotlin: `unenriched returns only un-analyzed or un-summarized`.
-    @Test("unenriched returns only un-analyzed or un-summarized")
-    func unenrichedReturnsOnlyUnAnalyzedOrUnSummarized() async {
-        await store.insertBookmarks([
-            entity("1", summary: "done", isAnalyzed: true),
-            entity("2", isAnalyzed: false),
-            entity("3", summary: nil, isAnalyzed: true)
-        ])
-        let ids = Set(await store.unenriched(userId: uid).map(\.id))
-        #expect(ids == Set(["2", "3"]))
-        #expect(!ids.contains("1"))
-    }
-
     @Test("batch upsert handles >500 items and duplicate IDs with last-write-wins")
     func batchUpsertHandlesLargeBatchesAndDuplicates() async {
         // Seed an existing bookmark with an embedding to verify upsert updates fields without
@@ -179,34 +152,6 @@ struct BookmarkStoreTests {
         #expect(byId["unknown-id"] == nil)
     }
 
-    @Test("batchUpdateEmbeddings truncates to shorter list, chunks >500 IDs, and ignores unknown IDs")
-    func batchUpdateEmbeddingsTruncationAndChunking() async {
-        let count = 600
-        let bookmarks = (0..<count).map { i in
-            entity("bemb-\(i)", createdAt: Int64(i))
-        }
-        await store.insertBookmarks(bookmarks)
-
-        // Include an extra trailing ID beyond embeddings count, plus an unknown ID in range.
-        var ids = (0..<550).map { "bemb-\($0)" }
-        ids.append("unknown-id")
-        ids.append("bemb-599") // beyond embeddings.count -> must NOT be updated
-        let embeddings: [Data] = (0..<551).map { i in
-            let b = UInt8((i + 1) % 251)
-            return Data([b, b, b, b])
-        }
-
-        await store.batchUpdateEmbeddings(ids: ids, embeddings: embeddings)
-
-        let rows = await store.getIdsAndEmbeddings(userId: uid)
-        #expect(rows.count == 550)
-        let byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.embedding) })
-        #expect(byId["bemb-0"] == Data([1, 1, 1, 1]))
-        #expect(byId["bemb-549"] == Data([UInt8(550 % 251), UInt8(550 % 251), UInt8(550 % 251), UInt8(550 % 251)]))
-        #expect(byId["bemb-599"] == nil)
-        #expect(byId["unknown-id"] == nil)
-    }
-
     @Test("chunked getBookmarksByIds, updateCategoryForIds, updateSpaceForIds, and deleteBookmarks handle >500 IDs")
     func chunkedBatchOperationsOver500Ids() async {
         let count = 1_050
@@ -219,7 +164,9 @@ struct BookmarkStoreTests {
         #expect(fetched.count == count)
 
         await store.updateCategoryForIds(ids: ids, category: "research")
-        #expect(await store.byCategory(userId: uid, category: "research").count == count)
+        let afterCategory = await store.getBookmarksByIds(ids: ids)
+        #expect(afterCategory.count == count)
+        #expect(afterCategory.allSatisfy { $0.category == "research" })
 
         await store.updateSpaceForIds(ids: ids, spaceId: "space-bulk")
         let afterSpace = await store.getBookmarksByIds(ids: ids)
@@ -336,7 +283,7 @@ struct BookmarkStoreTests {
         #expect(byId["dup_new"]?.text == "second_new")
     }
 
-    @Test("updateEmbeddings and batchUpdateEmbeddings chunk >500 items and preserve last-write-wins")
+    @Test("updateEmbeddings chunks >500 items and preserves last-write-wins")
     func chunkedEmbeddingUpdates() async {
         let count = 600
         let bookmarks = (0..<count).map { i in entity("emb_\(i)") }
@@ -359,19 +306,5 @@ struct BookmarkStoreTests {
         #expect(rowsAfterFirst.count == count)
         #expect(rowsAfterFirst["emb_0"] == overrideVec)
         #expect(rowsAfterFirst["emb_599"] == Data([UInt8(599 % 251), 1, 2, 3]))
-
-        // Parallel-list batch variant with extra trailing IDs (must truncate to shorter list).
-        let ids = (0..<count).map { "emb_\($0)" } + ["extra_1", "extra_2"]
-        let newEmbeddings = (0..<count).map { i in Data([4, 5, 6, UInt8(i % 251)]) }
-        await store.batchUpdateEmbeddings(ids: ids, embeddings: newEmbeddings)
-
-        let rowsAfterSecond = Dictionary(
-            uniqueKeysWithValues: await store.getIdsAndEmbeddings(userId: uid).compactMap { row in
-                row.embedding.map { (row.id, $0) }
-            }
-        )
-        #expect(rowsAfterSecond.count == count)
-        #expect(rowsAfterSecond["emb_0"] == Data([4, 5, 6, 0]))
-        #expect(rowsAfterSecond["emb_599"] == Data([4, 5, 6, UInt8(599 % 251)]))
     }
 }

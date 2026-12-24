@@ -20,8 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * In-memory Room DAO test covering the query surface added for the checklist
- * (search / byCategory / categories / unenriched / observeAll) plus upsert + round-trip.
+ * In-memory Room DAO test covering the active query surface (search) plus upsert + round-trip.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -79,34 +78,6 @@ class BookmarkDaoTest {
         assertEquals(listOf("1"), dao.search(uid, "Mamba").first().map { it.id })
         assertEquals(listOf("2"), dao.search(uid, "FlashAttention").first().map { it.id })
         assertEquals(listOf("3"), dao.search(uid, "PagedAttention").first().map { it.id })
-    }
-
-    @Test
-    fun `byCategory and categories`() = runTest {
-        dao.insertBookmarks(
-            listOf(
-                entity("1", category = "training"),
-                entity("2", category = "training"),
-                entity("3", category = "inference-opt"),
-                entity("4", category = null)
-            )
-        )
-        assertEquals(2, dao.byCategory(uid, "training").first().size)
-        assertEquals(listOf("inference-opt", "training"), dao.categories(uid).first())
-    }
-
-    @Test
-    fun `unenriched returns only un-analyzed or un-summarized`() = runTest {
-        dao.insertBookmarks(
-            listOf(
-                entity("1", isAnalyzed = true, summary = "done"),
-                entity("2", isAnalyzed = false),
-                entity("3", isAnalyzed = true, summary = null)
-            )
-        )
-        val ids = dao.unenriched(uid).map { it.id }.toSet()
-        assertEquals(setOf("2", "3"), ids)
-        assertTrue("1" !in ids)
     }
 
     @Test
@@ -191,16 +162,13 @@ class BookmarkDaoTest {
 
         assertMatchesFull(dao.getBookmarkById("full-1"))
         assertMatchesFull(dao.getBookmarks(uid).first().single())
-        assertMatchesFull(dao.observeAll().first().single())
         assertMatchesFull(dao.search(uid, "Transformer").first().single())
-        assertMatchesFull(dao.byCategory(uid, "architecture").first().single())
-        assertMatchesFull(dao.getBookmarkBySourceId("1706.03762", uid))
         assertMatchesFull(dao.getBookmarksWithSourceId(uid).single())
         assertMatchesFull(dao.getBookmarksByUserDirect(uid).single())
         assertMatchesFull(dao.getAllBookmarksDirect().single())
         assertMatchesFull(dao.getBookmarksByIds(listOf("full-1")).single())
 
-        // Also verify unembedded, allUnembedded, unenriched, and unfiled queries on an unfiled unembedded row.
+        // Also verify unembedded and allUnembedded queries on an unfiled unembedded row.
         val unfiledUnembedded = full.copy(
             id = "full-2",
             sourceId = "1706.03763",
@@ -211,8 +179,6 @@ class BookmarkDaoTest {
         dao.insertBookmarks(listOf(unfiledUnembedded))
         assertEquals("full-2", dao.getUnembedded(uid).single().id)
         assertEquals("full-2", dao.getAllUnembedded(uid).single().id)
-        assertEquals("full-2", dao.unenriched(uid).single().id)
-        assertEquals("full-2", dao.getUnfiledBookmarks(uid).single().id)
 
         // The embedding is stored intact in `bookmark_embeddings`.
         val stored = dao.getIdsAndEmbeddings(uid).single()

@@ -12,10 +12,6 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
     fun getBookmarks(userId: String): Flow<List<BookmarkEntity>>
 
-    /** All bookmarks across users, newest first. */
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
-    fun observeAll(): Flow<List<BookmarkEntity>>
-
     /**
      * Full-text-ish search across raw text, OCR text, summary and title.
      * `COLLATE NOCASE` makes matching case-insensitive (ASCII), so "attention" also finds
@@ -37,18 +33,6 @@ interface BookmarkDao {
     )
     fun search(userId: String, query: String): Flow<List<BookmarkEntity>>
 
-    /** Bookmarks in a given category. */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND category = :category ORDER BY createdAt DESC")
-    fun byCategory(userId: String, category: String): Flow<List<BookmarkEntity>>
-
-    /** Distinct non-null categories present for a user. */
-    @Query("SELECT DISTINCT category FROM bookmarks WHERE userId = :userId AND category IS NOT NULL ORDER BY category")
-    fun categories(userId: String): Flow<List<String>>
-
-    /** Bookmarks not yet enriched (no AI analysis or summary) — drives foreground enrichment. */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND (isAnalyzed = 0 OR summary IS NULL OR summary = '')")
-    suspend fun unenriched(userId: String): List<BookmarkEntity>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>)
 
@@ -69,9 +53,6 @@ interface BookmarkDao {
 
     @Query("SELECT * FROM bookmarks WHERE id = :id AND userId = :userId")
     suspend fun getBookmarkByIdForUser(id: String, userId: String): BookmarkEntity?
-
-    @Query("SELECT * FROM bookmarks WHERE sourceId = :sourceId AND userId = :userId LIMIT 1")
-    suspend fun getBookmarkBySourceId(sourceId: String, userId: String): BookmarkEntity?
 
     @Query("SELECT * FROM bookmarks WHERE userId = :userId AND sourceId IS NOT NULL")
     suspend fun getBookmarksWithSourceId(userId: String): List<BookmarkEntity>
@@ -191,23 +172,6 @@ interface BookmarkDao {
         updates.forEach { (id, vec) -> upsertEmbeddingForBookmark(id, vec) }
     }
 
-    /**
-     * Alternative batch API that takes parallel id and embedding lists (build-16 / Task 4).
-     * Delegates to [upsertEmbeddingForBookmark] inside a single [@Transaction] — same O(1) WAL
-     * flush guarantee as [updateEmbeddings]. Callers that collect ids and embeddings as separate
-     * lists (e.g. [EmbeddingIndexWorker]) can use this directly.
-     *
-     * Fails loudly on length mismatch: zip() used to silently truncate, dropping embeddings
-     * (or ids) without any error — an invisible data-loss path during index rebuilds.
-     */
-    @Transaction
-    suspend fun batchUpdateEmbeddings(ids: List<String>, embeddings: List<ByteArray>) {
-        require(ids.size == embeddings.size) {
-            "batchUpdateEmbeddings: ${ids.size} ids vs ${embeddings.size} embeddings"
-        }
-        ids.zip(embeddings).forEach { (id, emb) -> upsertEmbeddingForBookmark(id, emb) }
-    }
-
     @Query("SELECT bookmarkId AS id, embedding FROM bookmark_embeddings WHERE userId = :userId")
     suspend fun getIdsAndEmbeddings(userId: String): List<IdEmbeddingRow>
 
@@ -258,9 +222,6 @@ interface BookmarkDao {
 
     @Query("SELECT * FROM bookmarks WHERE id IN (:ids)")
     suspend fun getBookmarksByIds(ids: List<String>): List<BookmarkEntity>
-
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId AND (spaceId IS NULL OR spaceId = '')")
-    suspend fun getUnfiledBookmarks(userId: String): List<BookmarkEntity>
 
     /** Drops every stored embedding — used when switching embedding model/dimensions. */
     @Query("DELETE FROM bookmark_embeddings")

@@ -29,7 +29,4 @@ interface SpaceDao {
 
     @Query("UPDATE spaces SET isPinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
-
-    @Query("UPDATE spaces SET sortIndex = :sortIndex WHERE id = :id")
-    suspend fun setSortIndex(id: String, sortIndex: Int)
 }
