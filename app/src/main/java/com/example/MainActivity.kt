@@ -1,15 +1,11 @@
 package com.example
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import com.example.ui.BookmarkApp
 import com.example.ui.CurioNotifier
 import com.example.ui.BookmarkViewModel
@@ -22,18 +18,12 @@ class MainActivity : ComponentActivity() {
     private val authViewModel: AuthViewModel by viewModel()
     private val bookmarkViewModel: BookmarkViewModel by viewModel()
 
-    // POST_NOTIFICATIONS runtime prompt (Android 13+). Result ignored — a denial simply means the
-    // unified live activity / reminders stay silent; the app carries on unaffected.
-    private val requestNotificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // The periodic stale-link sweep is scheduled via WorkManager in CurioApplication
         // (BookmarkSweeperScheduler) — no foreground service is started here.
-
-        maybeRequestNotificationPermission()
+        // Notification permission is requested contextually when a user schedules a timed reminder.
 
         enableEdgeToEdge()
 
@@ -68,14 +58,6 @@ class MainActivity : ComponentActivity() {
         bookmarkViewModel.refreshSuggestionsOnForeground()
     }
 
-    /** Requests POST_NOTIFICATIONS once on Android 13+ if not already granted. */
-    private fun maybeRequestNotificationPermission() {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
-
     /**
      * Handles a tweet / URL / text shared into Curio from another app's share sheet
      * ([Intent.ACTION_SEND], `text/plain`). Combines the optional subject (e.g. an article title)
@@ -94,12 +76,14 @@ class MainActivity : ComponentActivity() {
             .trim()
 
         if (payload.isEmpty()) {
-            CurioNotifier.notify(this, "Nothing to save")
+            CurioNotifier.notify(this, getString(R.string.share_nothing_to_save))
             return
         }
 
         val ingestedNow = bookmarkViewModel.captureSharedText(payload)
-        val message = if (ingestedNow) "Saved to Curio" else "Sign in to Curio to finish saving"
+        val message = getString(
+            if (ingestedNow) R.string.share_saved_to_curio else R.string.share_sign_in_to_finish
+        )
         CurioNotifier.notify(this, message)
     }
 
@@ -111,8 +95,9 @@ class MainActivity : ComponentActivity() {
                         authViewModel.reportLoginSuccess()
                     },
                     onFailure = { error ->
+                        val reason = error.localizedMessage ?: getString(R.string.login_unknown_error)
                         authViewModel.reportLoginFailure(
-                            "Login connection failed: ${error.localizedMessage ?: "Unknown error"}"
+                            getString(R.string.login_failed_with_reason, reason)
                         )
                     }
                 )
@@ -130,7 +115,7 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(intent)
         } catch (e: Exception) {
-            CurioNotifier.notify(this, "Could not open browser. Please check details.")
+            CurioNotifier.notify(this, getString(R.string.browser_open_error))
         }
     }
 }

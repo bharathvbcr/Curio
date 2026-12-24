@@ -33,6 +33,9 @@
 //
 
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - BookmarkFeedView
 
@@ -190,6 +193,26 @@ struct BookmarkFeedView: View {
         .sheet(isPresented: $showModelDialog) { modelDialog }
         .sheet(isPresented: $showBulkSpaceDialog) { bulkSpaceDialog }
         .sheet(isPresented: $showBulkNewSpace) { bulkNewSpaceDialog }
+        .sheet(item: Binding(
+            get: { viewModel.reminderNotificationPrompt },
+            set: { newValue in
+                if newValue == nil {
+                    if viewModel.reminderNotificationPrompt == .rationale {
+                        viewModel.dismissReminderNotificationRationale()
+                    } else {
+                        viewModel.dismissReminderNotificationPrompt()
+                    }
+                }
+            }
+        )) { prompt in
+            ReminderNotificationPromptSheet(
+                prompt: prompt,
+                tier: tier,
+                onAllow: { viewModel.confirmReminderNotificationRationale() },
+                onNotNow: { viewModel.dismissReminderNotificationRationale() },
+                onDismiss: { viewModel.dismissReminderNotificationPrompt() }
+            )
+        }
     }
 
     // ========================================================================
@@ -1317,11 +1340,15 @@ private struct ExportArchiveContent: View {
     }
 
     var body: some View {
-        Text("EXPORT ARCHIVE")
-            .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 1))
+        Text("Export bookmarks")
+            .curioText(CurioFont.bodyLarge.with(weight: .heavy, tracking: 0.4))
             .foregroundStyle(colors.secondary)
 
-        Text("Export \(selectedCount) bookmarks to JSON, CSV, or BibTeX citation format.")
+        Text(
+            selectedCount == 1
+                ? "Export 1 bookmark as JSON, CSV, BibTeX, RIS, CSL-JSON, or Markdown."
+                : "Export \(selectedCount) bookmarks as JSON, CSV, BibTeX, RIS, CSL-JSON, or Markdown."
+        )
             .curioText(CurioFont.bodySmall)
             .foregroundStyle(colors.onSurface.opacity(0.6))
             .multilineTextAlignment(.center)
@@ -1334,13 +1361,13 @@ private struct ExportArchiveContent: View {
             exportButton("CSV", background: colors.secondary, foreground: colors.onSecondary, height: 48) {
                 run(CurioFormat.exportBackupCsv(selectedBookmarks))
             }
-            exportButton("BIBTEX", background: Color(argb: 0xFFB71C1C), foreground: .white, height: 48) {
+            exportButton("BibTeX", background: Color(argb: 0xFFB71C1C), foreground: .white, height: 48) {
                 run(viewModel.exportBibtex(selectedBookmarks), label: "BibTeX citations")
             }
         }
         .frame(maxWidth: .infinity)
 
-        // Secondary row: RIS · CSL-JSON · MARKDOWN.
+        // Secondary row: RIS · CSL-JSON · Markdown.
         HStack(spacing: 8) {
             exportButton("RIS", background: Color(argb: 0xFF455A64), foreground: .white, height: 44, small: true) {
                 run(viewModel.exportRis(selectedBookmarks), label: "RIS citations")
@@ -1348,8 +1375,8 @@ private struct ExportArchiveContent: View {
             exportButton("CSL-JSON", background: Color(argb: 0xFF5E35B1), foreground: .white, height: 44, small: true) {
                 run(viewModel.exportCslJson(selectedBookmarks), label: "CSL-JSON citations")
             }
-            exportButton("MARKDOWN", background: Color(argb: 0xFF00695C), foreground: .white, height: 44, small: true) {
-                run(viewModel.exportMarkdown(selectedBookmarks), label: "MARKDOWN citations")
+            exportButton("Markdown", background: Color(argb: 0xFF00695C), foreground: .white, height: 44, small: true) {
+                run(viewModel.exportMarkdown(selectedBookmarks), label: "Markdown citations")
             }
         }
         .frame(maxWidth: .infinity)
@@ -1358,7 +1385,7 @@ private struct ExportArchiveContent: View {
         Button {
             dismiss()
         } label: {
-            Text("CANCEL")
+            Text("Cancel")
                 .curioText(CurioFont.titleSmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .padding(.horizontal, 12)
@@ -1390,6 +1417,116 @@ private struct ExportArchiveContent: View {
                 .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.curioPressBounce)
+    }
+}
+
+// MARK: - ReminderNotificationPromptSheet
+
+private struct ReminderNotificationPromptSheet: View {
+    let prompt: ReminderNotificationPrompt
+    let tier: GlassTier
+    let onAllow: () -> Void
+    let onNotNow: () -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.curioColors) private var colors
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        SlideUpCard(tier: tier, spacing: 16, horizontalAlignment: .center) {
+            switch prompt {
+            case .rationale:
+                Text("Enable reminder alerts")
+                    .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 0))
+                    .foregroundStyle(colors.primary)
+                    .multilineTextAlignment(.center)
+
+                Text("Allow notifications so Curio can alert you when it's time to read your saved bookmarks.")
+                    .curioText(CurioFont.footnote)
+                    .foregroundStyle(colors.onSurface.opacity(0.7))
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 12) {
+                    Button(action: onNotNow) {
+                        Text("Not now")
+                            .curioText(CurioFont.titleSmall)
+                            .foregroundStyle(colors.onSurface.opacity(0.7))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 48)
+                            .background(colors.onSurface.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.curioPressBounce)
+                    .accessibilityIdentifier("reminder_permission_not_now")
+
+                    Button(action: onAllow) {
+                        Text("Allow notifications")
+                            .curioText(CurioFont.labelLarge.with(weight: .heavy, tracking: 0))
+                            .foregroundStyle(colors.onPrimary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 48)
+                            .background(colors.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.curioPressBounce)
+                    .accessibilityIdentifier("reminder_permission_allow")
+                }
+                .frame(maxWidth: .infinity)
+
+            case .deniedSettingsTip:
+                Text("Notifications are turned off")
+                    .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 0))
+                    .foregroundStyle(colors.secondary)
+                    .multilineTextAlignment(.center)
+
+                Text("Saved to read later. Turn on notifications in device settings to receive timed reminder alerts.")
+                    .curioText(CurioFont.footnote)
+                    .foregroundStyle(colors.onSurface.opacity(0.7))
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 12) {
+                    Button(action: onDismiss) {
+                        Text("Done")
+                            .curioText(CurioFont.titleSmall)
+                            .foregroundStyle(colors.onSurface.opacity(0.7))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 48)
+                            .background(colors.onSurface.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.curioPressBounce)
+                    .accessibilityIdentifier("reminder_permission_done")
+
+                    Button {
+                        #if canImport(UIKit)
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            openURL(url)
+                        }
+                        #endif
+                        onDismiss()
+                    } label: {
+                        Text("Open Settings")
+                            .curioText(CurioFont.labelLarge.with(weight: .heavy, tracking: 0))
+                            .foregroundStyle(colors.onPrimary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 48)
+                            .background(colors.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.curioPressBounce)
+                    .accessibilityIdentifier("reminder_permission_open_settings")
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
     }
 }
 

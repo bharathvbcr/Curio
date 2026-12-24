@@ -142,8 +142,8 @@ struct ReaderView: View {
 
             Spacer()
 
-            Text("READER VIEW")
-                .curioText(CurioFont.labelLarge.with(weight: .heavy, tracking: 1.5))
+            Text("Reader")
+                .curioText(CurioFont.labelLarge.with(weight: .heavy, tracking: 0.5))
                 .foregroundStyle(colors.primary)
 
             Spacer()
@@ -238,7 +238,7 @@ struct ReaderView: View {
         // `bookmark.title?.ifBlank { "Untitled Curio" } ?: "Untitled Curio"`.
         let title: String = {
             if let t = bookmark.title, !t.isBlank { return t }
-            return "Untitled Curio"
+            return "Untitled bookmark"
         }()
         Text(title)
             .curioText(CurioFont.headlineLarge.with(tracking: 0, lineHeight: 38))
@@ -293,8 +293,8 @@ struct ReaderView: View {
                 }
                 if let sourceAbstract = bookmark.sourceAbstract, !sourceAbstract.isBlank {
                     Divider().overlay(srcColor.opacity(0.15))
-                    Text("ABSTRACT")
-                        .curioText(CurioFont.labelSmall.with(weight: .black))
+                    Text("Abstract")
+                        .curioText(CurioFont.labelSmall.with(weight: .black, tracking: 0.6))
                         .foregroundStyle(srcColor)
                     Text(sourceAbstract)
                         .curioText(CurioFont.readerAbstract, scale: fontScale)
@@ -314,8 +314,8 @@ struct ReaderView: View {
         if bookmark.isDeepAnalyzed, let deep = bookmark.deepSummary, !deep.isBlank {
             Divider().overlay(colors.tertiary.opacity(0.2))
             Spacer().frame(height: 8)
-            Text("DEEP ANALYSIS")
-                .curioText(CurioFont.labelSmall.with(weight: .black))
+            Text("Deep summary")
+                .curioText(CurioFont.labelSmall.with(weight: .black, tracking: 0.6))
                 .foregroundStyle(colors.tertiary)
             Text(deep)
                 .curioText(CurioFont.readerDeepAnalysis, scale: fontScale)
@@ -329,7 +329,7 @@ struct ReaderView: View {
     @ViewBuilder
     private func summaryBlock(colors: CurioColorScheme) -> some View {
         // `bookmark.summary ?: "No Summary available. …"`.
-        let summary = bookmark.summary ?? "No Summary available. Execute AI analysis to generate a cognitive outline."
+        let summary = bookmark.summary ?? "No summary yet. Use Generate summary from the bookmark menu to create one."
         Text(summary)
             .curioText(CurioFont.readerBody, scale: fontScale)
             .foregroundStyle(colors.onSurface.opacity(0.85))
@@ -343,8 +343,8 @@ struct ReaderView: View {
     private func tagsBlock(colors: CurioColorScheme) -> some View {
         if !bookmark.tags.isEmpty {
             Spacer().frame(height: 16)
-            Text("TAGS")
-                .curioText(CurioFont.labelSmall.with(weight: .bold))
+            Text("Tags")
+                .curioText(CurioFont.labelSmall.with(weight: .bold, tracking: 0.6))
                 .foregroundStyle(colors.onSurface.opacity(0.4))
             FlowLayout(spacing: 8) {
                 ForEach(bookmark.tags, id: \.self) { tag in
@@ -369,8 +369,8 @@ struct ReaderView: View {
             Divider().overlay(colors.onSurface.opacity(0.1))
             Spacer().frame(height: 16)
 
-            Text("RAW TEXT TRANSCRIPTION")
-                .curioText(CurioFont.labelSmall.with(weight: .black))
+            Text("Text from image")
+                .curioText(CurioFont.labelSmall.with(weight: .black, tracking: 0.6))
                 .foregroundStyle(colors.primary)
 
             Text(ocr)

@@ -558,11 +558,37 @@ class BookmarkViewModel(
     fun isChronosFlowInstalled(): Boolean = chronosFlowInstalled
 
     /**
+     * Contextual notification prompt shown only when the user explicitly schedules a timed
+     * read-later reminder while notifications are not yet enabled.
+     */
+    sealed class ReminderNotificationPrompt {
+        /** First-time rationale explaining why notifications help before triggering the OS prompt. */
+        data class Rationale(
+            val bookmark: Bookmark,
+            val choice: ChronosReminderChoice
+        ) : ReminderNotificationPrompt()
+
+        /** Non-blocking tip shown on retry after a prior denial, with a direct path to OS settings. */
+        data class DeniedSettingsTip(
+            val bookmark: Bookmark,
+            val choice: ChronosReminderChoice
+        ) : ReminderNotificationPrompt()
+    }
+
+    private val _reminderNotificationPrompt = MutableStateFlow<ReminderNotificationPrompt?>(null)
+    val reminderNotificationPrompt: StateFlow<ReminderNotificationPrompt?> =
+        _reminderNotificationPrompt.asStateFlow()
+
+    /**
      * "Remind me to read later" for [bookmark]. Curio now owns the reminder in-house: it schedules
      * its own local notification (via [reminderScheduler]) for the time implied by [choice], so the
      * reminder fires whether or not the companion ChronosFlow app is installed. When ChronosFlow IS
      * installed we also mirror the item into its reading list (best-effort) so it appears in the
      * user's planner — but that no longer gates the reminder or the confirmation.
+     *
+     * For timed reminders, notification permission is requested contextually here instead of on
+     * cold start. If the user previously denied permission, we keep the read-later save intact and
+     * surface a non-blocking settings tip without re-triggering the OS prompt.
      */
     fun remindToReadLaterInChronosFlow(bookmark: Bookmark, choice: ChronosReminderChoice) {
         val url = bookmark.url?.takeIf { it.isNotBlank() } ?: bookmark.text.takeIf { it.isNotBlank() }
@@ -570,32 +596,131 @@ class BookmarkViewModel(
             setTransientSyncState(SyncUiState.Error("This bookmark has no link to read later."))
             return
         }
-        val title = (bookmark.sourceTitle ?: bookmark.title)?.takeIf { it.isNotBlank() }
         val remindAt = choice.toEpochMillis()
 
-        // Primary: Curio's own scheduled reminder notification.
-        if (remindAt != null) {
-            reminderScheduler.schedule(bookmark.id, title, url, remindAt)
+        if (remindAt == null) {
+            completeReadLaterWithoutAlert(bookmark, url, remindAt = null, message = "Saved to read later")
+            return
         }
 
-        // Optional mirror to ChronosFlow (only if installed). Best-effort; failures are ignored.
+        if (reminderScheduler.hasNotificationPermission()) {
+            reminderScheduler.markNotificationPermissionDenied(false)
+            scheduleReminderAndMirror(bookmark, url, choice, remindAt)
+            return
+        }
+
+        // Permission not granted: show a one-time rationale before the OS prompt, or if already
+        // denied (or on API < 33 where only system settings can re-enable), save for later and
+        // show a non-blocking tip with a direct link to notification settings.
+        if (reminderScheduler.wasNotificationPermissionDenied() ||
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU
+        ) {
+            completeReadLaterWithoutAlert(
+                bookmark,
+                url,
+                remindAt = remindAt,
+                message = "Saved to read later. Turn on notifications in Settings for reminder alerts."
+            )
+            _reminderNotificationPrompt.value = ReminderNotificationPrompt.DeniedSettingsTip(bookmark, choice)
+        } else {
+            _reminderNotificationPrompt.value = ReminderNotificationPrompt.Rationale(bookmark, choice)
+        }
+    }
+
+    /** Called by the UI after the OS `POST_NOTIFICATIONS` permission dialog returns. */
+    fun onNotificationPermissionResult(granted: Boolean) {
+        val prompt = _reminderNotificationPrompt.value as? ReminderNotificationPrompt.Rationale
+        _reminderNotificationPrompt.value = null
+        if (prompt == null) return
+
+        val url = prompt.bookmark.url?.takeIf { it.isNotBlank() }
+            ?: prompt.bookmark.text.takeIf { it.isNotBlank() }
+            ?: return
+        val remindAt = prompt.choice.toEpochMillis()
+
+        if (granted) {
+            reminderScheduler.markNotificationPermissionDenied(false)
+            if (remindAt != null) {
+                scheduleReminderAndMirror(prompt.bookmark, url, prompt.choice, remindAt)
+            } else {
+                completeReadLaterWithoutAlert(prompt.bookmark, url, remindAt = null, message = "Saved to read later")
+            }
+        } else {
+            reminderScheduler.markNotificationPermissionDenied(true)
+            completeReadLaterWithoutAlert(
+                prompt.bookmark,
+                url,
+                remindAt = remindAt,
+                message = "Saved to read later. Enable notifications in Settings to get reminder alerts."
+            )
+        }
+    }
+
+    /** Called when the user dismisses the rationale ("Not now") without requesting OS permission. */
+    fun onNotificationPermissionDismissed() {
+        val prompt = _reminderNotificationPrompt.value as? ReminderNotificationPrompt.Rationale
+        _reminderNotificationPrompt.value = null
+        if (prompt == null) return
+
+        reminderScheduler.markNotificationPermissionDenied(true)
+        val url = prompt.bookmark.url?.takeIf { it.isNotBlank() }
+            ?: prompt.bookmark.text.takeIf { it.isNotBlank() }
+            ?: return
+        completeReadLaterWithoutAlert(
+            prompt.bookmark,
+            url,
+            remindAt = prompt.choice.toEpochMillis(),
+            message = "Saved to read later. Enable notifications in Settings to get reminder alerts."
+        )
+    }
+
+    /** Dismisses any active reminder notification prompt (e.g. after opening Settings or tapping Done). */
+    fun dismissReminderNotificationPrompt() {
+        _reminderNotificationPrompt.value = null
+    }
+
+    private fun scheduleReminderAndMirror(
+        bookmark: Bookmark,
+        url: String,
+        choice: ChronosReminderChoice,
+        remindAt: Long
+    ) {
+        val title = (bookmark.sourceTitle ?: bookmark.title)?.takeIf { it.isNotBlank() }
+        reminderScheduler.schedule(bookmark.id, title, url, remindAt)
+        if (!bookmark.isSavedForLater) {
+            toggleSavedForLater(bookmark)
+        }
+        mirrorToChronosFlow(url, title, remindAt, bookmark.notes)
+        setTransientSyncState(
+            SyncUiState.Success("Curio will remind you ${choice.label.lowercase()}")
+        )
+    }
+
+    private fun completeReadLaterWithoutAlert(
+        bookmark: Bookmark,
+        url: String,
+        remindAt: Long?,
+        message: String
+    ) {
+        val title = (bookmark.sourceTitle ?: bookmark.title)?.takeIf { it.isNotBlank() }
+        if (!bookmark.isSavedForLater) {
+            toggleSavedForLater(bookmark)
+        }
+        mirrorToChronosFlow(url, title, remindAt, bookmark.notes)
+        setTransientSyncState(SyncUiState.Success(message))
+    }
+
+    private fun mirrorToChronosFlow(url: String, title: String?, remindAt: Long?, notes: String?) {
         if (chronosFlowInstalled) {
             viewModelScope.launch {
                 withContext(Dispatchers.IO) {
                     chronosFlowBridge.sendToReadingList(
                         url = url, title = title,
-                        reminderAtEpochMillis = remindAt, notes = bookmark.notes
+                        reminderAtEpochMillis = remindAt, notes = notes
                     )
                 }
             }
         }
-
-        setTransientSyncState(
-            SyncUiState.Success(
-                if (choice == ChronosReminderChoice.NONE) "Saved to read later"
-                else "Curio will remind you ${choice.label.lowercase()}"
-            )
-        )
     }
 
     /** Drops [bookmark] into ChronosFlow's quick-capture inbox. */

@@ -106,11 +106,11 @@ struct ManualAddBookmarkDialog: View {
 
     var body: some View {
         SlideUpCard(tier: tier, spacing: 16, horizontalAlignment: .center) {
-            Text("ADD SNIPPET OR URL")
-                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
+            Text("Add link or note")
+                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 0.4))
                 .foregroundStyle(colors.primary)
 
-            Text("Enter a URL link or a plain text snippet. You can instantly preview the summary before committing the bookmark database save.")
+            Text("Paste a link or write a note. You can preview a summary before saving it to your library.")
                 .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -122,7 +122,7 @@ struct ManualAddBookmarkDialog: View {
                 .padding(8)
                 .overlay(alignment: .topLeading) {
                     if textInput.isEmpty {
-                        Text("https://example.com/article\n\nOr type/paste your snippet to analyze here...")
+                        Text("https://example.com/article\n\nOr paste a note or quote to save…")
                             .curioText(CurioFont.bodyMedium.with(weight: .regular, tracking: 0))
                             .foregroundStyle(colors.onSurface.opacity(0.4))
                             .padding(12)
@@ -150,15 +150,15 @@ struct ManualAddBookmarkDialog: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(colors.primary)
-                Text("Architecting cognitive preview...")
-                    .curioText(CurioFont.labelSmall)
+                Text("Generating summary preview…")
+                    .curioText(CurioFont.labelSmall.with(tracking: 0.4))
                     .foregroundStyle(colors.primary)
             }
 
             if let summary = previewSummary {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("INSTANT AI PREVIEW")
-                        .curioText(CurioFont.labelSmall)
+                    Text("Summary preview")
+                        .curioText(CurioFont.labelSmall.with(tracking: 0.4))
                         .foregroundStyle(colors.primary)
                     Text(summary)
                         .curioText(CurioFont.bodySmall.with(lineHeight: 16))
@@ -182,7 +182,7 @@ struct ManualAddBookmarkDialog: View {
                         previewSummary = preview
                     }
                 } label: {
-                    Text("PREVIEW COGNITIVE SUMMARY")
+                    Text("Preview summary")
                         .curioText(CurioFont.labelLarge.with(weight: .heavy))
                         .foregroundStyle(colors.secondary)
                         .multilineTextAlignment(.center)
@@ -199,7 +199,7 @@ struct ManualAddBookmarkDialog: View {
 
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
-                    Text("CANCEL")
+                    Text("Cancel")
                         .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .padding(.horizontal, 12)
@@ -213,13 +213,13 @@ struct ManualAddBookmarkDialog: View {
 
                 Button {
                     if textInput.isBlank {
-                        errorText = "Field cannot be empty"
+                        errorText = "Enter a link or note to save"
                     } else {
                         onAddBookmark(textInput)
                         dismiss()
                     }
                 } label: {
-                    Text("PROCESS & ADD")
+                    Text("Save bookmark")
                         .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onPrimary)
                         .padding(.horizontal, 12)
@@ -267,11 +267,11 @@ struct NotesEditorDialog: View {
             spacing: 16,
             horizontalAlignment: .center
         ) {
-            Text(existingIsBlank ? "ADD A NOTE" : "EDIT NOTE")
-                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
+            Text(existingIsBlank ? "Add a note" : "Edit note")
+                .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 0.4))
                 .foregroundStyle(colors.tertiary)
 
-            Text("Your private annotation for this entry — thoughts, why you saved it, follow-ups. Stays on this device.")
+            Text("Your private note for this bookmark — thoughts, why you saved it, or follow-ups. Stays on this device.")
                 .curioText(CurioFont.bodySmall)
                 .foregroundStyle(colors.onSurface.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -298,7 +298,7 @@ struct NotesEditorDialog: View {
 
             HStack(spacing: 12) {
                 Button { dismiss() } label: {
-                    Text("CANCEL")
+                    Text("Cancel")
                         .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onSurface.opacity(0.6))
                         .padding(.horizontal, 12)
@@ -315,7 +315,7 @@ struct NotesEditorDialog: View {
                     let trimmed = noteInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     onSave(trimmed.isEmpty ? nil : trimmed)
                 } label: {
-                    Text(noteInput.isBlank && !existingIsBlank ? "CLEAR" : "SAVE")
+                    Text(noteInput.isBlank && !existingIsBlank ? "Clear" : "Save")
                         .curioText(CurioFont.labelLarge.with(weight: .black, tracking: 0))
                         .foregroundStyle(colors.onTertiary)
                         .padding(.horizontal, 12)
@@ -377,11 +377,11 @@ struct CurioEmptyState: View {
             }
 
             VStack(spacing: 8) {
-                Text("YOUR CURIO ARCHIVE IS EMPTY")
-                    .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 1.0))
+                Text("No bookmarks yet")
+                    .curioText(CurioFont.titleMedium.with(weight: .heavy, tracking: 0.4))
                     .foregroundStyle(colors.onSurface)
                     .multilineTextAlignment(.center)
-                Text("Sync down recent bookmarks from your X timeline, or manually input text snippets and web links to build your curated, searchable database.")
+                Text("Sync your recent X bookmarks, or add links and notes to start building your searchable library.")
                     .curioText(CurioFont.bodySmall.with(lineHeight: 18))
                     .foregroundStyle(colors.onSurface.opacity(0.6))
                     .multilineTextAlignment(.center)
@@ -389,8 +389,8 @@ struct CurioEmptyState: View {
             }
 
             Button(action: onActionClick) {
-                Text("INITIALIZE RETRIEVAL SYNC")
-                    .curioText(CurioFont.captionBlack.with(tracking: 0.5))
+                Text("Sync X bookmarks")
+                    .curioText(CurioFont.captionBlack.with(tracking: 0.3))
                     .foregroundStyle(colors.onPrimary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)

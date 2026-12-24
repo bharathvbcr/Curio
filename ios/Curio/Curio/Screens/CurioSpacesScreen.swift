@@ -677,7 +677,7 @@ private struct SpaceRulesEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             CurioSectionHeader(
-                title: "SMART RULES",
+                title: "Smart rules",
                 style: CurioFont.captionBold,
                 color: onSurface.opacity(0.6),
                 systemImage: "sparkles",
@@ -698,7 +698,16 @@ private struct SpaceRulesEditor: View {
                             accent: accent,
                             options: RuleField.allCases.map { ($0.label, $0) }
                         ) { field in
-                            rules[index] = SpaceRule(field: field, op: rule.op, value: rule.value)
+                            if field == .SOURCE {
+                                let parsed = SpaceRule.parseSourceType(rule.value)
+                                rules[index] = SpaceRule(
+                                    field: field,
+                                    op: .EQUALS,
+                                    value: parsed?.rawValue ?? ""
+                                )
+                            } else {
+                                rules[index] = SpaceRule(field: field, op: rule.op, value: rule.value)
+                            }
                         }
                         .accessibilityIdentifier("space_rule_field_\(index)")
 
@@ -724,25 +733,59 @@ private struct SpaceRulesEditor: View {
                         .buttonStyle(.plain)
                     }
 
-                    // Per-rule value field. Binding writes back via a fresh SpaceRule (value is `let`).
-                    let valueBinding = Binding<String>(
-                        get: { index < rules.count ? rules[index].value : "" },
-                        set: { newValue in
-                            guard index < rules.count else { return }
-                            let r = rules[index]
-                            rules[index] = SpaceRule(field: r.field, op: r.op, value: newValue)
+                    if rule.field == .SOURCE {
+                        let selectedSource = SpaceRule.parseSourceType(rule.value)
+                        FlowLayout(spacing: 6) {
+                            ForEach(SourceType.allCases, id: \.self) { source in
+                                let isSelected = selectedSource == source
+                                Button {
+                                    guard index < rules.count else { return }
+                                    let r = rules[index]
+                                    rules[index] = SpaceRule(field: r.field, op: r.op, value: source.rawValue)
+                                } label: {
+                                    Text(SpaceRule.sourceDisplayName(source))
+                                        .curioText(CurioFont.bodySmallBold)
+                                        .foregroundStyle(isSelected ? accent : onSurface.opacity(0.7))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            (isSelected ? accent.opacity(0.18) : onSurface.opacity(0.05)),
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        )
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(isSelected ? accent : onSurface.opacity(0.12), lineWidth: 1)
+                                        }
+                                        .minTouchTarget(44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                .accessibilityIdentifier("space_rule_source_\(index)_\(source.rawValue)")
+                            }
                         }
-                    )
-                    TextField(rulePlaceholder(rule.field), text: valueBinding)
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: 44)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(accent, lineWidth: 1)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("space_rule_value_\(index)")
+                    } else {
+                        // Per-rule value field. Binding writes back via a fresh SpaceRule (value is `let`).
+                        let valueBinding = Binding<String>(
+                            get: { index < rules.count ? rules[index].value : "" },
+                            set: { newValue in
+                                guard index < rules.count else { return }
+                                let r = rules[index]
+                                rules[index] = SpaceRule(field: r.field, op: r.op, value: newValue)
+                            }
+                        )
+                        TextField(rulePlaceholder(rule.field), text: valueBinding)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(accent, lineWidth: 1)
+                            }
+                            .accessibilityIdentifier("space_rule_value_\(index)")
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -860,7 +903,7 @@ private func rulePlaceholder(_ field: RuleField) -> String {
     case .KEYWORD: return "e.g. diffusion"
     case .TAG: return "e.g. transformers"
     case .CATEGORY: return "e.g. agents"
-    case .SOURCE: return "ARXIV, GITHUB, HUGGING_FACE, TWEET"
+    case .SOURCE: return "e.g. arXiv, GitHub, Hugging Face, X"
     case .AUTHOR: return "e.g. karpathy"
     case .URL: return "e.g. github.com"
     }

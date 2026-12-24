@@ -45,17 +45,57 @@ data class SpaceRule(
             ).any { test(it, needle) }
             RuleField.TAG -> b.tags.any { test(it, needle) }
             RuleField.CATEGORY -> b.category?.let { test(it, needle) } ?: false
-            RuleField.SOURCE -> b.sourceType?.name?.let { test(it, needle) } ?: false
+            RuleField.SOURCE -> matchesSource(b.sourceType, needle)
             RuleField.AUTHOR -> listOfNotNull(b.authorName, b.authorUsername, b.sourceAuthors)
                 .any { test(it, needle) }
             RuleField.URL -> b.url?.let { test(it, needle) } ?: false
         }
     }
 
+    private fun matchesSource(sourceType: SourceType?, needle: String): Boolean {
+        val src = sourceType ?: return false
+        val parsed = parseSourceType(needle)
+        if (parsed != null && op != RuleOp.STARTS_WITH) {
+            return src == parsed
+        }
+        return test(src.name, needle) || test(sourceDisplayName(src), needle)
+    }
+
     private fun test(haystack: String, needle: String): Boolean = when (op) {
         RuleOp.CONTAINS -> haystack.contains(needle, ignoreCase = true)
         RuleOp.EQUALS -> haystack.equals(needle, ignoreCase = true)
         RuleOp.STARTS_WITH -> haystack.startsWith(needle, ignoreCase = true)
+    }
+
+    companion object {
+        /** User-facing display label for a [SourceType] in Smart Space rules. */
+        fun sourceDisplayName(type: SourceType): String = when (type) {
+            SourceType.ARXIV -> "arXiv"
+            SourceType.GITHUB -> "GitHub"
+            SourceType.HUGGING_FACE -> "Hugging Face"
+            SourceType.TWEET -> "X"
+            SourceType.DOI -> "DOI"
+        }
+
+        /**
+         * Resolves a user-entered or persisted source rule value (either a friendly label like
+         * `"Hugging Face"` / `"X"` or a canonical enum token like `"HUGGING_FACE"` / `"TWEET"`)
+         * to its canonical [SourceType], or null when unrecognized.
+         */
+        fun parseSourceType(raw: String): SourceType? {
+            val normalized = raw.trim().lowercase()
+                .replace("_", "")
+                .replace("-", "")
+                .replace(" ", "")
+            return when (normalized) {
+                "arxiv" -> SourceType.ARXIV
+                "github" -> SourceType.GITHUB
+                "huggingface", "hf" -> SourceType.HUGGING_FACE
+                "tweet", "x", "twitter", "xpost" -> SourceType.TWEET
+                "doi" -> SourceType.DOI
+                else -> null
+            }
+        }
     }
 }
 

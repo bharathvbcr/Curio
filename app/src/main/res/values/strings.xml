@@ -1,3 +1,130 @@
 <resources>
     <string name="app_name">Curio</string>
+
+    <!-- MainActivity / share & OAuth -->
+    <string name="share_nothing_to_save">Nothing to save</string>
+    <string name="share_saved_to_curio">Saved to Curio</string>
+    <string name="share_sign_in_to_finish">Sign in to Curio to finish saving</string>
+    <string name="login_failed_with_reason">Could not sign in: %1$s</string>
+    <string name="login_unknown_error">Unknown error</string>
+    <string name="browser_open_error">Could not open your browser. Please try again.</string>
+
+    <!-- Login screen -->
+    <string name="login_brand_title">CURIO</string>
+    <string name="login_subtitle">AI BOOKMARK LIBRARY</string>
+    <string name="login_card_headline">Sync and organize your X bookmarks</string>
+    <string name="login_privacy_disclosure">Sign in securely with your X account. Your login stays encrypted on this device. Reading text from screenshots runs on-device; AI summaries, tags, and chat use xAI (Grok) in the cloud — only your saved post text is sent, and only when you sync or analyze.</string>
+    <string name="login_signing_in">Signing in…</string>
+    <string name="login_signing_in_cd">Signing in to X</string>
+    <string name="login_connect_with_x">Connect with X</string>
+    <string name="login_trust_markers">Encrypted · Read-only · Your data</string>
+
+    <!-- Manual add bookmark dialog -->
+    <string name="manual_add_title">Add link or note</string>
+    <string name="manual_add_description">Paste a link or write a note. You can preview a summary before saving it to your library.</string>
+    <string name="manual_add_placeholder">https://example.com/article\n\nOr paste a note or quote to save…</string>
+    <string name="manual_add_empty_error">Enter a link or note to save</string>
+    <string name="manual_add_preview_loading">Generating summary preview…</string>
+    <string name="manual_add_preview_header">Summary preview</string>
+    <string name="manual_add_preview_button">Preview summary</string>
+    <string name="manual_add_submit_button">Save bookmark</string>
+
+    <!-- Notes editor dialog -->
+    <string name="notes_add_title">Add a note</string>
+    <string name="notes_edit_title">Edit note</string>
+    <string name="notes_description">Your private note for this bookmark — thoughts, why you saved it, or follow-ups. Stays on this device.</string>
+    <string name="notes_placeholder">Type your note here…</string>
+    <string name="notes_clear">Clear</string>
+    <string name="notes_save">Save</string>
+
+    <!-- Empty archive state -->
+    <string name="empty_state_icon_cd">No bookmarks</string>
+    <string name="empty_state_title">No bookmarks yet</string>
+    <string name="empty_state_body">Sync your recent X bookmarks, or add links and notes to start building your searchable library.</string>
+    <string name="empty_state_action">Sync X bookmarks</string>
+
+    <!-- Reader view -->
+    <string name="reader_back_cd">Go back to bookmarks</string>
+    <string name="reader_header">Reader</string>
+    <string name="reader_zoom_out_label">A-</string>
+    <string name="reader_zoom_reset_label">A</string>
+    <string name="reader_zoom_in_label">A+</string>
+    <string name="reader_zoom_out_cd">Decrease font size</string>
+    <string name="reader_zoom_reset_cd">Reset font size</string>
+    <string name="reader_zoom_in_cd">Increase font size</string>
+    <string name="reader_uncategorized">Uncategorized</string>
+    <string name="reader_untitled">Untitled bookmark</string>
+    <string name="reader_link_open_error">Couldn\'t open link</string>
+    <string name="reader_abstract_header">Abstract</string>
+    <string name="reader_deep_analysis_header">Deep summary</string>
+    <string name="reader_no_summary">No summary yet. Use Generate summary from the bookmark menu to create one.</string>
+    <string name="reader_tags_header">Tags</string>
+    <string name="reader_ocr_header">Text from image</string>
+    <plurals name="reader_mentioned_in_bookmarks">
+        <item quantity="one">Mentioned in %1$d bookmark</item>
+        <item quantity="other">Mentioned in %1$d bookmarks</item>
+    </plurals>
+
+    <!-- Export archive dialog -->
+    <string name="export_dialog_title">Export bookmarks</string>
+    <plurals name="export_bookmarks_description">
+        <item quantity="one">Export %1$d bookmark as JSON, CSV, BibTeX, RIS, CSL-JSON, or Markdown.</item>
+        <item quantity="other">Export %1$d bookmarks as JSON, CSV, BibTeX, RIS, CSL-JSON, or Markdown.</item>
+    </plurals>
+    <string name="export_format_json">JSON</string>
+    <string name="export_format_csv">CSV</string>
+    <string name="export_format_bibtex">BibTeX</string>
+    <string name="export_format_ris">RIS</string>
+    <string name="export_format_csl_json">CSL-JSON</string>
+    <string name="export_format_markdown">Markdown</string>
+    <string name="export_copied_and_shared">Copied &amp; share sheet opened</string>
+    <string name="export_bibtex_label">BibTeX citations</string>
+    <string name="export_citations_label">%1$s citations</string>
+
+    <!-- Contextual reminder notification prompt -->
+    <string name="reminder_permission_title">Enable reminder alerts</string>
+    <string name="reminder_permission_body">Allow notifications so Curio can alert you when it\'s time to read your saved bookmarks.</string>
+    <string name="reminder_permission_allow">Allow notifications</string>
+    <string name="reminder_permission_not_now">Not now</string>
+    <string name="reminder_permission_denied_title">Notifications are turned off</string>
+    <string name="reminder_permission_denied_body">Saved to read later. Turn on notifications in device settings to receive timed reminder alerts.</string>
+    <string name="reminder_permission_open_settings">Open Settings</string>
+    <string name="reminder_permission_done">Done</string>
+
+    <!-- Smart Spaces rules & dialogs -->
+    <string name="spaces_rules_header">Smart rules</string>
+    <string name="spaces_rules_subtitle">Auto-file bookmarks that match these conditions.</string>
+    <string name="spaces_remove_rule_cd">Remove rule</string>
+    <string name="spaces_rule_value_label">Rule value</string>
+    <string name="spaces_choose_cd">Choose</string>
+    <string name="spaces_add_rule">Add a rule</string>
+    <string name="spaces_add_another_rule">Add another rule</string>
+    <string name="spaces_match_label">Match</string>
+    <string name="spaces_match_any">Any rule</string>
+    <string name="spaces_match_all">All rules</string>
+    <string name="spaces_auto_file_title">Auto-file matches</string>
+    <string name="spaces_auto_file_on">New &amp; existing matches are filed automatically.</string>
+    <string name="spaces_auto_file_off">Rules run only when you tap Apply.</string>
+    <string name="spaces_rule_placeholder_keyword">e.g. diffusion</string>
+    <string name="spaces_rule_placeholder_tag">e.g. transformers</string>
+    <string name="spaces_rule_placeholder_category">e.g. agents</string>
+    <string name="spaces_rule_placeholder_source">e.g. arXiv, GitHub, Hugging Face, X</string>
+    <string name="spaces_rule_placeholder_author">e.g. karpathy</string>
+    <string name="spaces_rule_placeholder_url">e.g. github.com</string>
+    <string name="spaces_source_arxiv">arXiv</string>
+    <string name="spaces_source_github">GitHub</string>
+    <string name="spaces_source_hugging_face">Hugging Face</string>
+    <string name="spaces_source_tweet">X</string>
+    <string name="spaces_source_doi">DOI</string>
+    <string name="spaces_delete_title">Delete Space</string>
+    <plurals name="spaces_delete_body">
+        <item quantity="one">Delete \"%1$s\"? The %2$d bookmark inside stays in your library — it\'s just unfiled from this Space.</item>
+        <item quantity="other">Delete \"%1$s\"? The %2$d bookmarks inside stay in your library — they\'re just unfiled from this Space.</item>
+    </plurals>
+    <string name="spaces_delete_confirm">Delete</string>
+    <string name="spaces_move_title">Move to Space</string>
+    <string name="spaces_empty_list">You don\'t have any Spaces yet.</string>
+
+    <!-- Common actions -->
+    <string name="action_cancel">Cancel</string>
 </resources>

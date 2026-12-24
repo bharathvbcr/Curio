@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,19 +80,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.RuleField
 import com.example.domain.model.RuleMatch
 import com.example.domain.model.RuleOp
+import com.example.domain.model.SourceType
 import com.example.domain.model.Space
 import com.example.domain.model.SpaceRule
 import com.example.domain.model.SpaceRules
 import com.example.ui.components.CurioGlassSurface
+import com.example.ui.components.CurioSelectableChip
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.bounceScale
 import com.example.ui.theme.glassSurface
@@ -656,7 +662,7 @@ private fun SpaceRulesEditor(
     val onSurface = MaterialTheme.colorScheme.onSurface
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         CurioSectionHeader(
-            text = "SMART RULES",
+            text = stringResource(R.string.spaces_rules_header),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = onSurface.copy(alpha = 0.6f),
             leadingIcon = Icons.Filled.AutoAwesome,
@@ -665,7 +671,7 @@ private fun SpaceRulesEditor(
             iconSpacing = 6.dp
         )
         Text(
-            "Auto-file bookmarks that match these conditions.",
+            stringResource(R.string.spaces_rules_subtitle),
             style = MaterialTheme.typography.labelSmall,
             color = onSurface.copy(alpha = 0.45f)
         )
@@ -685,7 +691,16 @@ private fun SpaceRulesEditor(
                         accent = accent,
                         modifier = Modifier.testTag("space_rule_field_$index")
                     ) { field ->
-                        rules[index] = rule.copy(field = field)
+                        rules[index] = if (field == RuleField.SOURCE) {
+                            val parsed = SpaceRule.parseSourceType(rule.value)
+                            rule.copy(
+                                field = field,
+                                op = RuleOp.EQUALS,
+                                value = parsed?.name ?: ""
+                            )
+                        } else {
+                            rule.copy(field = field)
+                        }
                     }
                     RuleOpDropdown(text = rule.op.label, accent = accent) { op ->
                         rules[index] = rule.copy(op = op)
@@ -700,25 +715,56 @@ private fun SpaceRulesEditor(
                     ) {
                         Icon(
                             Icons.Filled.Close,
-                            contentDescription = "Remove rule",
+                            contentDescription = stringResource(R.string.spaces_remove_rule_cd),
                             tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                androidx.compose.material3.OutlinedTextField(
-                    value = rule.value,
-                    onValueChange = { rules[index] = rule.copy(value = it) },
-                    singleLine = true,
-                    label = { Text("Rule value") },
-                    placeholder = { Text(rulePlaceholder(rule.field)) },
-                    modifier = Modifier.fillMaxWidth().testTag("space_rule_value_$index"),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accent,
-                        unfocusedBorderColor = onSurface.copy(alpha = 0.15f)
-                    ),
-                    shape = RoundedCornerShape(10.dp)
-                )
+                if (rule.field == RuleField.SOURCE) {
+                    val selectedSource = SpaceRule.parseSourceType(rule.value)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup()
+                            .testTag("space_rule_value_$index"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SourceType.entries.forEach { source ->
+                            val isSelected = selectedSource == source
+                            CurioSelectableChip(
+                                selected = isSelected,
+                                onClick = { rules[index] = rule.copy(value = source.name) },
+                                modifier = Modifier.testTag("space_rule_source_${index}_${source.name}"),
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = if (isSelected) accent.copy(alpha = 0.18f) else onSurface.copy(alpha = 0.05f),
+                                borderColor = if (isSelected) accent else onSurface.copy(alpha = 0.12f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = sourceLabel(source),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isSelected) accent else onSurface.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = rule.value,
+                        onValueChange = { rules[index] = rule.copy(value = it) },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.spaces_rule_value_label)) },
+                        placeholder = { Text(rulePlaceholder(rule.field)) },
+                        modifier = Modifier.fillMaxWidth().testTag("space_rule_value_$index"),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = onSurface.copy(alpha = 0.15f)
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
             }
         }
 
@@ -735,7 +781,7 @@ private fun SpaceRulesEditor(
         ) {
             Icon(Icons.Default.Add, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Text(
-                if (rules.isEmpty()) "Add a rule" else "Add another rule",
+                if (rules.isEmpty()) stringResource(R.string.spaces_add_rule) else stringResource(R.string.spaces_add_another_rule),
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                 color = accent
             )
@@ -745,7 +791,7 @@ private fun SpaceRulesEditor(
         if (rules.isNotEmpty()) {
             if (rules.size > 1) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Match", style = MaterialTheme.typography.bodySmall, color = onSurface.copy(alpha = 0.6f))
+                    Text(stringResource(R.string.spaces_match_label), style = MaterialTheme.typography.bodySmall, color = onSurface.copy(alpha = 0.6f))
                     RuleMatch.entries.forEach { mode ->
                         val selected = mode == matchMode
                         Box(
@@ -756,7 +802,7 @@ private fun SpaceRulesEditor(
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                if (mode == RuleMatch.ANY) "Any rule" else "All rules",
+                                if (mode == RuleMatch.ANY) stringResource(R.string.spaces_match_any) else stringResource(R.string.spaces_match_all),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = if (selected) accent else onSurface.copy(alpha = 0.6f)
                             )
@@ -765,8 +811,8 @@ private fun SpaceRulesEditor(
                 }
             }
             CurioToggleRow(
-                title = "Auto-file matches",
-                subtitle = if (autoFile) "New & existing matches are filed automatically." else "Rules run only when you tap Apply.",
+                title = stringResource(R.string.spaces_auto_file_title),
+                subtitle = if (autoFile) stringResource(R.string.spaces_auto_file_on) else stringResource(R.string.spaces_auto_file_off),
                 checked = autoFile,
                 onCheckedChange = onAutoFileChange,
                 titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -834,7 +880,7 @@ private fun <T> RuleEnumDropdown(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(text, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = accent)
-            Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose", tint = accent, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.spaces_choose_cd), tint = accent, modifier = Modifier.size(18.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (label, value) ->
@@ -851,13 +897,23 @@ private fun <T> RuleEnumDropdown(
 }
 
 /** Field-specific hint text for a rule's value input. */
+@Composable
 private fun rulePlaceholder(field: RuleField): String = when (field) {
-    RuleField.KEYWORD -> "e.g. diffusion"
-    RuleField.TAG -> "e.g. transformers"
-    RuleField.CATEGORY -> "e.g. agents"
-    RuleField.SOURCE -> "ARXIV, GITHUB, HUGGING_FACE, TWEET"
-    RuleField.AUTHOR -> "e.g. karpathy"
-    RuleField.URL -> "e.g. github.com"
+    RuleField.KEYWORD -> stringResource(R.string.spaces_rule_placeholder_keyword)
+    RuleField.TAG -> stringResource(R.string.spaces_rule_placeholder_tag)
+    RuleField.CATEGORY -> stringResource(R.string.spaces_rule_placeholder_category)
+    RuleField.SOURCE -> stringResource(R.string.spaces_rule_placeholder_source)
+    RuleField.AUTHOR -> stringResource(R.string.spaces_rule_placeholder_author)
+    RuleField.URL -> stringResource(R.string.spaces_rule_placeholder_url)
+}
+
+@Composable
+private fun sourceLabel(source: SourceType): String = when (source) {
+    SourceType.ARXIV -> stringResource(R.string.spaces_source_arxiv)
+    SourceType.GITHUB -> stringResource(R.string.spaces_source_github)
+    SourceType.HUGGING_FACE -> stringResource(R.string.spaces_source_hugging_face)
+    SourceType.TWEET -> stringResource(R.string.spaces_source_tweet)
+    SourceType.DOI -> stringResource(R.string.spaces_source_doi)
 }
 
 @Composable
@@ -869,9 +925,12 @@ private fun DeleteSpaceDialog(space: Space, tier: GlassTier, onDismiss: () -> Un
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
                 val dismiss = LocalSlideUpDismiss.current
-                Text("DELETE SPACE", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.error, letterSpacing = 1.sp))
                 Text(
-                    "Delete \"${space.name}\"? The ${space.count} bookmark${if (space.count == 1) "" else "s"} inside stay in your library — they're just unfiled from this Space.",
+                    stringResource(R.string.spaces_delete_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.error, letterSpacing = 0.4.sp)
+                )
+                Text(
+                    pluralStringResource(R.plurals.spaces_delete_body, space.count, space.name, space.count),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                 )
@@ -884,7 +943,10 @@ private fun DeleteSpaceDialog(space: Space, tier: GlassTier, onDismiss: () -> Un
                             .pressBounce { dismiss() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("CANCEL", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)))
+                        Text(
+                            stringResource(R.string.action_cancel),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        )
                     }
                     Box(
                         modifier = Modifier
@@ -895,7 +957,10 @@ private fun DeleteSpaceDialog(space: Space, tier: GlassTier, onDismiss: () -> Un
                             .testTag("space_delete_confirm_${space.id}"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("DELETE", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onError))
+                        Text(
+                            stringResource(R.string.spaces_delete_confirm),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onError)
+                        )
                     }
                 }
     }
@@ -922,14 +987,14 @@ internal fun AssignToSpaceDialog(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
                 Text(
-                    "MOVE TO SPACE",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp),
+                    stringResource(R.string.spaces_move_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, letterSpacing = 0.4.sp),
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
 
                 if (spaces.isEmpty()) {
                     Text(
-                        "You don't have any Spaces yet.",
+                        stringResource(R.string.spaces_empty_list),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                         modifier = Modifier.padding(vertical = 4.dp)
