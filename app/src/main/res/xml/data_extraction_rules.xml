@@ -3,16 +3,19 @@
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
    The OAuth/HF token DataStore is excluded from both: the access/refresh tokens are
    encrypted with a non-exportable AndroidKeyStore key (useless if restored elsewhere),
-   and it also holds the X userId/username in cleartext. The Room research index
-   (curio_database) is intentionally left backed up so users keep their library.
+   and it also holds the X userId/username in cleartext. The internal models/ directory
+   (~180 MB on-device TFLite weights) is also excluded to avoid cloud backup quota failures.
+   The Room research index (curio_database) is excluded below and re-synced from cloud.
 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="datastore/curio_tokens.preferences_pb"/>
+        <exclude domain="file" path="models"/>
         <exclude domain="database" path="curio_database"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/curio_tokens.preferences_pb"/>
+        <exclude domain="file" path="models"/>
         <exclude domain="database" path="curio_database"/>
     </device-transfer>
 </data-extraction-rules>
