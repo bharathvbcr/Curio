@@ -183,16 +183,22 @@ class BookmarkDaoTest {
         dao.insertBookmarks(listOf(full))
         dao.updateEmbedding("full-1", embedding)
 
-        assertEquals(full, dao.getBookmarkById("full-1"))
-        assertEquals(full, dao.getBookmarks(uid).first().single())
-        assertEquals(full, dao.observeAll().first().single())
-        assertEquals(full, dao.search(uid, "Transformer").first().single())
-        assertEquals(full, dao.byCategory(uid, "architecture").first().single())
-        assertEquals(full, dao.getBookmarkBySourceId("1706.03762", uid))
-        assertEquals(full, dao.getBookmarksWithSourceId(uid).single())
-        assertEquals(full, dao.getBookmarksByUserDirect(uid).single())
-        assertEquals(full, dao.getAllBookmarksDirect().single())
-        assertEquals(full, dao.getBookmarksByIds(listOf("full-1")).single())
+        // BookmarkEntity.equals compares only `id`, so compare the data-class toString(),
+        // which renders every column, to actually verify each field round-trips.
+        fun assertMatchesFull(row: BookmarkEntity?) {
+            assertEquals(full.toString(), row.toString())
+        }
+
+        assertMatchesFull(dao.getBookmarkById("full-1"))
+        assertMatchesFull(dao.getBookmarks(uid).first().single())
+        assertMatchesFull(dao.observeAll().first().single())
+        assertMatchesFull(dao.search(uid, "Transformer").first().single())
+        assertMatchesFull(dao.byCategory(uid, "architecture").first().single())
+        assertMatchesFull(dao.getBookmarkBySourceId("1706.03762", uid))
+        assertMatchesFull(dao.getBookmarksWithSourceId(uid).single())
+        assertMatchesFull(dao.getBookmarksByUserDirect(uid).single())
+        assertMatchesFull(dao.getAllBookmarksDirect().single())
+        assertMatchesFull(dao.getBookmarksByIds(listOf("full-1")).single())
 
         // Also verify unembedded, allUnembedded, unenriched, and unfiled queries on an unfiled unembedded row.
         val unfiledUnembedded = full.copy(
