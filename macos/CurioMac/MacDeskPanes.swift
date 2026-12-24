@@ -167,7 +167,7 @@ struct DeskReader: View {
     /// Web images only; a `file:` or custom-scheme URL from a synced post is ignored.
     private var imageURL: URL? {
         guard let raw = MacDeskLibrary.nonempty(bookmark.imageUrl) else { return nil }
-        return MacDeskLibrary.safeWebURL(raw)
+        return CurioFormat.safeWebURL(raw)
     }
 
     private var header: some View {
@@ -640,7 +640,7 @@ struct DeskResearchCard: View {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(research.citations.enumerated()), id: \.offset) { _, raw in
                                 // Citations come from a model: only web links become buttons.
-                                if let url = MacDeskLibrary.safeWebURL(raw) {
+                                if let url = CurioFormat.safeWebURL(raw) {
                                     Button(raw) { _ = NSWorkspace.shared.open(url) }
                                         .buttonStyle(.link)
                                         .lineLimit(1)
@@ -846,7 +846,7 @@ struct DeskNewBookmarkSheet: View {
         .onAppear {
             // Offer a copied web link, the most common reason to open this sheet.
             if text.isEmpty, let copied = NSPasteboard.general.string(forType: .string),
-               MacDeskLibrary.safeWebURL(copied) != nil {
+               CurioFormat.safeWebURL(copied) != nil {
                 text = copied.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }

@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.URI
 import java.net.URISyntaxException
-import java.util.Locale
 
 /**
  * Lightweight markdown renderer for AI-generated copy (deep analysis, chat).
@@ -253,16 +252,18 @@ private fun parseInline(text: String, accent: Color, codeColor: Color): Annotate
  * Returns true only for well-formed `http` or `https` URIs with a non-blank host and no
  * whitespace or control characters, preventing arbitrary URI schemes (e.g. `curio-oauth:`,
  * `tel:`, `intent:`, `file:`, `javascript:`) from becoming clickable link annotations.
+ *
+ * Markdown links are dispatched verbatim to `LocalUriHandler`, so on top of the shared
+ * [safeWebUri] scheme/host allowlist the raw string must already be strictly RFC 3986
+ * parseable (no trimming, no whitespace, no unescaped reserved characters).
  */
 internal fun isSafeMarkdownUrl(url: String): Boolean {
     if (url.isEmpty()) return false
     if (url.any { it.isWhitespace() || it.isISOControl() }) return false
-    val uri = try {
+    try {
         URI(url)
     } catch (_: URISyntaxException) {
         return false
     }
-    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-    if (scheme != "http" && scheme != "https") return false
-    return !uri.host.isNullOrBlank()
+    return safeWebUri(url) != null
 }

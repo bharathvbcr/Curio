@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -111,7 +110,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.AutoAwesome
-import android.content.Intent
 import kotlinx.coroutines.launch
 import com.example.MainActivity
 import com.example.R
@@ -377,18 +375,13 @@ fun ReaderViewScreen(
                     )
 
                     // URL or domain link
-                    val linkOpenError = stringResource(R.string.reader_link_open_error)
                     bookmark.url?.ifBlank { null }?.let { urlString ->
                         Box(
                             modifier = Modifier
                                 .minTouchTarget(48.dp)
                                 .tappable {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString))
-                                        context.startActivity(intent)
-                                    } catch (e: Exception) {
-                                        CurioNotifier.notify(context, linkOpenError)
-                                    }
+                                    // Validates the http(s) allowlist and reports failures itself.
+                                    openUrl(context, urlString)
                                 },
                             contentAlignment = Alignment.CenterStart
                         ) {

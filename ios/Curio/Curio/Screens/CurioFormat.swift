@@ -240,12 +240,58 @@ enum CurioFormat {
         return "https://x.com/\(handle)/status/\(id)"
     }
 
-    /// Opens a URL in the system browser, normalising a bare host to https. Port of
-    /// `openUrl(context, rawUrl)`.
+    /// Validates that `rawUrl` is an explicit `http` or `https` URL with a non-empty host.
+    /// Shared by iOS and macOS (reader links, model citations, pasted links); matches Android
+    /// `safeWebUri`.
+    static func safeWebURL(_ rawUrl: String?) -> URL? {
+        guard let trimmed = rawUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    /// Resolves `rawUrl` into a validated `http` or `https` URL, allowing bare-host normalization
+    /// (e.g. `example.com` or `example.com:8080/path`) while rejecting explicit non-HTTP(S) schemes.
+    static func resolveOpenableWebURL(_ rawUrl: String?) -> URL? {
+        guard let trimmed = rawUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if let direct = safeWebURL(trimmed) {
+            return direct
+        }
+
+        let firstDelimiter = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+        let authorityCandidate = firstDelimiter.map { String(trimmed[..<$0]) } ?? trimmed
+        guard !authorityCandidate.isEmpty,
+              !authorityCandidate.contains(where: \.isWhitespace) else {
+            return nil
+        }
+
+        if let colonIdx = authorityCandidate.firstIndex(of: ":") {
+            let hostPart = authorityCandidate[..<colonIdx]
+            let portPart = authorityCandidate[authorityCandidate.index(after: colonIdx)...]
+            let isHostPort = !portPart.isEmpty
+                && portPart.allSatisfy { $0.isASCII && $0.isNumber }
+                && (Int(portPart).map { (1...65535).contains($0) } ?? false)
+                && (hostPart.contains(".") || hostPart.lowercased() == "localhost")
+            if !isHostPort {
+                return nil
+            }
+        }
+
+        return safeWebURL("https://\(trimmed)")
+    }
+
+    /// Opens a validated http(s) URL in the system browser, normalising a bare host to https.
+    /// Port of `openUrl(context, rawUrl)`.
     ///
     /// Returns `.noLink` when the URL is blank ("No link on this bookmark"), `.failed` when the URL
-    /// cannot be opened ("Couldn't open link"), or `.opened` on success — the call site maps these
-    /// to the matching transient overlays the Android Toasts produced.
+    /// is rejected or cannot be opened ("Couldn't open link"), or `.opened` on success — the call
+    /// site maps these to the matching transient overlays the Android Toasts produced.
     enum OpenUrlResult: Sendable, Equatable { case opened, noLink, failed }
 
     @MainActor
@@ -254,10 +300,7 @@ enum CurioFormat {
         guard let trimmed = rawUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return .noLink
         }
-        let normalized = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
-            ? trimmed
-            : "https://\(trimmed)"
-        guard let url = URL(string: normalized) else { return .failed }
+        guard let url = resolveOpenableWebURL(trimmed) else { return .failed }
         #if canImport(UIKit)
         guard UIApplication.shared.canOpenURL(url) else { return .failed }
         UIApplication.shared.open(url, options: [:], completionHandler: nil)

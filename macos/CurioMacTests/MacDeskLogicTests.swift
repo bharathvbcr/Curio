@@ -111,15 +111,6 @@ struct MacDeskLogicTests {
         #expect(MacDeskLibrary.counted(2, "bookmark") == "2 bookmarks")
     }
 
-    @Test("only web links from a model can be opened")
-    func safeLinks() {
-        #expect(MacDeskLibrary.safeWebURL("https://example.com/a?b=1") != nil)
-        #expect(MacDeskLibrary.safeWebURL(" http://example.com ") != nil)
-        for hostile in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "https://", "ftp://x.test", "", "x-apple.systempreferences:", "curio-oauth://callback"] {
-            #expect(MacDeskLibrary.safeWebURL(hostile) == nil, "\(hostile)")
-        }
-    }
-
     // MARK: - Exports
 
     @Test("CSV survives quotes, commas, and line breaks")

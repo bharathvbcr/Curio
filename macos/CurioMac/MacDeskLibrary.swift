@@ -756,14 +756,6 @@ enum MacDeskLibrary {
         !bookmarks.allSatisfy(\.isSavedForLater)
     }
 
-    /// http(s) only, for links that come back from a model rather than from the library.
-    static func safeWebURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty else { return nil }
-        return url
-    }
-
     /// Words for a count: "1 bookmark", "3 bookmarks".
     static func counted(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
         "\(count) \(count == 1 ? singular : (plural ?? singular + "s"))"

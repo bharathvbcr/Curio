@@ -251,7 +251,9 @@ struct ReaderView: View {
     private func urlBlock(colors: CurioColorScheme) -> some View {
         // `bookmark.url?.ifBlank { null }?.let { … }`.
         if let raw = bookmark.url, !raw.isBlank {
-            if let url = URL(string: raw) {
+            // Only explicit http(s) links with a host become tappable (CWE-939); synced
+            // bookmarks can carry arbitrary schemes, which render as inert text instead.
+            if let url = CurioFormat.safeWebURL(raw) {
                 Link(destination: url) {
                     Text(raw)
                         .curioText(CurioFont.bodySmall)
