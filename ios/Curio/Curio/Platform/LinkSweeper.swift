@@ -56,6 +56,9 @@ actor LinkSweeper {
 
     private let store: BookmarkStore
     private let cloudMirror: CloudMirror
+    /// The app's shared semantic index. The sweeper deletes straight from `store`, bypassing
+    /// `BookmarkRepositoryImpl.deleteBookmarks`, so it must evict dead bookmarks' vectors itself.
+    private let vectorIndex: VectorIndex?
     private let session: URLSession
     private let hostResolver: @Sendable (String) async -> [String]
 
@@ -71,15 +74,17 @@ actor LinkSweeper {
     /// Quick HEAD-check connect/read timeout. Mirrors OkHttp `connectTimeout(5s)` / `readTimeout(5s)`.
     private static let requestTimeout: TimeInterval = 5
 
-    /// Test seam: inject the cloud mirror, session, and/or DNS resolver directly.
+    /// Test seam: inject the cloud mirror, vector index, session, and/or DNS resolver directly.
     init(
         store: BookmarkStore,
         cloudMirror: CloudMirror,
+        vectorIndex: VectorIndex? = nil,
         session: URLSession? = nil,
         hostResolver: (@Sendable (String) async -> [String])? = nil
     ) {
         self.store = store
         self.cloudMirror = cloudMirror
+        self.vectorIndex = vectorIndex
         self.hostResolver = hostResolver ?? Self.resolveHostIPs
 
         // A dedicated session mirroring the sweeper's own short-timeout OkHttpClient (independent of
@@ -132,6 +137,9 @@ actor LinkSweeper {
             if await checkUrlIsBroken(urlString) {
                 Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
                 await store.deleteBookmarks(ids: [entity.id])
+                // Keep the shared in-memory index coherent so semantic search / RAG never return the
+                // deleted bookmark's vector (mirrors BookmarkRepositoryImpl.deleteBookmarks).
+                await vectorIndex?.remove(userId: entity.userId, ids: [entity.id])
                 // Best-effort cloud mirror of the deletion; a Firestore failure is logged, not fatal.
                 await cloudMirror.deleteBookmarks(ids: [entity.id])
 

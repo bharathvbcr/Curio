@@ -9,7 +9,7 @@ import Testing
 ///   its own cancellation, so the `.timeout` branch needs an explicit re-check).
 /// - `LinkSweeper` deletes only on a dead link confirmed by BOTH HEAD and GET — some servers
 ///   answer 404 to HEAD while serving GET fine, and deletion is irreversible.
-@Suite("Hardening")
+@Suite("Hardening", .serialized)
 struct HardeningTests {
 
     // MARK: - withTimeout
@@ -107,6 +107,40 @@ struct HardeningTests {
         let all = await store.getAllBookmarksDirect()
         #expect(!all.contains { $0.id == "dead1" })
         #expect(mirror.deleted == ["dead1"])
+    }
+
+    @Test("Dead-link delete evicts the bookmark's vector from the shared VectorIndex")
+    func deadLinkDeleteEvictsVectorIndex() async throws {
+        let store = try makeStore()
+        await store.insertBookmarks([
+            bookmark("dead1", url: "https://example.com/gone"),
+            bookmark("live1", url: nil),
+        ])
+        await store.updateEmbeddings(updates: [
+            ("dead1", VectorSearch.floatArrayToData([1, 0])),
+            ("live1", VectorSearch.floatArrayToData([0.8, 0.6])),
+        ])
+        let index = VectorIndex(store: store, observeMemoryPressure: false)
+        // Hydrate the index before the sweep, as a prior semantic search would.
+        let before = try await index.topK(userId: uid, query: [1, 0], minSimilarity: 0)
+        #expect(Set(before) == ["dead1", "live1"])
+
+        StubURLProtocol.handler = { _ in .status(404) }
+        defer { StubURLProtocol.handler = nil }
+
+        let sweeper = LinkSweeper(
+            store: store,
+            cloudMirror: MirrorSpy(),
+            vectorIndex: index,
+            session: Self.stubbedSession(),
+            hostResolver: { _ in ["93.184.216.34"] }
+        )
+        await sweeper.runOneCycle()
+
+        let after = try await index.topK(userId: uid, query: [1, 0], minSimilarity: 0)
+        #expect(after == ["live1"], "deleted bookmark's vector must not stay in the in-memory index")
+        let remaining = await index.loadedCount(userId: uid)
+        #expect(remaining == 1)
     }
 
     @Test("Transport failure keeps the bookmark")

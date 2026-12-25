@@ -309,8 +309,14 @@ final class AppEnvironment {
             spaceStore: spaceStore,
             tokenStore: tokenStore,
             firebaseSyncManager: firebaseSyncManager,
-            authApi: xAuthApi
+            authApi: xAuthApi,
+            vectorIndex: vectorIndex
         )
+
+    /// The one in-memory semantic index over `bookmarkStore`. Shared by the repository and by
+    /// writers that bypass it (the background `LinkSweeper`), so every local delete evicts the
+    /// matching vectors instead of leaving stale entries until memory-pressure eviction.
+    @ObservationIgnored lazy var vectorIndex: VectorIndex = VectorIndex(store: bookmarkStore)
 
     /// File-backed store for saved agent research cards, shared between `makeLibraryAgentAPI()` and
     /// logout cleanup so signed-out users' saved cards are wiped from disk.
