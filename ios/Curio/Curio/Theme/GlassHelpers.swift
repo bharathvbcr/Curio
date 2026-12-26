@@ -324,3 +324,18 @@ private extension Color {
         #endif
     }
 }
+
+// MARK: - Context menu preview
+
+extension View {
+    /// Clips the lifted context-menu preview to `shape`. macOS menus have no lifted preview and
+    /// `ContentShapeKinds.contextMenuPreview` is unavailable there, so this does nothing on the Mac.
+    @ViewBuilder
+    func contextMenuPreviewShape<S: Shape>(_ shape: S) -> some View {
+        #if os(iOS)
+        contentShape(.contextMenuPreview, shape)
+        #else
+        self
+        #endif
+    }
+}

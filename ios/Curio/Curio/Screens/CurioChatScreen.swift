@@ -532,7 +532,7 @@ private struct ChatBubbleView: View {
             tint: bubbleTint,
             borderColor: bubbleBorder
         )
-        .contentShape(.contextMenuPreview, bubbleShape)
+        .contextMenuPreviewShape(bubbleShape)
         .contextMenu {
             Button {
                 copyMessage()

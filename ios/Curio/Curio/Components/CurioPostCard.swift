@@ -142,7 +142,7 @@ struct CurioPostCard: View {
             tint: cardTint,
             borderColor: isSelected ? colors.primary : nil
         )
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contextMenuPreviewShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .contextMenu {
             Button {
                 showOptions = true
