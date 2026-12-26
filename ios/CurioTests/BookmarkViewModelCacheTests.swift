@@ -374,9 +374,11 @@ private final class FakeCacheBookmarkRepository: BookmarkRepository, @unchecked 
         Bookmark(id: "manual", text: text, createdAt: 0, userId: userId)
     }
     func deleteBookmarks(ids: [String]) async {}
+    func deleteBookmarks(ids: [String], awaitingCloud: Bool) async {}
+    func deleteIfStillSweepable(id: String, url: String, userId: String, awaitingCloud: Bool) async -> Bool { false }
     func updateCategoryForIds(ids: [String], category: String) async {}
     func updateCreatedAt(id: String, createdAt: Int64) async {}
-    func swapCreatedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {}
+    func swapAddedAt(id1: String, ts1: Int64, id2: String, ts2: Int64) async {}
     func updateSourceInfo(id: String, sourceType: SourceType?, sourceId: String?, sourceTitle: String?, sourceAuthors: String?, sourceAbstract: String?, sourceExtra: String?, referenceCount: Int) async {}
     func incrementReferenceCount(sourceId: String, userId: String) async {}
     func deduplicateBySource(userId: String) async {}
@@ -391,6 +393,11 @@ private final class FakeCacheBookmarkRepository: BookmarkRepository, @unchecked 
     func updateDeepSummary(id: String, deepSummary: String) async {}
     func setFavorite(id: String, isFavorite: Bool) async {}
     func setSavedForLater(id: String, isSavedForLater: Bool) async {}
+    func setFavorite(ids: [String], isFavorite: Bool) async {}
+    func setSavedForLater(ids: [String], isSavedForLater: Bool) async {}
+    func restoreBookmarks(_ bookmarks: [Bookmark], embeddings: [String: Data]) async {}
+    func mergeDuplicates(keeperId: String, duplicateIds: [String]) async -> Bookmark? { nil }
+    func embedding(for id: String) async -> Data? { nil }
     func updateNotes(id: String, notes: String?) async {}
     func getSpacesFlow(userId: String) -> AnyPublisher<[Space], Never> {
         spacesSubject.eraseToAnyPublisher()
@@ -401,6 +408,7 @@ private final class FakeCacheBookmarkRepository: BookmarkRepository, @unchecked 
     func updateSpace(id: String, name: String, color: Int64, icon: String, description: String, rules: SpaceRules, isPinned: Bool) async {}
     func deleteSpace(id: String) async {}
     func setSpacePinned(id: String, pinned: Bool) async {}
+    func reorderSpaces(ids: [String]) async {}
     func assignToSpace(ids: [String], spaceId: String?) async {}
     func fileByRules(bookmark: Bookmark) async -> String? { nil }
     func applySpaceRules(spaceId: String) async -> Int { 0 }

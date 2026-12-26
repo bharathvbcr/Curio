@@ -15,7 +15,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.appfunctions.CurioFunctions
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
-import com.example.data.remote.FirebaseSyncManager
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
@@ -137,7 +136,7 @@ class CurioFunctionsAuthTest {
             db.bookmarkDao(),
             db.spaceDao(),
             tokenStore,
-            FirebaseSyncManager(context),
+            OfflineCloudMirror(),
             authApi
         )
         curioFunctions = CurioFunctions(

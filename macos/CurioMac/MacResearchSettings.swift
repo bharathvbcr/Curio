@@ -28,7 +28,7 @@ private final class MacResearchIndexProgress {
     var total = 0
 }
 
-/// Tabbed macOS Settings window hosting both Research & AI setup and Agent access.
+/// Tabbed macOS Settings window: Research & AI setup, library upkeep and quick capture, and agent access.
 struct MacSettingsView: View {
     @Environment(MacSettingsNavigation.self) private var navigation
 
@@ -41,9 +41,15 @@ struct MacSettingsView: View {
                 }
                 .tag(MacSettingsTab.research)
 
+            MacIntelligenceSettings()
+                .tabItem {
+                    Label("Library", systemImage: "books.vertical")
+                }
+                .tag(MacSettingsTab.library)
+
             MacAgentSettings()
                 .tabItem {
-                    Label("Agent", systemImage: "cpu")
+                    Label("Agents", systemImage: "cpu")
                 }
                 .tag(MacSettingsTab.agent)
         }
@@ -344,7 +350,13 @@ struct MacResearchSettings: View {
     private func saveXaiKey() async {
         let trimmed = trimmedXaiKeyInput
         guard !trimmed.isEmpty else { return }
-        await environment.tokenStore.saveXaiKey(trimmed)
+        do {
+            try await environment.tokenStore.saveXaiKey(trimmed)
+        } catch {
+            // Keep the typed key so it can be saved again; nothing reached the Keychain.
+            xaiKeyMessage = "Couldn't save the key. \(error.localizedDescription)"
+            return
+        }
         XaiKeyStore.setRuntimeKey(trimmed)
         xaiKeyInput = ""
         xaiKeyConfigured = environment.xaiKeyStore.isConfigured()
@@ -352,7 +364,12 @@ struct MacResearchSettings: View {
     }
 
     private func clearXaiKey() async {
-        await environment.tokenStore.saveXaiKey("")
+        do {
+            try await environment.tokenStore.saveXaiKey("")
+        } catch {
+            xaiKeyMessage = "Couldn't remove the key. \(error.localizedDescription)"
+            return
+        }
         XaiKeyStore.setRuntimeKey(nil)
         xaiKeyInput = ""
         xaiKeyConfigured = environment.xaiKeyStore.isConfigured()

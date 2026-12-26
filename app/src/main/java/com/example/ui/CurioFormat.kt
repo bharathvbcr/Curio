@@ -155,8 +155,6 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import java.text.SimpleDateFormat
 import java.util.Locale
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** Compact relative timestamp, X-style ("now", "5m", "3h", "2d", then date). */
 internal fun relativeTime(epochMs: Long): String {
@@ -328,21 +326,67 @@ internal fun shareBookmark(context: android.content.Context, text: String, notif
     }
 }
 
-internal fun exportBackupJson(bookmarks: List<Bookmark>): String {
-    val array = JSONArray()
-    bookmarks.forEach { b ->
-        val obj = JSONObject().apply {
-            put("id", b.id)
-            put("text", b.text)
-            put("createdAt", b.createdAt)
-            put("ocrText", b.ocrText ?: "")
-            put("summary", b.summary ?: "")
-            put("category", b.category ?: "")
-            put("tags", JSONArray().apply { b.tags.forEach { put(it) } })
+/**
+ * Escapes [raw] for use inside a JSON string literal per RFC 8259: `"` and `\` get a backslash,
+ * the control characters U+0000-U+001F use the short forms (`\b \t \n \f \r`) or `\u00xx`, and an
+ * unpaired surrogate (not representable in UTF-8) becomes `\udxxx`. Everything else, including
+ * `/`, U+007F and astral characters, passes through unchanged. The iOS twin
+ * (`CurioFormat.escapeJsonString`) emits identical output; the shared golden vectors pin both.
+ */
+internal fun escapeJsonString(raw: String): String {
+    val out = java.lang.StringBuilder(raw.length + 8)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        when {
+            c == '"' -> out.append("\\\"")
+            c == '\\' -> out.append("\\\\")
+            c == '\b' -> out.append("\\b")
+            c == '\u000C' -> out.append("\\f")
+            c == '\n' -> out.append("\\n")
+            c == '\r' -> out.append("\\r")
+            c == '\t' -> out.append("\\t")
+            c < ' ' -> out.append("\\u%04x".format(c.code))
+            Character.isHighSurrogate(c) && i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1]) -> {
+                out.append(c).append(raw[i + 1])
+                i++
+            }
+            Character.isSurrogate(c) -> out.append("\\u%04x".format(c.code))
+            else -> out.append(c)
         }
-        array.put(obj)
+        i++
     }
-    return array.toString(2)
+    return out.toString()
+}
+
+/**
+ * The JSON backup: every string goes through [escapeJsonString], line breaks included, so the file
+ * is valid JSON for any content and every field round-trips exactly.
+ */
+internal fun exportBackupJson(bookmarks: List<Bookmark>): String {
+    val s = java.lang.StringBuilder()
+    s.append("[\n")
+    bookmarks.forEachIndexed { i, b ->
+        val cleanText = escapeJsonString(b.text)
+        val cleanOcr = escapeJsonString(b.ocrText ?: "")
+        val cleanSummary = escapeJsonString(b.summary ?: "")
+        val cleanCategory = escapeJsonString(b.category ?: "")
+        val tagsJoined = b.tags.joinToString(",") { "\"${escapeJsonString(it)}\"" }
+
+        s.append("  {\n")
+        s.append("    \"id\": \"${escapeJsonString(b.id)}\",\n")
+        s.append("    \"text\": \"$cleanText\",\n")
+        s.append("    \"createdAt\": ${b.createdAt},\n")
+        s.append("    \"ocrText\": \"$cleanOcr\",\n")
+        s.append("    \"summary\": \"$cleanSummary\",\n")
+        s.append("    \"category\": \"$cleanCategory\",\n")
+        s.append("    \"tags\": [$tagsJoined]\n")
+        s.append("  }")
+        if (i < bookmarks.size - 1) s.append(",")
+        s.append("\n")
+    }
+    s.append("]")
+    return s.toString()
 }
 
 internal fun exportBackupCsv(bookmarks: List<Bookmark>): String {

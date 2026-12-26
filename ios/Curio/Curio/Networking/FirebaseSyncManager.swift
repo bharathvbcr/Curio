@@ -19,7 +19,8 @@ import FirebaseAuth
 ///   backend).
 /// - Minimal push map (id/userId/createdAt/updatedAt/flags/spaceId/sourceType/sourceId/title/url)
 ///   vs richer pull (full mapping with safe defaults) — the asymmetry keeps PII/content on-device.
-/// - `serverTimestamp()` on push; CSV `tags` split + `SourceType(rawValue:)`-guarded on pull.
+/// - `serverTimestamp()` on push; on pull the pure `CloudBookmarkMapping` owner-filters, decodes
+///   `tags` through `TagCodec` and guards `SourceType(rawValue:)`.
 /// - 500-doc chunking for batch push/delete.
 /// - Resilient: every op is wrapped in do/catch that logs and swallows (never throws). The 15s
 ///   bound is applied by the Repository's `withTimeout` wrapper around these calls.
@@ -86,7 +87,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
             "sourceType": bookmark.sourceType?.rawValue as Any? ?? NSNull(),
             "sourceId": bookmark.sourceId as Any? ?? NSNull(),
             "title": bookmark.title as Any? ?? NSNull(),
-            "url": bookmark.url as Any? ?? NSNull()
+            "url": bookmark.url as Any? ?? NSNull(),
+            "savedAt": bookmark.savedAt
         ]
     }
 
@@ -110,6 +112,11 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
     }
 
     /// Port of `pushBookmarks`. Chunks of 500 committed via `WriteBatch`; resilient.
+    ///
+    /// Cancellation: the repository's `withTimeout` abandons (cancels, but does not wait for) a push
+    /// that outlives its budget, so the push checks for cancellation after the auth gate and before
+    /// each chunk — a timed-out push stops issuing writes instead of committing every remaining
+    /// chunk in the background. A chunk already committing is not interrupted.
     func pushBookmarks(userId: String, bookmarks: [Bookmark]) async {
         guard let authUid = await ensureAuthenticated() else {
             Self.logger.warning("Skipping Firestore op: not authenticated")
@@ -118,7 +125,9 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
         guard let db = firestoreInstance else { return }
         let userRef = userBookmarks(db, authUid)
         do {
+            try Task.checkCancellation()
             for chunk in bookmarks.chunked(into: 500) {
+                try Task.checkCancellation()
                 let batch = db.batch()
                 for bookmark in chunk {
                     let ref = userRef.document(bookmark.id)
@@ -127,6 +136,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
                 try await batch.commit()
             }
             Self.logger.debug("Bulk pushed \(bookmarks.count) bookmarks to Firestore.")
+        } catch is CancellationError {
+            Self.logger.debug("Bulk push cancelled; remaining chunks not written")
         } catch {
             Self.logger.error("Error bulk pushing bookmarks to Firestore")
         }
@@ -134,8 +145,8 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
 
     // MARK: - Pull
 
-    /// Port of `pullBookmarks`. Full mapping with safe defaults; CSV `tags` split; `SourceType`
-    /// guarded; resilient → `[]`.
+    /// Port of `pullBookmarks`. Full mapping with safe defaults via `CloudBookmarkMapping` (owner
+    /// filter, `TagCodec` tags, `SourceType`-guarded); resilient → `[]`.
     func pullBookmarks(userId: String) async -> [Bookmark] {
         guard let authUid = await ensureAuthenticated() else {
             Self.logger.warning("Skipping Firestore op: not authenticated")
@@ -144,49 +155,7 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
         guard let db = firestoreInstance else { return [] }
         do {
             let snapshot = try await userBookmarks(db, authUid).getDocuments()
-            return snapshot.documents.compactMap { doc -> Bookmark? in
-                let data = doc.data()
-                guard let id = data["id"] as? String else { return nil }
-                let text = (data["text"] as? String) ?? ""
-                let createdAt = Self.long(data["createdAt"]) ?? Int64(Date().timeIntervalSince1970 * 1000)
-
-                let tagCsv = (data["tags"] as? String) ?? ""
-                let tags = tagCsv
-                    .split(separator: ",", omittingEmptySubsequences: false)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-
-                let isOcrScheduled = (data["isOcrScheduled"] as? Bool) ?? false
-                let isAnalyzed = (data["isAnalyzed"] as? Bool) ?? false
-
-                let srcType = (data["sourceType"] as? String).flatMap { SourceType(rawValue: $0) }
-
-                return Bookmark(
-                    id: id,
-                    text: text,
-                    createdAt: createdAt,
-                    userId: userId,
-                    title: data["title"] as? String,
-                    url: data["url"] as? String,
-                    summary: data["summary"] as? String,
-                    tags: tags,
-                    category: data["category"] as? String,
-                    imageUrl: data["imageUrl"] as? String,
-                    ocrText: data["ocrText"] as? String,
-                    isOcrScheduled: isOcrScheduled,
-                    isAnalyzed: isAnalyzed,
-                    sourceType: srcType,
-                    sourceId: data["sourceId"] as? String,
-                    sourceTitle: data["sourceTitle"] as? String,
-                    sourceAuthors: data["sourceAuthors"] as? String,
-                    sourceAbstract: data["sourceAbstract"] as? String,
-                    sourceExtra: data["sourceExtra"] as? String,
-                    referenceCount: Self.long(data["referenceCount"]).map { Int($0) } ?? 1,
-                    entities: data["entities"] as? String,
-                    isDeepAnalyzed: (data["isDeepAnalyzed"] as? Bool) ?? false,
-                    deepSummary: data["deepSummary"] as? String
-                )
-            }
+            return snapshot.documents.compactMap { CloudBookmarkMapping.bookmark(fromFields: $0.data(), userId: userId) }
         } catch {
             Self.logger.error("Error pulling user \(userId) bookmarks from Firestore")
             return []
@@ -216,20 +185,6 @@ actor FirebaseSyncManager: BookmarkCloudMirror {
             }
         } catch {
             Self.logger.error("Failed to batch-delete bookmarks from Firestore")
-        }
-    }
-
-    // MARK: - Helpers
-
-    /// Mirrors Firestore `getLong(...)` tolerance — coerces `NSNumber`/`Int64`/`Int`/`Double` to
-    /// `Int64`, else nil.
-    private static func long(_ value: Any?) -> Int64? {
-        switch value {
-        case let number as NSNumber: return number.int64Value
-        case let value as Int64: return value
-        case let value as Int: return Int64(value)
-        case let value as Double: return Int64(value)
-        default: return nil
         }
     }
 }

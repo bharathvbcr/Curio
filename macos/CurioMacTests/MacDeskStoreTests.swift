@@ -143,7 +143,7 @@ struct MacDeskStoreTests {
         }
         await store.waitForPendingDerivations()
 
-        let expected = MacDeskLibrary.visible(items, scope: .library, query: "topic_19", sort: .newest)
+        let expected = MacDeskLibrary.visible(items, scope: .library, query: "topic_19", sort: .added)
         #expect(store.visible.map(\.id) == expected.map(\.id))
 
         // Rapid bookmark stream bursts also converge on the last emitted snapshot
@@ -153,7 +153,7 @@ struct MacDeskStoreTests {
         store.updateBookmarks(trimmed)
         await store.waitForPendingDerivations()
 
-        let expectedAfterBurst = MacDeskLibrary.visible(trimmed, scope: .library, query: "topic_19", sort: .newest)
+        let expectedAfterBurst = MacDeskLibrary.visible(trimmed, scope: .library, query: "topic_19", sort: .added)
         #expect(store.visible.map(\.id) == expectedAfterBurst.map(\.id))
         #expect(store.count(for: .library) == 120)
     }
@@ -214,6 +214,96 @@ struct MacDeskStoreTests {
         #expect(store.count(for: .library) == 0)
     }
 
+    @Test("immediate mode publishes before the update returns")
+    @MainActor
+    func immediateModePublishesSynchronously() {
+        let (items, spaces) = makeDataset(bookmarkCount: 200, spaceCount: 4)
+        let store = MacDeskStore(mode: .immediate)
+        store.update(bookmarks: items, spaces: spaces, query: "topic_3", sort: .title, direction: .ascending)
+
+        let expected = MacDeskLibrary.visible(
+            items, scope: .library, query: "topic_3", spaces: spaces, sort: .title, direction: .ascending
+        )
+        #expect(store.visible == expected)
+        #expect(store.visibleIds == expected.map(\.id))
+        #expect(store.sections == MacDeskLibrary.sections(expected, sort: .title))
+        #expect(store.scopeCounts == MacDeskLibrary.scopeCounts(items))
+        #expect(store.orderedSpaces == MacDeskLibrary.orderedSpaces(spaces))
+    }
+
+    @Test("renaming a space refreshes the list only while the query names a space")
+    @MainActor
+    func spaceNameQueryFollowsSpaces() async {
+        let store = MacDeskStore()
+        let item = Bookmark(id: "a", text: "alpha", createdAt: 1, userId: "u", spaceId: "s")
+        func named(_ name: String) -> [Space] {
+            [Space(id: "s", userId: "u", name: name, color: 0, icon: "folder", createdAt: 0)]
+        }
+        store.update(bookmarks: [item], spaces: named("Old"), query: "in:\"New\"")
+        await store.waitForPendingDerivations()
+        #expect(store.visibleIds.isEmpty)
+
+        store.updateSpaces(named("New"))
+        await store.waitForPendingDerivations()
+        #expect(store.visibleIds == ["a"])
+
+        store.updateQuery("")
+        await store.waitForPendingDerivations()
+        let settled = store.visibleRecomputeCount
+        store.updateSpaces(named("Other"))
+        await store.waitForPendingDerivations()
+        #expect(store.visibleRecomputeCount == settled)
+    }
+
+    @Test("a model on a background store filters off the main actor and drops hidden selections")
+    @MainActor
+    func modelUsesBackgroundStore() async {
+        let store = MacDeskStore(mode: .background)
+        let defaults = UserDefaults(suiteName: "curio.desk.background." + UUID().uuidString)!
+        let model = MacDeskModel(
+            repository: UndoSpaceRepository(), hooks: DeskHooks(defaults: defaults), derived: store
+        )
+        model.signedInId = "u"
+        model.acceptBookmarkStream([
+            Bookmark(id: "a", text: "alpha", createdAt: 1, userId: "u"),
+            Bookmark(id: "b", text: "beta", createdAt: 2, userId: "u")
+        ])
+        await store.waitForPendingDerivations()
+        #expect(Set(model.visibleBookmarks.map(\.id)) == ["a", "b"])
+
+        model.selection = ["a", "b"]
+        model.setQuery("beta")
+        await store.waitForPendingDerivations()
+        #expect(model.visibleBookmarks.map(\.id) == ["b"])
+        #expect(model.selection == ["b"])
+        #expect(model.deskSubtitle() == "1 of 2")
+    }
+
+    @Test("a session that ends without signOut leaves nothing on the desk")
+    @MainActor
+    func endedSessionClearsTheDesk() async {
+        let defaults = UserDefaults(suiteName: "curio.desk.ended." + UUID().uuidString)!
+        let model = MacDeskModel(repository: UndoSpaceRepository(), hooks: DeskHooks(defaults: defaults))
+        model.signedInId = "alice"
+        model.acceptBookmarkStream([
+            Bookmark(id: "a", text: "alpha", createdAt: 1, userId: "alice", isFavorite: true)
+        ])
+        model.setScope(.favorites)
+        model.selection = ["a"]
+        model.notesDraft = "private"
+        model.researchQuestion = "private question"
+
+        model.start(userId: "")
+
+        #expect(model.bookmarks.isEmpty)
+        #expect(model.visibleBookmarks.isEmpty)
+        #expect(model.selection.isEmpty)
+        #expect(model.scope == .library)
+        #expect(model.notesDraft.isEmpty)
+        #expect(model.researchQuestion.isEmpty)
+        #expect(model.count(.favorites) == 0)
+    }
+
     @Test("before-and-after benchmark: 50 redraws + 20 rapid queries over 5,000 bookmarks and 20 spaces")
     @MainActor
     func benchmark50RedrawsAnd20RapidQueries() async {
@@ -224,7 +314,7 @@ struct MacDeskStoreTests {
         let beforeStart = ContinuousClock.now
         var beforeChecksum = 0
         for _ in 0..<50 {
-            let visible = MacDeskLibrary.visible(items, scope: .library, query: "", sort: .newest)
+            let visible = MacDeskLibrary.visible(items, scope: .library, query: "", sort: .added)
             let ordered = MacDeskLibrary.orderedSpaces(spaces)
             for s in DeskScope.sidebar {
                 beforeChecksum += MacDeskLibrary.count(items, scope: s)
@@ -239,7 +329,7 @@ struct MacDeskStoreTests {
             }
         }
         for q in queries {
-            let visible = MacDeskLibrary.visible(items, scope: .library, query: q, sort: .newest)
+            let visible = MacDeskLibrary.visible(items, scope: .library, query: q, sort: .added)
             beforeChecksum += visible.count
         }
         let beforeDuration = ContinuousClock.now - beforeStart
@@ -273,7 +363,7 @@ struct MacDeskStoreTests {
         let afterMainDuration = ContinuousClock.now - afterMainStart
         await store.waitForPendingDerivations()
 
-        let expectedFinal = MacDeskLibrary.visible(items, scope: .library, query: queries.last!, sort: .newest)
+        let expectedFinal = MacDeskLibrary.visible(items, scope: .library, query: queries.last!, sort: .added)
         #expect(store.visible.count == expectedFinal.count)
         #expect(beforeChecksum > 0 && afterChecksum > 0)
         // Main-thread work with cached snapshots and async dispatch must be dramatically lower than synchronous recomputation.

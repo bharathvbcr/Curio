@@ -5,14 +5,12 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.CurioApplication
+import com.example.data.net.PublicHostPolicy
 import com.example.notifications.CurioTask
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -25,14 +23,16 @@ import java.util.concurrent.TimeUnit
  * replaced the old foreground `Service` — the work is non-urgent maintenance, not something that
  * warrants a persistent foreground notification.
  *
- * Only DEFINITIVELY dead links (HTTP 404/410) are removed. A connection failure is usually transient
- * (device offline / DNS hiccup) and must NOT delete the user's bookmark — doing so was silent data
- * loss whenever the device was offline.
+ * The sweep rules (definitive 404/410 on both HEAD and GET only, never curated or manual rows,
+ * public hosts only, rotation across cycles) live in [BookmarkLinkSweeper]. A connection failure is
+ * usually transient (device offline / DNS hiccup) and must NOT delete the user's bookmark — doing so
+ * was silent data loss whenever the device was offline.
  *
- * SECURITY: only public `http`/`https` hosts with non-private resolved IPs are probed, and
- * automatic redirect following is disabled so untrusted bookmarks or `3xx` redirects cannot trigger
+ * SECURITY: only public `http`/`https` hosts ([isAllowedSweeperUrl]) whose every resolved IP is
+ * public ([SafePublicDns]) are probed. The client never follows redirects itself; [BookmarkLinkSweeper]
+ * vets each `Location` before dialling it, so untrusted bookmarks or `3xx` redirects cannot trigger
  * background requests to loopback, link-local, or private-network endpoints. Blocked URLs are
- * treated as intact (`false`) so local/intranet bookmarks are preserved rather than deleted.
+ * treated as intact so local/intranet bookmarks are preserved rather than deleted.
  *
  * PRIVACY: no AI/cloud enrichment runs here. Per Curio's privacy model, third-party content
  * processing only happens in the foreground with the user present.
@@ -45,35 +45,40 @@ class BookmarkSweeperWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? CurioApplication ?: return Result.success()
         val appContainer = app.appContainer
-        val db = appContainer.database
-        val okHttpClient = createSweeperClient()
+        val userId = appContainer.tokenStore.getUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            Log.d(TAG, "No signed-in user — skipping stale-link sweep")
+            return Result.success()
+        }
+        val sweeper = BookmarkLinkSweeper(
+            dao = appContainer.database.bookmarkDao(),
+            userId = userId,
+            client = createSweeperClient(),
+            cursor = PreferencesSweepCursor(applicationContext),
+            deleteFromCloud = { ids -> appContainer.firebaseSyncManager.deleteBookmarks(ids) },
+            isPublicUrl = ::isAllowedSweeperUrl,
+            // The delete also drops the stored embedding, so the decoded-vector cache is stale.
+            onRemoved = { appContainer.semanticRetrievalEngine.invalidate() }
+        )
 
         return try {
             Log.d(TAG, "Background link-validation sweep started…")
 
-            // Bound the work: select only (id, url) for non-blank URLs, capped in SQL per cycle.
-            val toCheck = db.bookmarkDao().getBookmarkUrlsForSweep(MAX_CHECKS_PER_CYCLE)
-
             // Surface the sweep in Curio's single live activity (no-op when nothing to check).
             val activity = appContainer.curioActivityController
-            if (toCheck.isNotEmpty()) activity.taskStarted(CurioTask.SWEEP)
+            var started = false
             try {
-                for ((index, item) in toCheck.withIndex()) {
-                    if (isStopped) break
-                    activity.taskProgress(CurioTask.SWEEP, index, toCheck.size)
-                    if (checkUrlIsBroken(okHttpClient, item.url)) {
-                        Log.w(TAG, "Dead bookmark link (404/410): ${item.url}. Removing.")
-                        db.bookmarkDao().deleteBookmarks(listOf(item.id))
-                        try {
-                            appContainer.firebaseSyncManager.deleteBookmarks(listOf(item.id))
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to sync link deletion to Firestore: ${e.message}")
+                sweeper.runCycle(
+                    isStopped = { isStopped },
+                    onStart = { total ->
+                        if (total > 0) {
+                            started = true
+                            activity.taskStarted(CurioTask.SWEEP)
                         }
-                    }
-                    delay(INTER_REQUEST_DELAY_MS)
-                }
+                    },
+                    onProgress = { index, total -> activity.taskProgress(CurioTask.SWEEP, index, total) }
+                )
             } finally {
-                if (toCheck.isNotEmpty()) activity.taskFinished(CurioTask.SWEEP)
+                if (started) activity.taskFinished(CurioTask.SWEEP)
             }
             Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -84,27 +89,22 @@ class BookmarkSweeperWorker(
         }
     }
 
-    internal suspend fun checkUrlIsBroken(client: OkHttpClient, urlString: String): Boolean {
-        val parsedUrl = urlString.toHttpUrlOrNull() ?: return false
-        if (!isAllowedSweeperHost(parsedUrl.host)) return false
-
-        return withContext(Dispatchers.IO) {
-            try {
-                val request = Request.Builder()
-                    .url(parsedUrl)
-                    .head()
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    val code = response.code
-                    code == 404 || code == 410
-                }
-            } catch (e: Exception) {
-                // Connection refused / unresolved host / blocked private address / offline are
-                // treated as intact (false) so a temporary blip or local bookmark never deletes
-                // the user's data.
-                false
-            }
+    /**
+     * Persists each user's sweep position so successive cycles cover that user's library.
+     * The legacy single `cursor` key is not read: it belonged to whoever swept last, and a missing
+     * per-user key starts that user at the beginning.
+     */
+    private class PreferencesSweepCursor(context: Context) : SweepCursor {
+        private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        override fun get(userId: String): String? {
+            if (userId.isBlank()) return null
+            return prefs.getString(cursorKey(userId), null)
         }
+        override fun set(userId: String, id: String) {
+            if (userId.isBlank()) return
+            prefs.edit().putString(cursorKey(userId), id).apply()
+        }
+        private fun cursorKey(userId: String) = KEY_CURSOR_PREFIX + userId
     }
 
     /**
@@ -129,9 +129,8 @@ class BookmarkSweeperWorker(
 
     companion object {
         private const val TAG = "BookmarkSweeperWorker"
-        // Bound work per cycle and pace requests so a large library can't fire a burst of HEADs.
-        private const val MAX_CHECKS_PER_CYCLE = 50
-        private const val INTER_REQUEST_DELAY_MS = 250L
+        private const val PREFS = "curio_sweeper_prefs"
+        private const val KEY_CURSOR_PREFIX = "cursor."
 
         internal fun createSweeperClient(dns: Dns = SafePublicDns()): OkHttpClient =
             OkHttpClient.Builder()
@@ -142,17 +141,16 @@ class BookmarkSweeperWorker(
                 .followSslRedirects(false)
                 .build()
 
-        internal fun isAllowedSweeperUrl(urlString: String): Boolean {
-            val httpUrl = urlString.toHttpUrlOrNull() ?: return false
-            if (httpUrl.scheme != "http" && httpUrl.scheme != "https") return false
-            return isAllowedSweeperHost(httpUrl.host)
-        }
+        internal fun isAllowedSweeperUrl(urlString: String): Boolean =
+            urlString.toHttpUrlOrNull()?.let(::isAllowedSweeperUrl) ?: false
+
+        /** The shared [PublicHostPolicy] plus the special-purpose literal ranges it leaves out. */
+        internal fun isAllowedSweeperUrl(url: HttpUrl): Boolean =
+            PublicHostPolicy.isPublicHttpUrl(url) && isAllowedSweeperHost(url.host)
 
         internal fun isAllowedSweeperHost(host: String): Boolean {
+            if (!PublicHostPolicy.isPublicHost(host)) return false
             val normalized = host.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase()
-            if (normalized.isEmpty() || normalized == "localhost" || normalized.endsWith(".localhost")) {
-                return false
-            }
             // Check canonical and non-canonical IPv4 literals (decimal, octal, hex, shorthand)
             // before touching the network stack.
             val ipv4Bytes = parseIPv4LiteralBytes(normalized)
@@ -224,7 +222,9 @@ class BookmarkSweeperWorker(
             }
             return when (address) {
                 is Inet4Address -> isPublicIPv4Bytes(address.address)
-                is Inet6Address -> isPublicIPv6Bytes(address.address)
+                // The policy also judges the IPv4 address embedded in NAT64 / 6to4 answers.
+                is Inet6Address -> isPublicIPv6Bytes(address.address) &&
+                    PublicHostPolicy.isPublicHost(address.hostAddress.orEmpty())
                 else -> false
             }
         }

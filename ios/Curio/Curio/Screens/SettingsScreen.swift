@@ -107,17 +107,17 @@ struct SettingsView: View {
             .padding(16)
         }
         .confirmationDialog(
-            "Purge local cache?",
+            "Delete local library?",
             isPresented: $showPurgeConfirm,
             titleVisibility: .visible
         ) {
-            Button("Purge cache", role: .destructive) {
+            Button("Delete library", role: .destructive) {
                 viewModel.clearAllData()
-                CurioNotifier.notify("Local cache cleared")
+                CurioNotifier.notify("Local library deleted")
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Clears cached bookmark lists and OCR records. Your X session and cloud sync are unaffected.")
+            Text("Permanently deletes all of this account's bookmarks on this device, including notes, Space membership, summaries and manually added bookmarks. Bookmarks from X download again on the next sync. Bookmarks you added yourself come back from cloud sync if they were synced, without the full text you typed; notes are stored only on this device and cannot be recovered. Your Spaces themselves and your X session are unaffected.")
         }
         .confirmationDialog(
             "Sign out?",
@@ -320,13 +320,13 @@ struct SettingsView: View {
                     .foregroundStyle(colors.error.opacity(0.85))
                 Spacer().frame(height: 4)
 
-                // Purge Local Database row + PURGE CACHE pill.
+                // Delete Local Library row + DELETE LIBRARY pill.
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Purge Local Database")
+                        Text("Delete Local Library")
                             .curioText(CurioFont.titleSmall)
                             .foregroundStyle(colors.onSurface)
-                        Text("Clears cached bookmark lists and OCR records safely")
+                        Text("Permanently deletes this account's bookmarks and notes on this device")
                             .curioText(CurioFont.labelSmall)
                             .foregroundStyle(colors.onSurface.opacity(0.6))
                     }
@@ -338,8 +338,8 @@ struct SettingsView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "trash.slash")    // Icons.Default.DeleteSweep
                                 .curioSymbol(size: 16, relativeTo: .body)
-                                .accessibilityLabel("Purge DB icon")
-                            Text("PURGE CACHE")
+                                .accessibilityLabel("Delete library icon")
+                            Text("DELETE LIBRARY")
                                 .curioText(CurioFont.labelSmall)
                         }
                         .foregroundStyle(colors.error)

@@ -55,5 +55,14 @@ fun appModule(container: AppContainer) = module {
             get<com.example.data.embedding.SemanticRetrievalEngine>()
         )
     }
+    includes(authViewModelModule)
+}
+
+/**
+ * Split out of [appModule] so a test can drive the real definition. The view model holds no PKCE
+ * state: the in-flight challenge is persisted by [AuthRepository], which is what carries it across
+ * process death.
+ */
+internal val authViewModelModule = module {
     viewModel { AuthViewModel(get<LoginUseCase>(), get<AuthRepository>()) }
 }

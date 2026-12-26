@@ -13,28 +13,27 @@ actor MacDeskDerivationWorker {
         self.beforeCompute = beforeCompute
     }
 
-    /// Filters and sorts `bookmarks` for the active `scope`, `query`, and `sort`
-    /// (same result as `MacDeskLibrary.visible`, with cooperative cancellation checks).
+    /// Filters and sorts `bookmarks` for the active `scope`, `query`, `sort`, and `direction`
+    /// (the same pass as `MacDeskLibrary.visible`, with cooperative cancellation checks).
     /// Returns `nil` if the current `Task` was cancelled before completion.
     func computeVisible(
         bookmarks: [Bookmark],
         scope: DeskScope,
         query: String,
-        sort: DeskSort
+        spaces: [Space] = [],
+        sort: DeskSort,
+        direction: DeskSortDirection = .descending
     ) async -> [Bookmark]? {
         if let beforeCompute { await beforeCompute() }
-        if Task.isCancelled { return nil }
+        return MacDeskLibrary.visible(
+            bookmarks, scope: scope, query: query, spaces: spaces, sort: sort, direction: direction,
+            isCancelled: { Task.isCancelled }
+        )
+    }
 
-        var matched: [Bookmark] = []
-        matched.reserveCapacity(bookmarks.count)
-        for (index, bookmark) in bookmarks.enumerated() {
-            if (index & 255) == 0 && Task.isCancelled { return nil }
-            if MacDeskLibrary.matches(bookmark, scope: scope) && MacDeskLibrary.matchesQuery(bookmark, query: query) {
-                matched.append(bookmark)
-            }
-        }
-        if Task.isCancelled { return nil }
-        return MacDeskLibrary.sorted(matched, by: sort)
+    /// Groups an already sorted list into its date sections.
+    func computeSections(_ visible: [Bookmark], sort: DeskSort) -> [DeskSection] {
+        MacDeskLibrary.sections(visible, sort: sort)
     }
 
     /// Computes all sidebar and per-Space counts in a single pass over `bookmarks`.
@@ -58,13 +57,20 @@ actor MacDeskDerivationWorker {
     }
 }
 
-/// `@MainActor @Observable` store for `MacDeskView` that owns the desk's source inputs
-/// (bookmarks, spaces, scope, query, sort) and caches derived library snapshots
-/// (`visible`, `visibleIds`, `orderedSpaces`, `spacesById`, `scopeCounts`).
+/// Where `MacDeskStore` runs its passes. The app uses `background`, so a keystroke never filters
+/// the whole library on the main actor. `immediate` publishes before `update` returns.
+enum MacDeskDerivationMode: Sendable {
+    case immediate
+    case background
+}
+
+/// `@MainActor @Observable` cache behind `MacDeskModel`: it holds the desk's source inputs
+/// (bookmarks, spaces, scope, query, sort, direction) and caches derived library snapshots
+/// (`visible`, `visibleIds`, `sections`, `orderedSpaces`, `spacesById`, `scopeCounts`).
 ///
 /// Each derived output is recomputed only when its exact source inputs change, so unrelated
 /// SwiftUI state changes (notes typing, selection, research draft) trigger zero full-library
-/// filter, sort, or count passes. Recomputation runs asynchronously on `MacDeskDerivationWorker`
+/// filter, sort, or count passes. In `background` mode recomputation runs on `MacDeskDerivationWorker`
 /// with monotonic generation guards, so a stale completion never overwrites a newer snapshot.
 @MainActor
 @Observable
@@ -77,11 +83,13 @@ final class MacDeskStore {
     private(set) var scope: DeskScope = .library
     private(set) var query: String = ""
     private(set) var sort: DeskSort
+    private(set) var direction: DeskSortDirection
 
     // MARK: - Cached derived snapshots
 
     private(set) var visible: [Bookmark] = []
     private(set) var visibleIds: [String] = []
+    private(set) var sections: [DeskSection] = []
     private(set) var orderedSpaces: [Space] = []
     private(set) var spacesById: [String: Space] = [:]
     private(set) var scopeCounts: ScopeCounts = .empty
@@ -109,8 +117,20 @@ final class MacDeskStore {
     /// next input update re-derives everything even if that particular input is unchanged.
     @ObservationIgnored private var derivationsInvalidated = false
 
-    init(sort: DeskSort = .newest, worker: MacDeskDerivationWorker = MacDeskDerivationWorker()) {
+    @ObservationIgnored private let mode: MacDeskDerivationMode
+
+    /// Called after `visible` and `visibleIds` publish, with the ids now on screen.
+    @ObservationIgnored var onVisiblePublished: (@MainActor ([String]) -> Void)?
+
+    init(
+        sort: DeskSort = .added,
+        direction: DeskSortDirection = .descending,
+        mode: MacDeskDerivationMode = .background,
+        worker: MacDeskDerivationWorker = MacDeskDerivationWorker()
+    ) {
         self.sort = sort
+        self.direction = direction
+        self.mode = mode
         self.worker = worker
     }
 
@@ -143,8 +163,8 @@ final class MacDeskStore {
         update(query: next)
     }
 
-    func updateSort(_ next: DeskSort) {
-        update(sort: next)
+    func updateSort(_ next: DeskSort, direction: DeskSortDirection? = nil) {
+        update(sort: next, direction: direction)
     }
 
     /// Applies several input changes at once, scheduling each derived pipeline at most once.
@@ -153,7 +173,8 @@ final class MacDeskStore {
         spaces: [Space]? = nil,
         scope: DeskScope? = nil,
         query: String? = nil,
-        sort: DeskSort? = nil
+        sort: DeskSort? = nil,
+        direction: DeskSortDirection? = nil
     ) {
         var bookmarksChanged = false
         var spacesChanged = false
@@ -179,6 +200,14 @@ final class MacDeskStore {
             self.sort = sort
             filterOrSortChanged = true
         }
+        if let direction, direction != self.direction {
+            self.direction = direction
+            filterOrSortChanged = true
+        }
+        // Only `in:"Name"` reads the spaces, so any other query leaves the list alone.
+        if spacesChanged, DeskQuery.parse(self.query).spaceName != nil {
+            filterOrSortChanged = true
+        }
 
         if derivationsInvalidated {
             derivationsInvalidated = false
@@ -190,6 +219,11 @@ final class MacDeskStore {
         if bookmarksChanged { scheduleScopeCountsDerivation() }
         if spacesChanged { scheduleSpacesDerivation() }
         if bookmarksChanged || filterOrSortChanged { scheduleVisibleDerivation() }
+    }
+
+    /// Re-derives the list although no input changed. `Today` and `Yesterday` move at midnight.
+    func refreshVisible() {
+        scheduleVisibleDerivation()
     }
 
     // MARK: - Lifecycle
@@ -209,7 +243,7 @@ final class MacDeskStore {
     }
 
     /// Cancels in-flight tasks and resets all source and derived state (e.g. on sign-out).
-    /// The persisted `sort` preference is kept.
+    /// The `sort` and `direction` preferences are kept.
     func reset() {
         cancelAll()
         rawBookmarks = []
@@ -218,6 +252,7 @@ final class MacDeskStore {
         query = ""
         visible = []
         visibleIds = []
+        sections = []
         orderedSpaces = []
         spacesById = [:]
         scopeCounts = .empty
@@ -239,22 +274,40 @@ final class MacDeskStore {
         visibleGeneration &+= 1
         let generation = visibleGeneration
         visibleTask?.cancel()
+        if mode == .immediate {
+            let derived = MacDeskLibrary.visible(
+                rawBookmarks, scope: scope, query: query, spaces: rawSpaces, sort: sort, direction: direction
+            )
+            publishVisible(derived, sections: MacDeskLibrary.sections(derived, sort: sort))
+            return
+        }
         let bookmarksSnapshot = rawBookmarks
+        let spacesSnapshot = rawSpaces
         let currentScope = scope
         let currentQuery = query
         let currentSort = sort
+        let currentDirection = direction
         let worker = self.worker
         visibleTask = Task { [weak self] in
             guard let derived = await worker.computeVisible(
                 bookmarks: bookmarksSnapshot,
                 scope: currentScope,
                 query: currentQuery,
-                sort: currentSort
+                spaces: spacesSnapshot,
+                sort: currentSort,
+                direction: currentDirection
             ) else { return }
+            let sections = await worker.computeSections(derived, sort: currentSort)
             guard let self, !Task.isCancelled, self.visibleGeneration == generation else { return }
-            self.visible = derived
-            self.visibleIds = derived.map(\.id)
+            self.publishVisible(derived, sections: sections)
         }
+    }
+
+    private func publishVisible(_ derived: [Bookmark], sections: [DeskSection]) {
+        visible = derived
+        self.sections = sections
+        visibleIds = derived.map(\.id)
+        onVisiblePublished?(visibleIds)
     }
 
     private func scheduleScopeCountsDerivation() {
@@ -262,6 +315,10 @@ final class MacDeskStore {
         scopeCountsGeneration &+= 1
         let generation = scopeCountsGeneration
         scopeCountsTask?.cancel()
+        if mode == .immediate {
+            scopeCounts = MacDeskLibrary.scopeCounts(rawBookmarks)
+            return
+        }
         let bookmarksSnapshot = rawBookmarks
         let worker = self.worker
         scopeCountsTask = Task { [weak self] in
@@ -276,6 +333,11 @@ final class MacDeskStore {
         spacesGeneration &+= 1
         let generation = spacesGeneration
         spacesTask?.cancel()
+        if mode == .immediate {
+            orderedSpaces = MacDeskLibrary.orderedSpaces(rawSpaces)
+            spacesById = MacDeskLibrary.spacesById(rawSpaces)
+            return
+        }
         let spacesSnapshot = rawSpaces
         let worker = self.worker
         spacesTask = Task { [weak self] in

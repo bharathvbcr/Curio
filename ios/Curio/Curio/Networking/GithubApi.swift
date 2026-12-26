@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// GitHub repo owner. Port of `data class GithubOwner`.
 struct GithubOwner: Codable, Sendable, Equatable {
@@ -60,8 +59,9 @@ struct GithubRepoResponse: Codable, Sendable, Equatable {
 /// GitHub repo metadata client. Ports `interface GithubApi` in `data/remote/GithubApi.kt`.
 ///
 /// GET `https://api.github.com/repos/{owner}/{repo}` with the fixed `Accept` /
-/// `X-GitHub-Api-Version` headers. `actor` per CONVENTIONS §5. Resilient: logs + returns `nil` on
-/// any failure; rethrows `CancellationError`.
+/// `X-GitHub-Api-Version` headers. `actor` per CONVENTIONS §5. Like the Retrofit method it ports,
+/// it THROWS on any failure (`APIError` carrying the status and `Retry-After`, or
+/// `CancellationError`) so `SourceResolver.withRetry` can decide what is worth retrying.
 actor GithubApiClient {
 
     static let baseURL = URL(string: "https://api.github.com/")!
@@ -71,17 +71,14 @@ actor GithubApiClient {
 
     private let http: HTTPClient
     private let baseURL: URL
-    private static let logger = Logger(subsystem: "com.curio.app", category: "GithubApi")
 
     init(http: HTTPClient, baseURL: URL = GithubApiClient.baseURL) {
         self.http = http
         self.baseURL = baseURL
     }
 
-    /// Port of `getRepo(owner:repo:)`. The Android Retrofit method is non-optional (`suspend fun …:
-    /// GithubRepoResponse`); the resilient caller wraps it in `try/catch` → nil. We fold that into a
-    /// nil-returning method so callers match the resolver's expectations.
-    func getRepo(owner: String, repo: String) async -> GithubRepoResponse? {
+    /// Port of `getRepo(owner:repo:)` (`suspend fun …: GithubRepoResponse`): returns the repo or throws.
+    func getRepo(owner: String, repo: String) async throws -> GithubRepoResponse {
         let url = baseURL.appendingPathComponent("repos/\(owner)/\(repo)")
         let request = HTTPClient.jsonRequest(
             url: url,
@@ -91,13 +88,6 @@ actor GithubApiClient {
                 "X-GitHub-Api-Version": Self.apiVersion
             ]
         )
-        do {
-            return try await http.send(GithubRepoResponse.self, request: request, session: .metadata)
-        } catch is CancellationError {
-            return nil
-        } catch {
-            Self.logger.warning("GitHub repo lookup failed for \(owner)/\(repo)")
-            return nil
-        }
+        return try await http.send(GithubRepoResponse.self, request: request, session: .metadata)
     }
 }

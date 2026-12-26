@@ -22,16 +22,14 @@ actor ResearchCardFileStore {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    /// Strict single-component allowlist matching `research_<UUID>` identifiers.
-    static func isValidID(_ id: String) -> Bool {
-        guard !id.isEmpty else { return false }
-        return id.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39)
-                || (byte >= 0x41 && byte <= 0x5A)
-                || (byte >= 0x61 && byte <= 0x7A)
-                || byte == 0x2D
-                || byte == 0x5F
-        }
+    /// Ids are minted as `research_<UUID>`. Anything else, such as `../secret`, never names a file,
+    /// because an id arrives from an agent through `curio://research/<id>`. Compared by UTF-8 bytes
+    /// so a combining mark cannot ride along on an allowed character.
+    nonisolated static func isValidId(_ id: String) -> Bool {
+        let prefix = "research_"
+        guard id.utf8.starts(with: prefix.utf8) else { return false }
+        let tail = id.utf8.dropFirst(prefix.utf8.count)
+        return tail.count == 36 && UUID(uuidString: String(decoding: tail, as: UTF8.self)) != nil
     }
 
     func save(_ card: ResearchCard) throws {
@@ -49,7 +47,7 @@ actor ResearchCardFileStore {
     }
 
     /// Removes all saved research cards owned by `userId` (as well as legacy unowned cards whose
-    /// `userId` is `nil`) so no residual cards remain on disk after logout.
+    /// `userId` is empty) so no residual cards remain on disk after logout.
     func deleteAll(forUser userId: String) {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -58,14 +56,14 @@ actor ResearchCardFileStore {
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),
                   let card = try? JSONDecoder().decode(ResearchCard.self, from: data) else { continue }
-            if card.userId == userId || card.userId == nil {
+            if card.userId == userId || card.userId.isEmpty {
                 try? FileManager.default.removeItem(at: file)
             }
         }
     }
 
     private func fileURL(for id: String) -> URL? {
-        guard Self.isValidID(id) else { return nil }
+        guard Self.isValidId(id) else { return nil }
         let baseDirectory = directory.standardizedFileURL
         let candidate = baseDirectory
             .appendingPathComponent("\(id).json", isDirectory: false)
@@ -183,7 +181,7 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
     private let repository: any BookmarkRepository
     private let spaceStore: SpaceStore
     private let embedder: any EmbeddingProvider
-    let embeddingModelInstalled: Bool
+    private let modelInstalled: @Sendable () -> Bool
     private let tokenStore: TokenStore
     private let keyConfigured: @Sendable () -> Bool
     private let writes: @Sendable () async -> Bool
@@ -193,7 +191,7 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
         repository: any BookmarkRepository,
         spaceStore: SpaceStore,
         embedder: any EmbeddingProvider,
-        embeddingModelInstalled: Bool,
+        embeddingModelInstalled: @escaping @Sendable () -> Bool,
         tokenStore: TokenStore,
         keyConfigured: @escaping @Sendable () -> Bool,
         writes: @escaping @Sendable () async -> Bool,
@@ -202,12 +200,15 @@ final class RepositoryAgentLibrary: AgentLibrary, @unchecked Sendable {
         self.repository = repository
         self.spaceStore = spaceStore
         self.embedder = embedder
-        self.embeddingModelInstalled = embeddingModelInstalled
+        self.modelInstalled = embeddingModelInstalled
         self.tokenStore = tokenStore
         self.keyConfigured = keyConfigured
         self.writes = writes
         self.cards = cards
     }
+
+    /// Read on every call: the model can be downloaded or deleted while the app runs.
+    var embeddingModelInstalled: Bool { modelInstalled() }
 
     func currentUserId() async -> String? { await tokenStore.getUserId() }
 

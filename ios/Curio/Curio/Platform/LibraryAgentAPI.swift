@@ -9,21 +9,31 @@ struct ResearchBrief: Sendable, Equatable, Codable {
     var tier: String
 }
 
-struct ResearchCard: Sendable, Equatable, Codable {
+struct ResearchCard: Sendable, Equatable {
     var id: String
-    var userId: String?
     var question: String
     var brief: ResearchBrief
     var createdAt: Int64
+    /// Empty when the card was stored before an account was recorded. That is not an owner.
+    var userId: String = ""
+}
 
-    init(id: String, userId: String? = nil, question: String, brief: ResearchBrief, createdAt: Int64) {
-        self.id = id
-        self.userId = userId
-        self.question = question
-        self.brief = brief
-        self.createdAt = createdAt
+extension ResearchCard: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, question, brief, createdAt, userId
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        question = try container.decode(String.self, forKey: .question)
+        brief = try container.decode(ResearchBrief.self, forKey: .brief)
+        createdAt = try container.decode(Int64.self, forKey: .createdAt)
+        userId = try container.decodeIfPresent(String.self, forKey: .userId) ?? ""
     }
 }
+
+extension ResearchCard: Encodable {}
 
 /// Decisions that do not need the database. Tests lock these so a missing embedding index cannot
 /// come back as "the 15 newest bookmarks".
@@ -62,13 +72,6 @@ enum AgentLookup {
     static func keywordHits(_ bookmarks: [Bookmark], query: String, limit: Int) -> [Bookmark] {
         let cap = clampLimit(limit)
         return Array(bookmarks.filter { keywordMatches($0, query: query) }.prefix(cap))
-    }
-
-    /// `nil` means the search may rank. A failure means the caller must not substitute recency.
-    static func semanticGate(modelInstalled: Bool, storedCount: Int, queryEmbedded: Bool) -> AgentFailure? {
-        if !modelInstalled || !queryEmbedded { return .embeddingModelMissing }
-        if storedCount == 0 { return .indexEmpty }
-        return nil
     }
 
     static func unknownCitations(claimIds: [String], allowed: Set<String>) -> [String] {
@@ -297,6 +300,12 @@ struct LibraryAgentAPI: Sendable {
         return .success(AgentJSON.bookmark(bookmark))
     }
 
+    /// A card this signed-in user owns. An empty user id is a legacy file, not an owner.
+    private func ownedResearchCard(id: String, userId: String) async -> ResearchCard? {
+        guard let card = await library.researchCard(id: id), !card.userId.isEmpty, card.userId == userId else { return nil }
+        return card
+    }
+
     /// A bookmark this signed-in user owns. Another account's rows on the same device are invisible.
     private func ownedBookmark(id: String, userId: String) async -> Bookmark? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -341,8 +350,12 @@ struct LibraryAgentAPI: Sendable {
 
     private func export(ids: [String], format: String) async -> AgentToolResult {
         guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
+        guard ids.count <= AgentLimits.maxIdsPerCall else {
+            return .failure(.invalidArguments, payload: "at most \(AgentLimits.maxIdsPerCall) ids per call")
+        }
         let all = await library.allBookmarks(userId: userId)
-        let selected = ids.isEmpty ? all : all.filter { ids.contains($0.id) }
+        let wanted = Set(ids)
+        let selected = ids.isEmpty ? all : all.filter { wanted.contains($0.id) }
         let text: String
         switch format.lowercased() {
         case "ris": text = BibtexExporter.toRisList(selected)
@@ -442,10 +455,10 @@ struct LibraryAgentAPI: Sendable {
         let brief = ResearchBrief(answer: answer, claimBookmarkIds: ids, caveats: "", readingList: [], citationURLs: [], tier: "saved")
         let card = ResearchCard(
             id: "research_\(UUID().uuidString)",
-            userId: userId,
             question: question,
             brief: brief,
-            createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+            createdAt: Int64(Date().timeIntervalSince1970 * 1000),
+            userId: userId
         )
         do {
             try await library.saveResearch(card)
@@ -485,13 +498,10 @@ struct LibraryAgentAPI: Sendable {
             return await listSpace(id: String(uri.dropFirst("curio://space/".count)))
         }
         if uri.hasPrefix("curio://research/") {
+            let id = String(uri.dropFirst("curio://research/".count))
             guard let userId = await library.currentUserId() else { return .failure(.notSignedIn) }
-            let id = String(uri.dropFirst("curio://research/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard ResearchCardFileStore.isValidID(id) else {
-                return .failure(.invalidArguments, payload: "invalid_research_id")
-            }
-            guard let card = await library.researchCard(id: id),
-                  card.userId == userId else {
+            // A malformed id never reaches storage, and answers exactly like a missing or foreign card.
+            guard ResearchCardFileStore.isValidId(id), let card = await ownedResearchCard(id: id, userId: userId) else {
                 return .failure(.notFound, payload: "not_found")
             }
             return .success(card.jsonText())

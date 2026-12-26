@@ -38,5 +38,13 @@ data class Bookmark(
     // Spaces: user-created collection membership (null = unfiled)
     val spaceId: String? = null,
     // User's personal note/annotation on this entry (null = none)
-    val notes: String? = null
-)
+    val notes: String? = null,
+    /**
+     * When this bookmark was saved on this device, epoch millis. `0` means the row predates the
+     * column; [addedAt] then falls back to [createdAt]. Mirrors iOS `Bookmark.savedAt`.
+     */
+    val savedAt: Long = 0
+) {
+    /** Date-added key: a persisted [savedAt], else [createdAt]. Mirrors iOS `Bookmark.addedAt`. */
+    val addedAt: Long get() = if (savedAt != 0L) savedAt else createdAt
+}

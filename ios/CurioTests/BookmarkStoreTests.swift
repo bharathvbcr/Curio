@@ -72,10 +72,10 @@ struct BookmarkStoreTests {
     /// Kotlin: `upsert and observe round-trip`. Upsert (REPLACE) updates the existing row rather
     /// than duplicating — the store's fetch-by-unique-`id`-then-overwrite path.
     @Test("upsert and observe round-trip")
-    func upsertAndObserveRoundTrip() async {
-        await store.insertBookmarks([entity("1"), entity("2")])
+    func upsertAndObserveRoundTrip() async throws {
+        try await store.insertBookmarks([entity("1"), entity("2")])
         // Upsert (REPLACE) updates the existing row rather than duplicating.
-        await store.insertBookmarks([entity("1", text: "updated")])
+        try await store.insertBookmarks([entity("1", text: "updated")])
         let all = await store.getBookmarks(userId: uid)
         #expect(all.count == 2)
         #expect(all.first(where: { $0.id == "1" })?.text == "updated")
@@ -83,8 +83,8 @@ struct BookmarkStoreTests {
 
     /// Kotlin: `search matches text, ocr and summary`.
     @Test("search matches text, ocr and summary")
-    func searchMatchesTextOcrAndSummary() async {
-        await store.insertBookmarks([
+    func searchMatchesTextOcrAndSummary() async throws {
+        try await store.insertBookmarks([
             entity("1", text: "Mamba selective state spaces"),
             entity("2", text: "unrelated", ocrText: "FlashAttention kernel"),
             entity("3", text: "unrelated", summary: "About PagedAttention serving")
@@ -95,12 +95,12 @@ struct BookmarkStoreTests {
     }
 
     @Test("batch upsert handles >500 items and duplicate IDs with last-write-wins")
-    func batchUpsertHandlesLargeBatchesAndDuplicates() async {
+    func batchUpsertHandlesLargeBatchesAndDuplicates() async throws {
         // Seed an existing bookmark with an embedding to verify upsert updates fields without
         // clobbering the stored vector.
         let initialEmbedding = Data([1, 2, 3, 4])
-        await store.insertBookmarks([entity("item-0", text: "original-0")])
-        await store.updateEmbedding(id: "item-0", embedding: initialEmbedding)
+        try await store.insertBookmarks([entity("item-0", text: "original-0")])
+        try await store.updateEmbedding(id: "item-0", embedding: initialEmbedding)
 
         var batch: [Bookmark] = (0..<1_050).map { i in
             entity("item-\(i)", text: "first-\(i)", createdAt: Int64(i))
@@ -109,7 +109,7 @@ struct BookmarkStoreTests {
         batch.append(entity("item-0", text: "final-0", createdAt: 10_000))
         batch.append(entity("item-750", text: "final-750", createdAt: 10_750))
 
-        await store.insertBookmarks(batch)
+        try await store.insertBookmarks(batch)
 
         let all = await store.getBookmarks(userId: uid)
         #expect(all.count == 1_050)
@@ -126,12 +126,12 @@ struct BookmarkStoreTests {
     }
 
     @Test("updateEmbeddings applies >500 updates, last-write-wins duplicates, and ignores unknown IDs")
-    func updateEmbeddingsLargeBatchAndEdgeCases() async {
+    func updateEmbeddingsLargeBatchAndEdgeCases() async throws {
         let count = 1_000
         let bookmarks = (0..<count).map { i in
             entity("emb-\(i)", createdAt: Int64(i))
         }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         var updates: [(String, Data)] = (0..<count).map { i in
             let byte = UInt8(i % 251)
@@ -141,7 +141,7 @@ struct BookmarkStoreTests {
         updates.append(("emb-600", overwritten))
         updates.append(("unknown-id", Data([7, 7, 7, 7])))
 
-        await store.updateEmbeddings(updates: updates)
+        try await store.updateEmbeddings(updates: updates)
 
         let rows = await store.getIdsAndEmbeddings(userId: uid)
         #expect(rows.count == count)
@@ -153,40 +153,40 @@ struct BookmarkStoreTests {
     }
 
     @Test("chunked getBookmarksByIds, updateCategoryForIds, updateSpaceForIds, and deleteBookmarks handle >500 IDs")
-    func chunkedBatchOperationsOver500Ids() async {
+    func chunkedBatchOperationsOver500Ids() async throws {
         let count = 1_050
         let ids = (0..<count).map { "bulk-\($0)" }
-        await store.insertBookmarks(ids.enumerated().map { i, id in
+        try await store.insertBookmarks(ids.enumerated().map { i, id in
             entity(id, createdAt: Int64(i))
         })
 
-        let fetched = await store.getBookmarksByIds(ids: ids + ["missing-id"])
+        let fetched = try await store.getBookmarksByIds(ids: ids + ["missing-id"])
         #expect(fetched.count == count)
 
-        await store.updateCategoryForIds(ids: ids, category: "research")
-        let afterCategory = await store.getBookmarksByIds(ids: ids)
+        try await store.updateCategoryForIds(ids: ids, category: "research")
+        let afterCategory = try await store.getBookmarksByIds(ids: ids)
         #expect(afterCategory.count == count)
         #expect(afterCategory.allSatisfy { $0.category == "research" })
 
-        await store.updateSpaceForIds(ids: ids, spaceId: "space-bulk")
-        let afterSpace = await store.getBookmarksByIds(ids: ids)
+        try await store.updateSpaceForIds(ids: ids, spaceId: "space-bulk")
+        let afterSpace = try await store.getBookmarksByIds(ids: ids)
         #expect(afterSpace.count == count)
         #expect(afterSpace.allSatisfy { $0.spaceId == "space-bulk" })
 
-        await store.deleteBookmarks(ids: ids)
+        try await store.deleteBookmarks(ids: ids)
         #expect(await store.getBookmarks(userId: uid).isEmpty)
     }
 
     @Test("updateSpaces assigns multiple spaces, unfiles with nil, and chunks >500 items")
-    func updateSpacesBatchAssignments() async {
+    func updateSpacesBatchAssignments() async throws {
         let count = 620
         let initial = (0..<count).map { i in
             entity("sp_\(i)", spaceId: i < 20 ? "space_old" : nil)
         }
-        await store.insertBookmarks(initial)
+        try await store.insertBookmarks(initial)
 
         // Empty assignments should be a no-op.
-        await store.updateSpaces(assignments: [:])
+        try await store.updateSpaces(assignments: [:])
 
         var assignments: [String: String?] = ["missing_id": "space_a"]
         for i in 0..<count {
@@ -204,7 +204,7 @@ struct BookmarkStoreTests {
             }
         }
 
-        await store.updateSpaces(assignments: assignments)
+        try await store.updateSpaces(assignments: assignments)
 
         let byId = Dictionary(
             uniqueKeysWithValues: await store.getBookmarks(userId: uid).map { ($0.id, $0) }
@@ -223,8 +223,8 @@ struct BookmarkStoreTests {
     }
 
     @Test("getUserIdsByBookmarkIds resolves owners across users and chunks >500 items")
-    func getUserIdsByBookmarkIdsProjection() async {
-        #expect(await store.getUserIdsByBookmarkIds(ids: []).isEmpty)
+    func getUserIdsByBookmarkIdsProjection() async throws {
+        #expect(try await store.getUserIdsByBookmarkIds(ids: []).isEmpty)
 
         let users = ["u1", "u2", "u3"]
         let count = 600
@@ -236,12 +236,12 @@ struct BookmarkStoreTests {
                 ocrText: String(repeating: "ocr ", count: 40)
             )
         }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         var queryIds = (0..<count).map { "proj_\($0)" }
         queryIds.append(contentsOf: ["proj_0", "proj_1", "missing_1", "missing_2"])
 
-        let resolved = await store.getUserIdsByBookmarkIds(ids: queryIds)
+        let resolved = try await store.getUserIdsByBookmarkIds(ids: queryIds)
         #expect(resolved.count == count)
         #expect(resolved["missing_1"] == nil)
         #expect(resolved["missing_2"] == nil)
@@ -251,7 +251,7 @@ struct BookmarkStoreTests {
     }
 
     @Test("insertBookmarks chunks >500 items and preserves last-write-wins for duplicate IDs")
-    func insertBookmarksChunkedWithDuplicates() async {
+    func insertBookmarksChunkedWithDuplicates() async throws {
         let baseCount = 1_050
         var firstBatch = (0..<baseCount).map { i in
             entity("ins_\(i)", text: "v1_\(i)")
@@ -260,7 +260,7 @@ struct BookmarkStoreTests {
         firstBatch.append(entity("dup_new", text: "first_new"))
         firstBatch.append(entity("dup_new", text: "second_new"))
 
-        await store.insertBookmarks(firstBatch)
+        try await store.insertBookmarks(firstBatch)
 
         let afterFirst = await store.getBookmarks(userId: uid)
         #expect(afterFirst.count == baseCount + 1)
@@ -271,7 +271,7 @@ struct BookmarkStoreTests {
             entity("ins_\(i)", text: "v2_\(i)")
         }
         secondBatch.append(entity("ins_0", text: "v3_0"))
-        await store.insertBookmarks(secondBatch)
+        try await store.insertBookmarks(secondBatch)
 
         let byId = Dictionary(
             uniqueKeysWithValues: await store.getBookmarks(userId: uid).map { ($0.id, $0) }
@@ -284,10 +284,10 @@ struct BookmarkStoreTests {
     }
 
     @Test("updateEmbeddings chunks >500 items and preserves last-write-wins")
-    func chunkedEmbeddingUpdates() async {
+    func chunkedEmbeddingUpdates() async throws {
         let count = 600
         let bookmarks = (0..<count).map { i in entity("emb_\(i)") }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         var updates: [(String, Data)] = (0..<count).map { i in
             ("emb_\(i)", Data([UInt8(i % 251), 1, 2, 3]))
@@ -296,7 +296,7 @@ struct BookmarkStoreTests {
         updates.append(("emb_0", overrideVec))
         updates.append(("missing_emb", Data([7, 7, 7, 7])))
 
-        await store.updateEmbeddings(updates: updates)
+        try await store.updateEmbeddings(updates: updates)
 
         let rowsAfterFirst = Dictionary(
             uniqueKeysWithValues: await store.getIdsAndEmbeddings(userId: uid).compactMap { row in

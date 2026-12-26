@@ -24,7 +24,7 @@
 //    `UIApplication.open`; Toasts are dropped at this layer (the call sites surface a transient
 //    SwiftUI overlay per CONVENTIONS §"Clipboard / Share / Open URL"). The functions return a
 //    `Bool`/optional where the Kotlin signalled success via a Toast so callers can drive the
-//    overlay. Backup exports use standard JSON (`exportBackupJson`) and byte-faithful CSV (`exportBackupCsv`).
+//    overlay. Backup exports use RFC 8259 JSON (`exportBackupJson`) and byte-faithful CSV (`exportBackupCsv`).
 //
 
 import Foundation
@@ -101,6 +101,20 @@ enum CurioFormat {
         let date = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
         let formatted = formatter.string(from: date)
         return formatted.isEmpty ? "Just now" : formatted
+    }
+
+    // MARK: - Date-added labels
+
+    /// Card handle fallback when there is no handle or category. Port of the
+    /// `append("saved · ${formatEpoch(bookmark.addedAt)}")` branch in `CurioPostCard.kt`.
+    static func savedHandleFallback(_ b: Bookmark) -> String {
+        "saved · \(formatEpoch(b.addedAt))"
+    }
+
+    /// `"<source> · saved <relative>"` (Insights rediscover rows) or, with `savedLabel` false, the
+    /// bare `"<source> · <relative>"` (detail-sheet header). Both show the date the user saved it.
+    static func sourceSavedLine(_ b: Bookmark, savedLabel: Bool) -> String {
+        "\(sourceDisplayName(b)) · \(savedLabel ? "saved " : "")\(relativeTime(b.addedAt))"
     }
 
     // MARK: - Author / source display
@@ -361,39 +375,65 @@ enum CurioFormat {
 
     // MARK: - Backup exports
 
-    private struct BackupBookmarkDTO: Encodable, Sendable {
-        let id: String
-        let text: String
-        let createdAt: Int64
-        let ocrText: String
-        let summary: String
-        let category: String
-        let tags: [String]
+    /// Escapes `raw` for use inside a JSON string literal per RFC 8259: `"` and `\` get a backslash,
+    /// U+0000-U+001F use the short forms (`\b \t \n \f \r`) or `\u00xx`; everything else, including
+    /// `/`, U+007F and astral characters, passes through unchanged. The Android twin
+    /// (`escapeJsonString`) emits identical output.
+    static func escapeJsonString(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.utf8.count + 8)
+        for scalar in raw.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\u{08}": out += "\\b"
+            case "\u{0C}": out += "\\f"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out
     }
 
-    /// Exports the library as an RFC 8259-compliant pretty-printed JSON array matching
-    /// Android's `exportBackupJson(bookmarks)` schema (`id`, `text`, `createdAt`, `ocrText`,
-    /// `summary`, `category`, `tags`). Nil `ocrText`, `summary`, and `category` default to
-    /// empty strings (`""`), and empty `tags` serialize as `[]`.
+    /// Exports the library as an RFC 8259 JSON array with the schema shared with Android's
+    /// `exportBackupJson(bookmarks)`: `id`, `text`, `createdAt`, `ocrText`, `summary`, `category`, `tags`.
+    ///
+    /// Every string goes through ``escapeJsonString``, so the file parses for any library content
+    /// and nothing is lost: line feeds in text/ocr/summary are escaped (`\n`), not folded to a
+    /// space. Nil `ocrText`/`summary`/`category` are empty strings. The whitespace, indentation and
+    /// comma layout is fixed; the golden vectors in `BackupJsonExportTests` / `BackupJsonExportTest`
+    /// pin both platforms.
     static func exportBackupJson(_ bookmarks: [Bookmark]) -> String {
-        let dtos = bookmarks.map { b in
-            BackupBookmarkDTO(
-                id: b.id,
-                text: b.text,
-                createdAt: b.createdAt,
-                ocrText: b.ocrText ?? "",
-                summary: b.summary ?? "",
-                category: b.category ?? "",
-                tags: b.tags
-            )
+        var s = ""
+        s.append("[\n")
+        for (i, b) in bookmarks.enumerated() {
+            let cleanText = escapeJsonString(b.text)
+            let cleanOcr = escapeJsonString(b.ocrText ?? "")
+            let cleanSummary = escapeJsonString(b.summary ?? "")
+            let cleanCategory = escapeJsonString(b.category ?? "")
+            let tagsJoined = b.tags.map { "\"\(escapeJsonString($0))\"" }.joined(separator: ",")
+
+            s.append("  {\n")
+            s.append("    \"id\": \"\(escapeJsonString(b.id))\",\n")
+            s.append("    \"text\": \"\(cleanText)\",\n")
+            s.append("    \"createdAt\": \(b.createdAt),\n")
+            s.append("    \"ocrText\": \"\(cleanOcr)\",\n")
+            s.append("    \"summary\": \"\(cleanSummary)\",\n")
+            s.append("    \"category\": \"\(cleanCategory)\",\n")
+            s.append("    \"tags\": [\(tagsJoined)]\n")
+            s.append("  }")
+            if i < bookmarks.count - 1 { s.append(",") }
+            s.append("\n")
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted]
-        guard let data = try? encoder.encode(dtos),
-              let json = String(data: data, encoding: .utf8) else {
-            return "[]"
-        }
-        return json
+        s.append("]")
+        return s
     }
 
     /// Exports the library as CSV. **Byte-faithful** port of `exportBackupCsv(bookmarks)`.

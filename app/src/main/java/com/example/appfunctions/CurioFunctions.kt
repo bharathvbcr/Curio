@@ -3,6 +3,7 @@ package com.example.appfunctions
 import androidx.appfunctions.AppFunctionAppUnknownException
 import androidx.appfunctions.AppFunctionContext
 import androidx.appfunctions.AppFunctionDeniedException
+import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.service.AppFunction
 import com.example.data.export.BibtexExporter
 import com.example.data.remote.TokenStore
@@ -43,6 +44,20 @@ class CurioFunctions(
             ?: throw AppFunctionDeniedException(
                 "Not signed in. Open the Curio app and sign in with X to use these functions."
             )
+
+    /**
+     * Signed-in gate followed by the owner check: the bookmark behind [bookmarkId] if it belongs to
+     * the signed-in user, else null. Another account's rows can share the local database, so
+     * every function that reads or writes a bookmark goes through here, and the writes use the
+     * user-scoped repository calls so the owner is checked again by the UPDATE itself. A missing, blank or foreign id is indistinguishable to
+     * the caller. Mirrors iOS `CurioIntentAccess.ownedBookmark` / `LibraryAgentAPI.ownedBookmark`.
+     */
+    private suspend fun ownedBookmark(bookmarkId: String): Bookmark? {
+        val userId = requireUserId()
+        val id = bookmarkId.trim()
+        if (id.isEmpty()) return null
+        return bookmarkRepository.getBookmarkById(id, userId)
+    }
 
     /**
      * Gate for the write functions (add bookmark / add note / toggle favourite). alpha09 does not
@@ -136,7 +151,12 @@ class CurioFunctions(
     ): BookmarkSummary = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
         val userId = requireUserId()
-        bookmarkRepository.addBookmark(userId, text)
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) throw AppFunctionInvalidArgumentException("text is empty")
+        if (trimmed.length > MAX_BOOKMARK_CHARACTERS) {
+            throw AppFunctionInvalidArgumentException("text is longer than $MAX_BOOKMARK_CHARACTERS characters")
+        }
+        bookmarkRepository.addBookmark(userId, trimmed)
             .getOrElse {
                 throw AppFunctionAppUnknownException("Failed to save bookmark: ${it.message}")
             }
@@ -157,8 +177,7 @@ class CurioFunctions(
         appFunctionContext: AppFunctionContext,
         bookmarkId: String,
     ): BookmarkDetail? = withContext(Dispatchers.IO) {
-        val userId = requireUserId()
-        bookmarkRepository.getBookmarkById(bookmarkId, userId)?.toDetail()
+        ownedBookmark(bookmarkId)?.toDetail()
     }
 
     /**
@@ -178,10 +197,12 @@ class CurioFunctions(
         note: String,
     ): BookmarkSummary? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val userId = requireUserId()
-        val stored = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
+        val stored = ownedBookmark(bookmarkId) ?: return@withContext null
+        if (note.trim().length > MAX_NOTE_CHARACTERS) {
+            throw AppFunctionInvalidArgumentException("note is longer than $MAX_NOTE_CHARACTERS characters")
+        }
         val cleaned = note.takeIf { it.isNotBlank() }
-        bookmarkRepository.updateNotes(bookmarkId, userId, cleaned)
+        bookmarkRepository.updateNotes(stored.id, stored.userId, cleaned)
         stored.copy(notes = cleaned).toSummary()
     }
 
@@ -202,9 +223,8 @@ class CurioFunctions(
         favorite: Boolean = true,
     ): BookmarkSummary? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val userId = requireUserId()
-        val stored = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
-        bookmarkRepository.setFavorite(bookmarkId, userId, favorite)
+        val stored = ownedBookmark(bookmarkId) ?: return@withContext null
+        bookmarkRepository.setFavorite(stored.id, stored.userId, favorite)
         stored.copy(isFavorite = favorite).toSummary()
     }
 
@@ -224,8 +244,7 @@ class CurioFunctions(
         appFunctionContext: AppFunctionContext,
         bookmarkId: String,
     ): String? = withContext(Dispatchers.IO) {
-        val userId = requireUserId()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
+        val bookmark = ownedBookmark(bookmarkId) ?: return@withContext null
         BibtexExporter.toBibtex(bookmark)
     }
 
@@ -259,9 +278,8 @@ class CurioFunctions(
         remindInMinutes: Int? = null,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val userId = requireUserId()
+        val bookmark = ownedBookmark(bookmarkId) ?: return@withContext null
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val url = bookmark.bestUrl()
             ?: return@withContext ChronosHandoffResult(false, "This bookmark has no link to read later.", null)
         val reminderAt = remindInMinutes
@@ -300,9 +318,8 @@ class CurioFunctions(
         bookmarkId: String,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val userId = requireUserId()
+        val bookmark = ownedBookmark(bookmarkId) ?: return@withContext null
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val text = listOfNotNull(bookmark.bestTitle(), bookmark.bestUrl() ?: bookmark.text)
             .distinct()
             .joinToString("\n")
@@ -330,9 +347,8 @@ class CurioFunctions(
         title: String? = null,
     ): ChronosHandoffResult? = withContext(Dispatchers.IO) {
         requireAgentWritesAllowed()
-        val userId = requireUserId()
+        val bookmark = ownedBookmark(bookmarkId) ?: return@withContext null
         requireChronosFlow()
-        val bookmark = bookmarkRepository.getBookmarkById(bookmarkId, userId) ?: return@withContext null
         val taskTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: bookmark.bestTitle()
             ?: bookmark.text.take(80)
@@ -344,6 +360,12 @@ class CurioFunctions(
             onSuccess = { ChronosHandoffResult(true, "Created a task in ChronosFlow.", null) },
             onFailure = { ChronosHandoffResult(false, "ChronosFlow declined the item: ${it.message}", null) },
         )
+    }
+
+    private companion object {
+        /** Same limits as iOS `AgentLimits` (the Mac/agent surface). */
+        const val MAX_BOOKMARK_CHARACTERS = 100_000
+        const val MAX_NOTE_CHARACTERS = 20_000
     }
 
     private fun requireChronosFlow() {

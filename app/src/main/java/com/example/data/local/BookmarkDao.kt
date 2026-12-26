@@ -7,9 +7,47 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Bind-variable ceiling for `IN (...)` collections. Room expands each list item into a
+ * separate SQL parameter; legacy SQLite builds fail at 999 ("too many SQL variables").
+ * 500 keeps every statement safe on all supported devices with ample headroom.
+ */
+internal const val SQLITE_IN_CHUNK = 500
+
+/**
+ * Library "date added" ordering, newest first: a persisted `savedAt`, else `createdAt` — the SQL
+ * twin of [com.example.domain.model.Bookmark.addedAt] (iOS `Bookmark.addedAt`). Used by every list
+ * query below so the feed, search and category views agree on one order.
+ */
+internal const val ADDED_AT_DESC = "CASE WHEN savedAt != 0 THEN savedAt ELSE createdAt END DESC"
+
+/** Id prefix of bookmarks the user added by hand (not imported from X). The one owner of this literal. */
+internal const val MANUAL_BOOKMARK_ID_PREFIX = "manual_"
+
+/**
+ * The characters `TRIM` strips when deciding a note / Space id is "blank": space, tab, LF, VT, FF,
+ * CR. This is the ONE blank rule for the sweeper. Any other Unicode whitespace (NBSP, EM SPACE,
+ * U+0085, the U+001C..U+001F separators) is content, so a row holding only those counts as curated
+ * and is kept — the fail-safe direction for an irreversible delete.
+ */
+private const val BLANK_CHARS = "' ' || char(9, 10, 11, 12, 13)"
+
+/**
+ * The single definition of "the stale-link sweeper may probe and delete this row": not a favourite,
+ * not saved for later, no note, no Space, and not a `manual_` row. [BookmarkDao.getSweepableBookmarks]
+ * (selection) and [BookmarkDao.deleteIfStillSweepable] (the re-check at delete time) both embed it,
+ * so the two can never disagree about a row. `SUBSTR` + `<>` rather than `LIKE` because `_` is a
+ * LIKE wildcard.
+ */
+internal const val SWEEPABLE_ROW_SQL =
+    "isFavorite = 0 AND isSavedForLater = 0 " +
+        "AND (notes IS NULL OR TRIM(notes, $BLANK_CHARS) = '') " +
+        "AND (spaceId IS NULL OR TRIM(spaceId, $BLANK_CHARS) = '') " +
+        "AND SUBSTR(id, 1, LENGTH('$MANUAL_BOOKMARK_ID_PREFIX')) <> '$MANUAL_BOOKMARK_ID_PREFIX'"
+
 @Dao
 interface BookmarkDao {
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY $ADDED_AT_DESC")
     fun getBookmarks(userId: String): Flow<List<BookmarkEntity>>
 
     /**
@@ -28,7 +66,7 @@ interface BookmarkDao {
             summary LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\' OR
             title LIKE '%' || :query || '%' COLLATE NOCASE ESCAPE '\'
         )
-        ORDER BY createdAt DESC
+        ORDER BY $ADDED_AT_DESC
         """
     )
     fun search(userId: String, query: String): Flow<List<BookmarkEntity>>
@@ -76,6 +114,37 @@ interface BookmarkDao {
         deleteEmbeddingsByIds(ids)
     }
 
+    /**
+     * One page of the stale-link sweeper's candidates for one signed-in user, in id order after
+     * [afterId]: that user's rows with a non-blank URL that [SWEEPABLE_ROW_SQL] allows it to probe
+     * (the sweeper still filters by URL scheme / public host). Another user's rows are never
+     * selected. An `(id, url)` projection, so a sweep never loads whole rows; a negative [limit]
+     * means no cap.
+     */
+    @Query(
+        "SELECT id, url FROM bookmarks WHERE userId = :userId AND id > :afterId AND url IS NOT NULL " +
+            "AND TRIM(url, $BLANK_CHARS) <> '' AND $SWEEPABLE_ROW_SQL ORDER BY id LIMIT :limit"
+    )
+    suspend fun getSweepableBookmarks(userId: String, afterId: String = "", limit: Int = -1): List<BookmarkUrlRow>
+
+    /** The row half of [deleteIfStillSweepable]; never call it alone, it leaves the vector behind. */
+    @Query("DELETE FROM bookmarks WHERE userId = :userId AND id = :id AND url = :url AND $SWEEPABLE_ROW_SQL")
+    suspend fun deleteRowIfStillSweepable(id: String, url: String, userId: String): Int
+
+    /**
+     * The stale-link sweeper's delete: removes the row (and its stored embedding) ONLY if it belongs
+     * to [userId], is still the one that was probed (same [url]) and still satisfies
+     * [SWEEPABLE_ROW_SQL] — the very predicate that selected it. The selection happens minutes before
+     * the delete, so this re-checks atomically. A different user matches nothing. Returns the number
+     * of rows removed (0 or 1).
+     */
+    @Transaction
+    suspend fun deleteIfStillSweepable(id: String, url: String, userId: String): Int {
+        val removed = deleteRowIfStillSweepable(id, url, userId)
+        if (removed > 0) deleteEmbedding(id)
+        return removed
+    }
+
     @Query("UPDATE bookmarks SET category = :category WHERE id IN (:ids)")
     suspend fun updateCategoryForIds(ids: List<String>, category: String)
 
@@ -90,30 +159,40 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET createdAt = :createdAt WHERE id = :id")
     suspend fun updateCreatedAt(id: String, createdAt: Long)
 
+    /** Smallest persisted (non-zero) `savedAt` for a user, or null when none is stamped yet. */
+    @Query("SELECT MIN(savedAt) FROM bookmarks WHERE userId = :userId AND savedAt != 0")
+    suspend fun oldestSavedAt(userId: String): Long?
+
+    /** Largest persisted (non-zero) `savedAt` for a user, or null when none is stamped yet. */
+    @Query("SELECT MAX(savedAt) FROM bookmarks WHERE userId = :userId AND savedAt != 0")
+    suspend fun newestSavedAt(userId: String): Long?
+
+    @Query("UPDATE bookmarks SET savedAt = :savedAt WHERE id = :id")
+    suspend fun updateSavedAt(id: String, savedAt: Long)
+
     /**
-     * Atomically swaps the [createdAt] timestamps of two bookmarks so that ordering changes are
-     * never visible as a partial state. Without [@Transaction] the two UPDATEs run in separate
-     * SQLite statements and a concurrent reader could observe the intermediate state where both
-     * items temporarily share the same timestamp (TOCTOU).
+     * Atomically swaps the date-added position ([ADDED_AT_DESC]) of two bookmarks so that
+     * ordering changes are never visible as a partial state. Without [@Transaction] the two
+     * UPDATEs run in separate SQLite statements and a concurrent reader could observe the
+     * intermediate state where both items temporarily share the same timestamp (TOCTOU).
+     * [ts1]/[ts2] are the callers' current `addedAt` values; the swap writes them into `savedAt`
+     * (never `createdAt`, which is the post time exported to citations).
      */
     @Transaction
-    suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
-        updateCreatedAt(id1, ts2)
-        updateCreatedAt(id2, ts1)
+    suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) {
+        updateSavedAt(id1, ts2)
+        updateSavedAt(id2, ts1)
     }
 
-    /** Every bookmark on the device, across users — retained for diagnostics/testing. */
+    /**
+     * Every bookmark on the device, across users, unfiltered. The stale-link sweeper no longer
+     * uses this (it reads [getSweepableBookmarks]); it remains for tests that need the raw table.
+     */
     @Query("SELECT * FROM bookmarks")
     suspend fun getAllBookmarksDirect(): List<BookmarkEntity>
 
-    /** Bounded `(id, url)` projection for background stale-link sweeps — avoids full-table scans. */
-    @Query(
-        "SELECT id, url FROM bookmarks WHERE url IS NOT NULL AND TRIM(url, ' ' || char(9) || char(10) || char(13)) != '' LIMIT :limit"
-    )
-    suspend fun getBookmarkUrlsForSweep(limit: Int): List<BookmarkUrlRow>
-
     /** One user's bookmarks (filter pushed into SQL instead of loading every row into memory). */
-    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM bookmarks WHERE userId = :userId ORDER BY $ADDED_AT_DESC")
     suspend fun getBookmarksByUserDirect(userId: String): List<BookmarkEntity>
 
     @Query("""
@@ -138,8 +217,74 @@ interface BookmarkDao {
         referenceCount: Int
     )
 
-    @Query("UPDATE bookmarks SET referenceCount = referenceCount + 1 WHERE sourceId = :sourceId AND userId = :userId")
-    suspend fun incrementReferenceCount(sourceId: String, userId: String)
+    /**
+     * Reads a user's source-bearing rows, lets [plan] fold the duplicates, and applies the result
+     * — all in ONE transaction. Atomic by construction: a crash or constraint failure between
+     * the keeper upsert and the duplicate delete rolls both back, so a merge can never lose rows
+     * (the old flow updated the keeper, then deleted, as separate statements). Reading inside the
+     * transaction also means a concurrent edit cannot be overwritten by a stale snapshot.
+     * [plan] runs while the transaction is open: keep it pure and quick.
+     */
+    @Transaction
+    suspend fun foldBySource(userId: String, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(getBookmarksWithSourceId(userId))
+        applyFold(result)
+        return result
+    }
+
+    /**
+     * Writes a fold inside the caller's transaction: keepers upserted, a keeper without a stored
+     * embedding adopts the first one among the rows folded into it, then the duplicates (and their
+     * embeddings) are deleted.
+     */
+    private suspend fun applyFold(plan: SourceFoldPlan) {
+        if (plan.keepers.isNotEmpty()) insertBookmarks(plan.keepers)
+        plan.foldedInto.forEach { (keeperId, donorIds) ->
+            donorIds.forEach { adoptEmbeddingIfMissing(keeperId, it) }
+        }
+        plan.dropIds.chunked(SQLITE_IN_CHUNK).forEach { deleteBookmarks(it) }
+    }
+
+    /** Copies [donorId]'s embedding to [keeperId] unless the keeper already has one. */
+    @Query(
+        """
+        INSERT OR IGNORE INTO bookmark_embeddings (bookmarkId, userId, embedding)
+        SELECT :keeperId, userId, embedding FROM bookmark_embeddings WHERE bookmarkId = :donorId
+        """
+    )
+    suspend fun adoptEmbeddingIfMissing(keeperId: String, donorId: String)
+
+    /**
+     * Read-merge-write in ONE transaction: loads the stored rows among [ids], hands them to [merge]
+     * and upserts what it returns. The write lock is taken before the read, so an edit made while
+     * the merge runs waits for the commit and lands on top of the merged row instead of being
+     * overwritten by the stale copy the merge started from (the sync paths used to read, merge and
+     * write as three separate statements). [merge] runs inside the transaction: keep it quick and
+     * touch only the database (the stored embeddings of the rows are not part of them; a merge that
+     * invalidates one deletes it itself, in this transaction). A throw rolls back and writes nothing. Returns the rows written.
+     */
+    @Transaction
+    suspend fun upsertMerged(
+        ids: List<String>,
+        merge: suspend (existing: List<BookmarkEntity>) -> List<BookmarkEntity>
+    ): List<BookmarkEntity> {
+        val merged = merge(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        if (merged.isNotEmpty()) insertBookmarks(merged)
+        return merged
+    }
+
+    /**
+     * [foldBySource] for an explicit set of rows: reads [ids], lets [plan] fold them, and applies the
+     * result in ONE transaction — the keeper upsert and the duplicate deletes commit together or
+     * not at all. Backs the single-pair merge (`resolveSource` collapsing a freshly resolved row
+     * into the one that already holds its source).
+     */
+    @Transaction
+    suspend fun foldByIds(ids: List<String>, plan: (List<BookmarkEntity>) -> SourceFoldPlan): SourceFoldPlan {
+        val result = plan(ids.chunked(SQLITE_IN_CHUNK).flatMap { getBookmarksByIds(it) })
+        applyFold(result)
+        return result
+    }
 
     @Query(
         """
@@ -215,7 +360,7 @@ interface BookmarkDao {
         SELECT b.* FROM bookmarks b
         WHERE b.userId = :userId
           AND NOT EXISTS (SELECT 1 FROM bookmark_embeddings e WHERE e.bookmarkId = b.id)
-        ORDER BY b.createdAt DESC
+        ORDER BY $ADDED_AT_DESC
         """
     )
     suspend fun getAllUnembedded(userId: String): List<BookmarkEntity>
@@ -244,6 +389,19 @@ interface BookmarkDao {
 
     @Query("UPDATE bookmarks SET notes = :notes WHERE id = :id AND userId = :userId")
     suspend fun updateNotesForUser(id: String, userId: String, notes: String?): Int
+}
+
+/**
+ * Outcome of a source fold: the merged [keepers] to upsert and, per keeper id, the ids of the rows
+ * [foldedInto] it (in fold order: the first one with an embedding supplies it to a keeper without).
+ */
+data class SourceFoldPlan(val keepers: List<BookmarkEntity>, val foldedInto: Map<String, List<String>>) {
+    /** Every row the fold removes. */
+    val dropIds: List<String> get() = foldedInto.values.flatten()
+
+    companion object {
+        val EMPTY = SourceFoldPlan(emptyList(), emptyMap())
+    }
 }
 
 data class IdEmbeddingRow(val id: String, val embedding: ByteArray?)

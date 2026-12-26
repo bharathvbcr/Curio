@@ -6,10 +6,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.MigrationTestSupport.applyEntities
+import com.example.MigrationTestSupport.columnExists
+import com.example.MigrationTestSupport.schema
+import com.example.MigrationTestSupport.validateSchemaMatches
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppDatabase.Companion.MIGRATION_13_14
+import com.example.data.local.AppDatabase.Companion.MIGRATION_14_15
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,18 +28,13 @@ import java.nio.ByteOrder
 
 /**
  * Migration 13→14: moves `bookmarks.embedding` into the dedicated `bookmark_embeddings` table,
- * rebuilds `bookmarks` without `embedding`, and recreates all six indices plus both `updatedAt`
- * triggers.
+ * rebuilds `bookmarks` without `embedding`, and recreates all six indices. The rebuild drops the
+ * table's triggers, so it also installs the current `updatedAt` pair (never the self-recursing
+ * `bookmarks_touch_updated_at_*` one v13 shipped). The shared helpers live in [MigrationTestSupport].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
 class Migration13To14Test {
-
-    private fun schemaFile(version: Int): File =
-        listOf(
-            File("schemas/com.example.data.local.AppDatabase/$version.json"),
-            File("app/schemas/com.example.data.local.AppDatabase/$version.json")
-        ).first { it.exists() }
 
     private fun floatVectorBytes(seed: Int, dims: Int = 768): ByteArray {
         val buf = ByteBuffer.allocate(dims * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -56,8 +55,8 @@ class Migration13To14Test {
                 File(dbFile.absolutePath + suffix).delete()
             }
 
-            val v13 = JSONObject(schemaFile(13).readText()).getJSONObject("database")
-            val v14 = JSONObject(schemaFile(14).readText()).getJSONObject("database")
+            val v13 = schema(13)
+            val v14 = schema(14)
 
             val vec1 = floatVectorBytes(seed = 1)
             val vec3 = floatVectorBytes(seed = 3)
@@ -173,16 +172,17 @@ class Migration13To14Test {
                 assertEquals("u2", migrated3?.first)
                 assertArrayEquals(vec3, migrated3?.second)
 
-                // Both updatedAt triggers survived the rebuild and stamp subsequent writes.
-                val triggers = listTriggers(db, "bookmarks")
-                assertTrue("insert trigger missing", "bookmarks_touch_updated_at_insert" in triggers)
-                assertTrue("update trigger missing", "bookmarks_touch_updated_at_update" in triggers)
+                // The rebuild leaves exactly the redesigned updatedAt triggers, and they stamp writes.
+                assertEquals(
+                    setOf("bookmarks_stamp_unstamped_insert", "bookmarks_stamp_updated_at_update"),
+                    listTriggers(db, "bookmarks")
+                )
 
                 Thread.sleep(5)
                 db.execSQL(
                     "INSERT INTO bookmarks (id, text, createdAt, userId, isOcrScheduled, isAnalyzed, " +
-                        "referenceCount, isDeepAnalyzed, isFavorite, isSavedForLater) " +
-                        "VALUES ('b4', 'new post-migration', 4000, 'u1', 0, 0, 1, 0, 0, 0)"
+                        "referenceCount, isDeepAnalyzed, isFavorite, isSavedForLater, updatedAt) " +
+                        "VALUES ('b4', 'new post-migration', 4000, 'u1', 0, 0, 1, 0, 0, 0, 0)"
                 )
                 Thread.sleep(5)
                 db.execSQL("UPDATE bookmarks SET text = 'edited b2' WHERE id = 'b2'")
@@ -200,10 +200,10 @@ class Migration13To14Test {
                 helper.close()
             }
 
-            // Open the migrated database file with real Room to confirm Room's own schema
+            // Open the migrated database file with real Room (which takes it on to the current version) to confirm Room's own schema
             // validation and DAO queries succeed cleanly on the migrated DB.
             val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_13_14)
+                .addMigrations(MIGRATION_13_14, MIGRATION_14_15)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -221,93 +221,10 @@ class Migration13To14Test {
             }
         }
 
-    private fun applyEntities(db: SupportSQLiteDatabase, schema: JSONObject) {
-        val entities = schema.getJSONArray("entities")
-        for (i in 0 until entities.length()) {
-            val entity = entities.getJSONObject(i)
-            val tableName = entity.getString("tableName")
-            db.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", tableName))
-            val indices = entity.optJSONArray("indices")
-            if (indices != null) {
-                for (j in 0 until indices.length()) {
-                    db.execSQL(
-                        indices.getJSONObject(j).getString("createSql")
-                            .replace("\${TABLE_NAME}", tableName)
-                    )
-                }
-            }
-        }
-    }
-
-    private data class Col(val type: String?, val notNull: Boolean, val dflt: String?, val pk: Int)
-
-    private fun validateSchemaMatches(db: SupportSQLiteDatabase, schema: JSONObject) {
-        val entities = schema.getJSONArray("entities")
-        for (i in 0 until entities.length()) {
-            val entity = entities.getJSONObject(i)
-            val table = entity.getString("tableName")
-
-            val columns = linkedMapOf<String, Col>()
-            db.query("PRAGMA table_info($table)").use { c ->
-                while (c.moveToNext()) {
-                    columns[c.getString(1)] = Col(
-                        type = c.getString(2)?.uppercase(),
-                        notNull = c.getInt(3) == 1,
-                        dflt = c.getString(4),
-                        pk = c.getInt(5)
-                    )
-                }
-            }
-            assertFalse("table $table missing after migration", columns.isEmpty())
-
-            val fields = entity.getJSONArray("fields")
-            assertEquals("column set mismatch for $table", fields.length(), columns.size)
-            for (j in 0 until fields.length()) {
-                val f = fields.getJSONObject(j)
-                val name = f.getString("columnName")
-                val col = columns[name] ?: throw AssertionError("$table.$name missing after migration")
-                assertEquals("$table.$name affinity", f.getString("affinity"), col.type)
-                assertEquals("$table.$name notNull", f.optBoolean("notNull"), col.notNull)
-            }
-
-            val pkNames = entity.getJSONObject("primaryKey").getJSONArray("columnNames")
-            for (j in 0 until pkNames.length()) {
-                val pkCol = columns[pkNames.getString(j)]
-                    ?: throw AssertionError("$table.${pkNames.getString(j)} missing (pk)")
-                assertTrue("$table.${pkNames.getString(j)} must be a primary key", pkCol.pk > 0)
-            }
-
-            val indices = entity.optJSONArray("indices")
-            if (indices != null) {
-                val actualIndexes = linkedMapOf<String, Boolean>()
-                db.query("PRAGMA index_list($table)").use { c ->
-                    while (c.moveToNext()) actualIndexes[c.getString(1)] = c.getInt(2) == 1
-                }
-                for (j in 0 until indices.length()) {
-                    val idx = indices.getJSONObject(j)
-                    val name = idx.getString("name")
-                    assertEquals(
-                        "index $name missing or wrong uniqueness on $table",
-                        idx.getBoolean("unique"),
-                        actualIndexes[name]
-                    )
-                }
-            }
-        }
-    }
-
     private fun tableExists(db: SupportSQLiteDatabase, table: String): Boolean =
         db.query("SELECT name FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table)).use {
             it.moveToFirst()
         }
-
-    private fun columnExists(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
-        db.query("PRAGMA table_info($table)").use { c ->
-            val nameIdx = c.getColumnIndex("name")
-            while (c.moveToNext()) if (c.getString(nameIdx) == column) return true
-        }
-        return false
-    }
 
     private fun countRows(db: SupportSQLiteDatabase, table: String): Int =
         db.query("SELECT COUNT(*) FROM $table").use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }

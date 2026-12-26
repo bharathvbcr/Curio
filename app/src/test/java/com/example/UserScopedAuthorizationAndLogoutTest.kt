@@ -12,7 +12,6 @@ import com.example.data.local.SemanticCacheEntity
 import com.example.data.local.SpaceEntity
 import com.example.data.remote.BookmarkDto
 import com.example.data.remote.BookmarksResponse
-import com.example.data.remote.FirebaseSyncManager
 import com.example.data.remote.TokenResponse
 import com.example.data.remote.TokenStore
 import com.example.data.remote.UserData
@@ -21,11 +20,13 @@ import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
 import com.example.data.repo.AuthRepositoryImpl
 import com.example.data.repo.BookmarkRepositoryImpl
+import com.example.domain.model.AuthState
 import com.example.interop.ChronosFlowBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -107,7 +108,7 @@ class UserScopedAuthorizationAndLogoutTest {
             dao = db.bookmarkDao(),
             spaceDao = db.spaceDao(),
             tokenStore = tokenStore,
-            firebaseSyncManager = FirebaseSyncManager(context),
+            firebaseSyncManager = OfflineCloudMirror(),
             authApi = stubAuthApi
         )
         authRepo = AuthRepositoryImpl(
@@ -278,5 +279,33 @@ class UserScopedAuthorizationAndLogoutTest {
         val resynced = db.bookmarkDao().getBookmarksByUserDirect("user-A")
         assertEquals(1, resynced.size)
         assertEquals("tweet-1", resynced.first().id)
+    }
+
+    @Test
+    fun `a logout whose caller is cancelled still finishes the wipe and signs out`() = runBlocking {
+        tokenStore.saveTokens(accessToken = "inert-token-A", refreshToken = "inert-refresh-A", userId = "user-A")
+        db.bookmarkDao().insertBookmarks(listOf(academicBookmark("bookmark-owned-by-user-A", "user-A")))
+        val wipeStarted = CompletableDeferred<Unit>()
+        val wipeGate = CompletableDeferred<Unit>()
+        val repo = AuthRepositoryImpl(
+            api = stubAuthApi,
+            tokenStore = tokenStore,
+            onLogoutCleanup = { userId ->
+                wipeStarted.complete(Unit)
+                wipeGate.await()
+                bookmarkRepo.clearLocalUserData(userId)
+            }
+        )
+        repo.authState().first { it is AuthState.SignedIn }
+
+        val logout = launch(Dispatchers.IO) { repo.logout() }
+        wipeStarted.await()
+        assertTrue("signed out is announced only after the wipe", repo.authState().first() is AuthState.SignedIn)
+        logout.cancel()
+        wipeGate.complete(Unit)
+        logout.join()
+
+        assertTrue(db.bookmarkDao().getBookmarksByUserDirect("user-A").isEmpty())
+        assertEquals(AuthState.SignedOut, repo.authState().first())
     }
 }

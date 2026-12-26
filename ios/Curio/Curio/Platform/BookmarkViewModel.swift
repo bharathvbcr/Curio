@@ -354,9 +354,17 @@ final class BookmarkViewModel {
     /// Replaces the Android `CountDownTimer`.
     @ObservationIgnored private var rateLimitTask: Task<Void, Never>?
 
-    /// Text/URL shared into Curio before the user signed in. Held here and flushed by `setUserId`
-    /// once a user id is available (e.g. a share that cold-starts the app). Port of `pendingSharedCapture`.
-    @ObservationIgnored private var pendingSharedCapture: String?
+    /// Text/URL shared into Curio, persisted (bounded FIFO, App Group) until it has become a
+    /// bookmark. Shared with the Share Extension, which writes it; replaces Android's single
+    /// `pendingSharedCapture` slot, which kept only the last of several pre-sign-in shares. Tests
+    /// substitute an isolated suite.
+    @ObservationIgnored var sharedQueue: PendingShareQueue =
+        PendingShareQueue.appGroup() ?? PendingShareQueue(defaults: .standard)
+
+    /// Single-flight guard for `drainSharedQueue` (a re-entrant foreground must not ingest the
+    /// same payloads twice); `shareDrainRequested` makes a drain asked for mid-flight run again.
+    @ObservationIgnored private var shareDrainRunning = false
+    @ObservationIgnored private var shareDrainRequested = false
 
     // MARK: - Init
 
@@ -464,6 +472,13 @@ final class BookmarkViewModel {
         await spacesDerivationTask?.value
         await statsDerivationTask?.value
         await rediscoverDerivationTask?.value
+    }
+
+    /// The saves worth resurfacing at `now`: not starred, with a source link, saved at least
+    /// `rediscoverMinAgeMs` ago, oldest first. "Saved" is `addedAt` (the date the card shows), not
+    /// the post's `createdAt`. Port of Android `rediscoverCandidates` (`BookmarkViewModel.kt:1393`).
+    static func rediscoverCandidates(_ all: [Bookmark], now: Int64) -> [Bookmark] {
+        LibraryDerivationWorker.rediscoverCandidates(all, nowMillis: now, minAgeMs: rediscoverMinAgeMs) ?? []
     }
 
     /// Rotates to the next batch of rediscovery picks. Port of `shuffleRediscover`.
@@ -596,13 +611,22 @@ final class BookmarkViewModel {
     /// True while any batch maintenance job (embed/resolve/dedup/clear embeddings) is in flight.
     private(set) var isMaintenanceRunning: Bool = false
 
+    /// Limit of an automatic pipeline run requested while a maintenance job was in flight.
+    @ObservationIgnored private var pendingPipelineLimit: Int?
+    /// Bumped when a pipeline run starts and ends, so a late stage update is recognised as stale.
+    @ObservationIgnored private var pipelineRun: UInt64 = 0
+
     private func launchMaintenanceJob(_ work: @escaping @MainActor (BookmarkViewModel) async -> Void) {
         guard !isMaintenanceRunning else { return }
         isMaintenanceRunning = true
         launch { [weak self] in
             guard let self else { return }
-            defer { self.isMaintenanceRunning = false }
             await work(self)
+            self.isMaintenanceRunning = false
+            if let limit = self.pendingPipelineLimit, !Task.isCancelled {
+                self.pendingPipelineLimit = nil
+                self.runLibraryPipeline(limit: limit)
+            }
         }
     }
 
@@ -977,11 +1001,8 @@ final class BookmarkViewModel {
         // (Re)subscribe the eager bookmarks + spaces streams for this user.
         subscribeStreams(userId: userId)
 
-        // A share that cold-started the app may have queued a capture before we had a user id.
-        if let pending = pendingSharedCapture {
-            pendingSharedCapture = nil
-            addManualBookmark(pending)
-        }
+        // Shares queued before we had a user id (a share that cold-started the app) are ingested now.
+        drainSharedQueue()
 
         // Auto-organisation on login: Smart-Space rules sweep first (user intent wins), then AI
         // categories seed default Spaces for anything still unfiled.
@@ -995,7 +1016,7 @@ final class BookmarkViewModel {
             if Task.isCancelled { return }
             await self.repository.backfillCategorySpaces(userId: userId)
             if Task.isCancelled { return }
-            self.organizeByEmbedding(announce: false)
+            self.runLibraryPipeline(limit: 25)
         }
 
         syncBookmarks(fetchNextPage: false)
@@ -1003,7 +1024,8 @@ final class BookmarkViewModel {
 
     /// Ingests text or a URL shared into Curio from another app's share sheet, reusing the manual-add
     /// path (persist → resolve primary source). If no user is signed in yet, the text is queued and
-    /// `setUserId` ingests it on sign-in. Port of `captureSharedText`.
+    /// `setUserId` ingests it on sign-in. Port of `captureSharedText`, except that every deferred
+    /// share is kept (ordered, persisted, bounded) rather than only the last one.
     ///
     /// - Returns: `true` if ingested immediately; `false` if deferred until the user signs in.
     @discardableResult
@@ -1014,8 +1036,43 @@ final class BookmarkViewModel {
             addManualBookmark(text)
             return true
         } else {
-            pendingSharedCapture = text
+            sharedQueue.append(text)
             return false
+        }
+    }
+
+    /// Ingests everything in the persisted share queue, oldest first, once a user is signed in. A
+    /// payload leaves the queue only after `addBookmark` returned, so a kill mid-drain re-ingests at
+    /// most the one payload in flight. Not a lossless queue: App Group UserDefaults is
+    /// read-modify-write across processes, so a share appended by the extension in the instant the
+    /// app rewrites the queue can still be dropped. While signed out this is a no-op and the queue is
+    /// left untouched for `setUserId` to drain.
+    func drainSharedQueue() {
+        guard userId != nil else { return }
+        if shareDrainRunning {
+            shareDrainRequested = true
+            return
+        }
+        shareDrainRunning = true
+        launch { [weak self] in
+            guard let self else { return }
+            defer { self.shareDrainRunning = false }
+            repeat {
+                self.shareDrainRequested = false
+                for payload in self.sharedQueue.items {
+                    guard let uid = self.userId else { return }
+                    do {
+                        let bookmark = try await self.repository.addBookmark(userId: uid, text: payload)
+                        self.sharedQueue.removeFirst(payload)
+                        self.resolveSource(bookmark)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        // Leave it queued (bounded by the queue cap) and carry on with the rest.
+                        Self.logger.error("Shared capture not ingested: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            } while self.shareDrainRequested
         }
     }
 
@@ -1040,7 +1097,12 @@ final class BookmarkViewModel {
         launch { [weak self] in
             guard let self else { return }
             let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            await self.tokenStore.saveXaiKey(trimmed)
+            do {
+                try await self.tokenStore.saveXaiKey(trimmed)
+            } catch {
+                self.syncState = .error("Couldn't save the xAI key: \(error.localizedDescription)")
+                return
+            }
             XaiKeyStore.setRuntimeKey(trimmed)
             // Refresh both `xaiKeyConfigured` and `forceLocalNano` together.
             self.refreshKeyAvailability()
@@ -1064,7 +1126,7 @@ final class BookmarkViewModel {
             do {
                 try await self.repository.syncBookmarks(userId: uid, fetchNextPage: fetchNextPage)
                 self.syncState = .success("Synchronized successfully")
-                self.resolveNewSources()
+                self.runLibraryPipeline(limit: 10)
                 self.scheduleOrganizeAfterEmbed()
             } catch let rateLimit as RateLimitError {
                 self.startRateLimitCountdown(seconds: Int(rateLimit.resetTimeSeconds))
@@ -1235,9 +1297,10 @@ final class BookmarkViewModel {
                         $0.id != bookmark.id && $0.sourceId == info.sourceId
                     }
 
-                    if existingWithSource != nil {
-                        await self.repository.incrementReferenceCount(sourceId: info.sourceId, userId: uid)
-                        await self.repository.deleteBookmarks(ids: [bookmark.id])
+                    if let existingWithSource {
+                        _ = await self.repository.mergeDuplicates(
+                            keeperId: existingWithSource.id, duplicateIds: [bookmark.id]
+                        )
                     } else {
                         await self.repository.updateSourceInfo(
                             id: bookmark.id,
@@ -1258,44 +1321,72 @@ final class BookmarkViewModel {
         }
     }
 
-    /// Resolves primary sources for up to 10 still-unresolved bookmarks with a URL. Per-bookmark
-    /// failures are non-fatal (logged, not aborting the batch). Port of `resolveNewSources`.
+    /// Resolves sources, embeds, applies rules, organizes, and exact-merges. The old
+    /// per-step bodies live in `LibraryPipeline`. User-initiated, so progress and an idle result
+    /// are reported.
     func resolveNewSources() {
+        runLibraryPipeline(limit: 10, idleMessage: "No unresolved sources — nothing to fetch")
+    }
+
+    /// Runs `LibraryPipeline` as the single maintenance job.
+    ///
+    /// - Parameter idleMessage: non-nil for a run the user asked for: stages are shown while it runs
+    ///   and this message when there was nothing to do. Nil (automatic runs) reports only results
+    ///   and errors. An automatic run asked for while another job is in flight runs once afterwards.
+    func runLibraryPipeline(limit: Int = 25, idleMessage: String? = nil) {
+        guard userId != nil else { return }
+        if isMaintenanceRunning {
+            if idleMessage == nil { pendingPipelineLimit = max(pendingPipelineLimit ?? 0, limit) }
+            return
+        }
         launchMaintenanceJob { vm in
-            let unresolved = vm.rawBookmarks.filter { $0.sourceType == nil && $0.url != nil }
-            let batch = Array(unresolved.prefix(10))
-            if batch.isEmpty {
-                vm.syncState = .success("No unresolved sources — nothing to fetch")
-                return
-            }
-            var resolved = 0
-            var failed = 0
-            for (index, bookmark) in batch.enumerated() {
-                vm.syncState = .loading("Resolving sources… \(index + 1)/\(batch.count)")
-                do {
-                    try Task.checkCancellation()
-                    // Heavy resolution work runs in the actor-isolated SourceResolver (off the main
-                    // actor); the Kotlin `withContext(Dispatchers.IO)` hop is implicit here.
-                    let info = await vm.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
-                    if let info {
-                        await vm.repository.updateSourceInfo(
-                            id: bookmark.id, sourceType: info.sourceType, sourceId: info.sourceId,
-                            sourceTitle: info.sourceTitle, sourceAuthors: info.sourceAuthors,
-                            sourceAbstract: info.sourceAbstract, sourceExtra: info.sourceExtra
-                        )
-                        resolved += 1
-                    } else {
-                        failed += 1
+            guard let uid = vm.userId else { return }
+            vm.pipelineRun &+= 1
+            let run = vm.pipelineRun
+            var onStage: (@Sendable (String) -> Void)?
+            if idleMessage != nil {
+                vm.syncState = .loading("Updating library…")
+                onStage = { stage in
+                    // A stage hop that lands after the run finished must not hide its result.
+                    Task { @MainActor in
+                        guard vm.pipelineRun == run else { return }
+                        vm.syncState = .loading("\(stage)…")
                     }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    failed += 1
-                    Self.logger.warning("Source resolution failed for \(bookmark.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
-            let suffix = failed > 0 ? " (\(failed) unresolved)" : ""
-            vm.syncState = .success("Resolved \(resolved) of \(batch.count) sources\(suffix)")
+            let report = await LibraryPipeline.run(
+                userId: uid,
+                repository: vm.repository,
+                bookmarks: vm.rawBookmarks,
+                resolve: { bookmark in
+                    await vm.sourceResolver.resolve(text: bookmark.text, url: bookmark.url)
+                },
+                embed: { bookmark in
+                    await vm.embeddingService.embedDocument(bookmark)
+                },
+                modelReady: vm.embeddingService.isOnDevice(),
+                cloudKeySet: vm.xaiKeyConfigured,
+                limit: limit,
+                onStage: onStage
+            )
+            vm.pipelineRun &+= 1
+            if report.cancelled {
+                if idleMessage != nil { vm.syncState = .idle }
+                return
+            }
+            let skipped = report.failures > 0 ? " (\(report.failures) skipped)" : ""
+            if report.failures > 0, report.embedded == 0, report.resolved == 0,
+               let detail = vm.embeddingService.lastError
+                   ?? (idleMessage == nil ? nil : "Embedding unavailable — generated 0 of \(report.failures) items") {
+                vm.syncState = .error(detail)
+            } else if report.embedded > 0 || report.resolved > 0 || report.filed > 0 {
+                vm.syncState = .success(report.subtitle + skipped)
+            } else if let idleMessage {
+                vm.syncState = .success(report.unprocessed > 0 ? report.subtitle : idleMessage)
+            }
+            // The pipeline files confident matches; this pass refreshes the medium-confidence
+            // Space suggestions, which only the view model keeps.
+            vm.organizeByEmbedding(announce: false)
         }
     }
 
@@ -1345,51 +1436,20 @@ final class BookmarkViewModel {
         }
     }
 
-    /// Embeds all unembedded bookmarks and auto-organises afterward. Port of `embedAllBookmarks`.
+    /// Embeds missing bookmarks through `LibraryPipeline` (on-device first, xAI only when a key is set).
     func embedAllBookmarks() {
-        launchMaintenanceJob { vm in
-            guard let uid = vm.userId else {
-                vm.syncState = .error("Sign in to embed bookmarks")
-                return
-            }
-            let batch = await vm.repository.getAllUnembedded(userId: uid)
-            if batch.isEmpty {
-                vm.syncState = .success("Nothing to embed — all bookmarks already have vectors")
-                return
-            }
-            let engine = vm.embeddingService.isOnDevice() ? "on-device" : "xAI"
-            var succeeded = 0
-            var failed = 0
-            for (index, bookmark) in batch.enumerated() {
-                vm.syncState = .loading("Embedding (\(engine))… \(index + 1)/\(batch.count)")
-                do {
-                    try Task.checkCancellation()
-                    guard let embedding = await vm.embeddingService.embedDocument(bookmark) else {
-                        failed += 1
-                        continue
-                    }
-                    await vm.repository.updateEmbedding(
-                        id: bookmark.id,
-                        embedding: VectorSearch.floatArrayToData(embedding)
-                    )
-                    succeeded += 1
-                } catch is CancellationError {
-                    return
-                } catch {
-                    failed += 1
-                    Self.logger.warning("Embedding generation failed for \(bookmark.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            if succeeded == 0 && failed > 0 {
-                let detail = vm.embeddingService.lastError
-                    ?? "Embedding unavailable — generated 0 of \(failed) items"
-                vm.syncState = .error(detail)
-            } else {
-                let suffix = failed > 0 ? " (\(failed) skipped)" : ""
-                vm.syncState = .success("Embeddings generated for \(succeeded) items\(suffix)")
-                if succeeded > 0 { vm.organizeByEmbedding(announce: true) }
-            }
+        guard userId != nil else {
+            syncState = .error("Sign in to embed bookmarks")
+            return
         }
+        if !embeddingService.isOnDevice() && !xaiKeyConfigured && !isMaintenanceRunning {
+            syncState = .error(embeddingService.lastError
+                ?? "Embedding unavailable — install the on-device model or add an xAI key")
+            return
+        }
+        runLibraryPipeline(
+            limit: 500, idleMessage: "Nothing to embed — all bookmarks already have vectors"
+        )
     }
 
     // MARK: - Citation export (BibTeX / RIS / CSL-JSON / Markdown)
@@ -1431,8 +1491,8 @@ final class BookmarkViewModel {
             if index > 0 {
                 let upper = list[index - 1]
                 // Single transaction: both UPDATEs are atomic — no TOCTOU window.
-                await self.repository.swapCreatedAt(
-                    id1: bookmark.id, ts1: bookmark.createdAt, id2: upper.id, ts2: upper.createdAt
+                await self.repository.swapAddedAt(
+                    id1: bookmark.id, ts1: bookmark.addedAt, id2: upper.id, ts2: upper.addedAt
                 )
             }
         }
@@ -1445,8 +1505,8 @@ final class BookmarkViewModel {
             guard let index = list.firstIndex(where: { $0.id == bookmark.id }) else { return }
             if index != -1 && index < list.count - 1 {
                 let lower = list[index + 1]
-                await self.repository.swapCreatedAt(
-                    id1: bookmark.id, ts1: bookmark.createdAt, id2: lower.id, ts2: lower.createdAt
+                await self.repository.swapAddedAt(
+                    id1: bookmark.id, ts1: bookmark.addedAt, id2: lower.id, ts2: lower.addedAt
                 )
             }
         }

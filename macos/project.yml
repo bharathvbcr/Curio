@@ -44,6 +44,8 @@ targets:
         PRODUCT_NAME: Curio
         PRODUCT_MODULE_NAME: Curio
         GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_KEY_CFBundleDisplayName: Curio
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         ENABLE_APP_SANDBOX: NO
@@ -86,6 +88,7 @@ targets:
     sources:
       - path: ../ios/Curio/Curio/Platform/AgentMCP.swift
       - path: ../ios/Curio/Curio/Platform/AgentSocket.swift
+      - path: ../ios/Curio/Curio/Auth/TokenStore.swift
       - path: CurioMCP
     settings:
       base:
@@ -107,7 +110,19 @@ targets:
       - path: CurioMacTests/MacDeskStoreTests.swift
       - path: CurioMacTests/MacDeskStressTests.swift
       - path: CurioMacTests/MacDeskLogicTests.swift
+      - path: CurioMacTests/DeskOverhaulTests.swift
       - path: CurioMacTests/MacAgentHardeningTests.swift
+      - path: CurioMacTests/MacHotKeyTests.swift
+      - path: CurioMacTests/DuplicateExactnessTests.swift
+      - path: CurioMacTests/PageTitleFetcherTests.swift
+      - path: CurioMacTests/CaptureAndQueryTests.swift
+      - path: CurioMacTests/DeskQueryDayTests.swift
+      - path: CurioMacTests/SaveDedupeParityTests.swift
+      - path: CurioMacTests/LibraryPipelineBudgetTests.swift
+      - path: CurioMacTests/AgentSurfaceTests.swift
+      - path: ../ios/CurioTests/CurationLossTests.swift
+      - path: ../ios/CurioTests/AsyncTestHelpers.swift
+      - path: ../ios/CurioTests/TokenStoreTests.swift
       - path: ../ios/CurioTests/LibraryDerivationWorkerTests.swift
       - path: ../ios/CurioTests/BibtexExporterTests.swift
       - path: ../ios/CurioTests/BookmarkStoreTests.swift

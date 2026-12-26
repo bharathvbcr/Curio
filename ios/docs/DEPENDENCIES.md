@@ -21,11 +21,20 @@ Deployment target: **iOS 26.0**. Swift language mode: **6** (strict concurrency 
 
 **Products linked, by target**
 
-| Product | Curio (app) | CurioIntents (App Intents ext) | CurioShareExtension |
+| Product | Curio (app) | CurioActivityWidget (Live Activity ext) | CurioShareExtension |
 | --- | :---: | :---: | :---: |
 | `FirebaseCore` | ✅ | — | — |
-| `FirebaseFirestore` | ✅ | ✅ | — |
+| `FirebaseFirestore` | ✅ | — | — |
 | `FirebaseAuth` | ✅ | — | — |
+
+The targets in `ios/project.yml` are `Curio` (app), `CurioActivityWidget` (WidgetKit
+extension hosting the Live Activity), `CurioShareExtension` (Share Extension) and
+`CurioTests` (unit tests, which depend only on the `Curio` target and link no package
+directly). **There is no App Intents extension target**: the App Intents ship inside the
+`Curio` app target (see `ios/README.md`), which links the system `AppIntents.framework`
+explicitly so the in-app intents metadata is extracted. The macOS app (`macos/project.yml`)
+declares no SPM packages at all; it compiles the shared `ios/Curio/Curio` sources and
+excludes `FirebaseSyncManager.swift` and `App/CurioApp.swift`, so it carries no Firebase.
 
 Notes:
 - `FirebaseFirestore` (SDK 11+) **already contains** the Codable support, plus the
@@ -33,8 +42,9 @@ Notes:
   add or `import FirebaseFirestoreSwift` — that target was merged in and removed;
   `import FirebaseFirestore` is sufficient.
 - `FirebaseCore` provides `FirebaseApp.configure()` (called once at app launch).
-  Only the app target needs it; extensions reuse the configured app process state
-  but should still call `FirebaseApp.configure()` defensively if they touch Firestore.
+  Only the app target links it; neither extension links any Firebase product. If an
+  extension ever needs Firestore it must link the products itself and call
+  `FirebaseApp.configure()` in its own process.
 - `FirebaseAuth` backs the **anonymous-auth gate** that precedes every Firestore
   read/write in the sync manager (path-scoped per anonymous uid).
 - The Share Extension does **no** Firestore work (tight memory/wall-clock budget); it
@@ -72,9 +82,9 @@ Firestore on Apple platforms is configured from a bundled `GoogleService-Info.pl
    resource (verify it appears under *Copy Bundle Resources* after `xcodegen generate`).
 4. It **must** be a resource of the **app** target. `FirebaseApp.configure()` reads it
    from `Bundle.main` at launch — call `configure()` **before** any
-   `Firestore.firestore()` access. There is no API-key plist for the App Intents
-   extension; it relies on the already-configured shared Firestore state (and calls
-   `FirebaseApp.configure()` itself if it performs reads in its own process).
+   `Firestore.firestore()` access. The App Intents run inside the app process and so
+   share the already-configured Firebase state; the extensions need no plist because
+   they link no Firebase product.
 5. **Do not commit** the real `GoogleService-Info.plist` if it carries restricted keys;
    keep a templated/CI-injected copy. It contains the Firebase API key and project ids
    (not a secret per se, but treat per your security policy). Add it to `.gitignore`
@@ -88,13 +98,18 @@ if needed.
 
 ## Secrets / build configuration (not SPM)
 
-The following are injected via `Info.plist` / `.xcconfig` and read by
-`CurioConfig` — they are **not** packages:
+The following are injected via `Info.plist` / `.xcconfig` (declared under the `Curio`
+target's `info.properties` in `ios/project.yml`) and read by `CurioConfig` — they are
+**not** packages:
 
 - `X_CLIENT_ID` (OAuth client id; `CLIENT_ID` fallback)
+- `CLIENT_ID` (secrets-plugin id; wins over `X_CLIENT_ID` in `CurioConfig.clientID`)
 - `X_REDIRECT_URI` (`curio-oauth://callback`)
-- `HF_TOKEN` (HuggingFace, for gated EmbeddingGemma download)
-- `XAI_API_KEY` (optional build-time default; runtime value preferred from Keychain)
 
-OAuth tokens and the runtime xAI key live only in the **Keychain** (shared via the
-`keychain-access-groups` entitlement), never in `Info.plist`.
+The HuggingFace token (gated EmbeddingGemma download) and the xAI API key are **not**
+build-time configuration: they are bring-your-own-key values entered in Settings at
+runtime (see the secrets policy in `ios/Curio/Curio/Platform/CurioConfig.swift`).
+
+OAuth tokens and the runtime xAI / HuggingFace keys live only in the **Keychain**
+(shared via the `keychain-access-groups` entitlement on the `Curio` target), never in
+`Info.plist`.

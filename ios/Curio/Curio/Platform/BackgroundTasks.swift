@@ -295,6 +295,9 @@ final class BackgroundTaskCoordinator {
         let box = TaskBox(task)
         Task.detached(priority: .utility) {
             await work.value
+            // `runOneCycle` returns only after each delete's cloud half has been awaited
+            // (bounded; `RepositoryDeleter` -> `deleteIfStillSweepable(awaitingCloud: true)`), so no
+            // Firestore delete is left in flight when the task is reported complete.
             // The sweep is best-effort maintenance; a partial cycle is still a successful run.
             box.task.setTaskCompleted(success: true)
         }

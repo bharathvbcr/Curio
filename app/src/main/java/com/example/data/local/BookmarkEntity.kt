@@ -8,6 +8,8 @@ import androidx.room.PrimaryKey
     tableName = "bookmarks",
     indices = [
         Index(value = ["userId", "createdAt"]),
+        // Date-added ordering and `savedAt` range lookups (see [BookmarkEntity.savedAt]).
+        Index(value = ["userId", "savedAt"]),
         Index(value = ["userId", "sourceId"]),
         // Speeds up Space membership clears (clearSpace) and category-indexed lookups.
         Index(value = ["spaceId"]),
@@ -55,12 +57,19 @@ data class BookmarkEntity(
     // User's personal note/annotation on this entry (null = none). Local-only; not cloud-mirrored.
     val notes: String? = null,
     /**
-     * Last-local-write stamp (epoch ms), maintained by the `bookmarks_touch_updated_at` DB
-     * triggers created in migration 12→13 — every INSERT/UPDATE on the table refreshes it, so
-     * callers never set it manually. Compared against the cloud document's `updatedAt` during
+     * Last-local-write stamp (epoch ms), maintained by the DB triggers of
+     * [AppDatabase.installUpdatedAtTriggers][com.example.data.local.AppDatabase.Companion.installUpdatedAtTriggers]:
+     * every UPDATE and every INSERT carrying 0 is stamped; an INSERT that carries a stamp keeps it. Compared against the cloud document's `updatedAt` during
      * pull reconciliation to pick the newer side (last-writer-wins for content fields).
      */
-    val updatedAt: Long = 0
+    val updatedAt: Long = 0,
+    /**
+     * When this bookmark was saved on this device (epoch ms) — the "date added" key. `0` means the
+     * row predates migration 14→15 (or arrived from a cloud copy without one); readers then use
+     * `createdAt` via [Bookmark.addedAt][com.example.domain.model.Bookmark.addedAt], so existing
+     * libraries keep a stable order without a data rewrite. Mirrors iOS `Bookmark.savedAt`.
+     */
+    val savedAt: Long = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

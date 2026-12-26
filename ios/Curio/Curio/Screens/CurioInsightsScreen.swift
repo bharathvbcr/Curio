@@ -536,7 +536,7 @@ private struct RediscoverCard: View {
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(CurioFormat.sourceDisplayName(b)) · saved \(CurioFormat.relativeTime(b.createdAt))")
+                    Text(CurioFormat.sourceSavedLine(b, savedLabel: true))
                         .curioText(CurioFont.caption)
                         .foregroundStyle(colors.onSurface.opacity(0.5))
                         .frame(maxWidth: .infinity, alignment: .leading)
