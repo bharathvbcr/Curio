@@ -125,7 +125,7 @@ struct BibtexExporterTests {
         #expect(b.contains(#"100\%"#))
         #expect(!b.contains("{curly}"))
         #expect(b.contains(#"\{curly\}"#))
-        #expect(b.contains(#"\#tags"#))
+        #expect(b.contains(##"\#tags"##))
         #expect(b.contains(#"\_under\_"#))
         #expect(b.contains(#"\$p\$"#))
     }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What the desk is showing. `library` is the whole collection on this Mac.
 enum DeskScope: Hashable, Sendable {
@@ -7,27 +8,53 @@ enum DeskScope: Hashable, Sendable {
     case later
     case unfiled
     case annotated
+    case duplicates
     case space(String)
 
-    static let sidebar: [DeskScope] = [.library, .favorites, .later, .unfiled, .annotated]
+    static let sidebar: [DeskScope] = [.library, .favorites, .later, .unfiled, .annotated, .duplicates]
 }
 
-/// Order of the bookmark list. Every order ends in an id tie-break so it never shuffles.
-enum DeskSort: String, CaseIterable, Identifiable, Sendable {
-    case newest
-    case oldest
+enum DeskSort: String, CaseIterable, Identifiable, Codable, Sendable {
+    case added
+    case posted
     case title
     case author
+    case source
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .newest: return "Newest First"
-        case .oldest: return "Oldest First"
+        case .added: return "Date Added"
+        case .posted: return "Date Posted"
         case .title: return "Title"
         case .author: return "Author"
+        case .source: return "Source"
         }
+    }
+
+    var isDate: Bool {
+        self == .added || self == .posted
+    }
+
+    /// Maps the retired `mac_desk_sort` values onto the new field plus a direction.
+    static func legacy(_ raw: String) -> (DeskSort, DeskSortDirection)? {
+        switch raw {
+        case "newest": return (.added, .descending)
+        case "oldest": return (.added, .ascending)
+        case "title": return (.title, .ascending)
+        case "author": return (.author, .ascending)
+        default: return nil
+        }
+    }
+}
+
+enum DeskSortDirection: String, Codable, Sendable {
+    case ascending
+    case descending
+
+    var toggled: DeskSortDirection {
+        self == .ascending ? .descending : .ascending
     }
 }
 
@@ -68,6 +95,7 @@ enum DeskExportFormat: String, CaseIterable, Identifiable, Sendable {
 /// Tabs in the macOS Settings window.
 enum MacSettingsTab: String, Hashable, Sendable {
     case research
+    case library
     case agent
 }
 
@@ -227,6 +255,8 @@ struct ScopeCounts: Equatable, Sendable {
         case .later: return later
         case .unfiled: return unfiled
         case .annotated: return annotated
+        // Duplicates are clusters, not a filter over rows. The desk model counts them itself.
+        case .duplicates: return 0
         case .space(let id): return bySpace[id] ?? 0
         }
     }
@@ -235,34 +265,115 @@ struct ScopeCounts: Equatable, Sendable {
 /// Sorting, search, and labels for the Mac desk. Category is never part of a label:
 /// it only seeds Spaces and must not appear in the UI.
 enum MacDeskLibrary {
-    static func visible(_ bookmarks: [Bookmark], scope: DeskScope, query: String, sort: DeskSort = .newest) -> [Bookmark] {
-        sorted(bookmarks.filter { matches($0, scope: scope) && matchesQuery($0, query: query) }, by: sort)
+    /// One filter pass. Tests install this on the current task; production leaves it nil.
+    /// `count` does not touch it. A pass records one parse and one body step per bookmark.
+    final class FilterPass: Sendable {
+        private let state = Mutex((parses: 0, bodies: 0))
+
+        func reset() {
+            state.withLock { $0 = (0, 0) }
+        }
+
+        fileprivate func noteParse() {
+            state.withLock { $0.parses += 1 }
+        }
+
+        fileprivate func noteBody() {
+            state.withLock { $0.bodies += 1 }
+        }
+
+        var parseCount: Int { state.withLock { $0.parses } }
+        var bodyCount: Int { state.withLock { $0.bodies } }
     }
 
-    static func sorted(_ bookmarks: [Bookmark], by sort: DeskSort) -> [Bookmark] {
+    @TaskLocal static var filterPass: FilterPass?
+
+    static func visible(
+        _ bookmarks: [Bookmark],
+        scope: DeskScope,
+        query: String,
+        sort: DeskSort = .added,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        visible(bookmarks, scope: scope, query: query, spaces: [], sort: sort, direction: direction)
+    }
+
+    /// `spaces` lets `in:"Name"` match membership. The no-space overload treats that token as free text.
+    static func visible(
+        _ bookmarks: [Bookmark],
+        scope: DeskScope,
+        query: String,
+        spaces: [Space],
+        sort: DeskSort = .added,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        visible(
+            bookmarks, scope: scope, query: query, spaces: spaces, sort: sort, direction: direction,
+            isCancelled: { false }
+        ) ?? []
+    }
+
+    /// The one filter-and-sort pass behind every list. `isCancelled` is polled every 256 rows and
+    /// around the sort; nil means the pass was abandoned.
+    static func visible(
+        _ bookmarks: [Bookmark],
+        scope: DeskScope,
+        query: String,
+        spaces: [Space],
+        sort: DeskSort,
+        direction: DeskSortDirection,
+        isCancelled: () -> Bool
+    ) -> [Bookmark]? {
+        filterPass?.noteParse()
+        let parsed = DeskQuery.parse(query)
+        var matched: [Bookmark] = []
+        for (index, bookmark) in bookmarks.enumerated() {
+            if (index & 255) == 0 && isCancelled() { return nil }
+            filterPass?.noteBody()
+            if matches(bookmark, scope: scope)
+                && parsed.matches(bookmark, spaces: spaces)
+                && matchesFreeText(bookmark, parsed.freeText) {
+                matched.append(bookmark)
+            }
+        }
+        if isCancelled() { return nil }
+        let ordered = sorted(matched, by: sort, direction: direction)
+        return isCancelled() ? nil : ordered
+    }
+
+    static func sorted(
+        _ bookmarks: [Bookmark],
+        by sort: DeskSort,
+        direction: DeskSortDirection = .descending
+    ) -> [Bookmark] {
+        let descending = direction == .descending
         switch sort {
-        case .newest:
+        case .added, .posted:
             return bookmarks.sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                let left = sort == .added ? lhs.addedAt : lhs.createdAt
+                let right = sort == .added ? rhs.addedAt : rhs.createdAt
+                if left != right { return descending ? left > right : left < right }
                 return lhs.id < rhs.id
             }
-        case .oldest:
-            return bookmarks.sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
-                return lhs.id < rhs.id
-            }
-        case .title, .author:
-            // Keys are computed once; titles can be long and comparisons are locale-aware.
+        case .title, .author, .source:
             let keyed = bookmarks.map { bookmark -> (String, Bookmark) in
-                let key = sort == .title ? title(bookmark) : (byline(bookmark) ?? "")
+                let key: String
+                switch sort {
+                case .title: key = title(bookmark)
+                case .author: key = byline(bookmark) ?? ""
+                case .source: key = host(bookmark) ?? sourceLabel(bookmark.sourceType) ?? ""
+                case .added, .posted: key = ""
+                }
                 return (key, bookmark)
             }
             return keyed.sorted { lhs, rhs in
-                // Bookmarks without an author sink to the end.
                 if lhs.0.isEmpty != rhs.0.isEmpty { return !lhs.0.isEmpty }
                 let order = lhs.0.localizedCaseInsensitiveCompare(rhs.0)
-                if order != .orderedSame { return order == .orderedAscending }
-                if lhs.1.createdAt != rhs.1.createdAt { return lhs.1.createdAt > rhs.1.createdAt }
+                if order != .orderedSame {
+                    let ascending = order == .orderedAscending
+                    return descending ? !ascending : ascending
+                }
+                if lhs.1.addedAt != rhs.1.addedAt { return lhs.1.addedAt > rhs.1.addedAt }
                 return lhs.1.id < rhs.1.id
             }.map(\.1)
         }
@@ -280,12 +391,19 @@ enum MacDeskLibrary {
             return bookmark.spaceId == nil
         case .annotated:
             return nonempty(bookmark.notes) != nil
+        case .duplicates:
+            return false
         case .space(let id):
             return bookmark.spaceId == id
         }
     }
 
     static func matchesQuery(_ bookmark: Bookmark, query: String) -> Bool {
+        let parsed = DeskQuery.parse(query)
+        return parsed.matches(bookmark, spaces: []) && matchesFreeText(bookmark, parsed.freeText)
+    }
+
+    static func matchesFreeText(_ bookmark: Bookmark, _ query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
         if AgentLookup.keywordMatches(bookmark, query: trimmed) { return true }
@@ -355,6 +473,7 @@ enum MacDeskLibrary {
         case .later: return "Read Later"
         case .unfiled: return "Unfiled"
         case .annotated: return "With Notes"
+        case .duplicates: return "Duplicates"
         case .space(let id):
             return spaces.first { $0.id == id }?.name ?? "Space"
         }
@@ -367,6 +486,7 @@ enum MacDeskLibrary {
         case .later: return "Read Later"
         case .unfiled: return "Unfiled"
         case .annotated: return "With Notes"
+        case .duplicates: return "Duplicates"
         case .space(let id):
             return spacesById[id]?.name ?? "Space"
         }
@@ -393,6 +513,7 @@ enum MacDeskLibrary {
         case .later: return "bookmark.fill"
         case .unfiled: return "tray"
         case .annotated: return "note.text"
+        case .duplicates: return "square.on.square"
         case .space(let id):
             return spaceIcon(spaces.first { $0.id == id }?.icon)
         }
@@ -405,6 +526,7 @@ enum MacDeskLibrary {
         case .later: return "bookmark.fill"
         case .unfiled: return "tray"
         case .annotated: return "note.text"
+        case .duplicates: return "square.on.square"
         case .space(let id):
             return spaceIcon(spacesById[id]?.icon)
         }
@@ -555,7 +677,7 @@ enum MacDeskLibrary {
           title        = {{\(latexEscaped(title(bookmark)))}},
           howpublished = {\\url{\(safeURL)}},
           year         = {\(year(bookmark.createdAt))},
-          note         = {Saved \(isoDay(bookmark.createdAt))}
+          note         = {Saved \(isoDay(bookmark.addedAt))}
         }
         """
     }
@@ -594,13 +716,21 @@ enum MacDeskLibrary {
         return Date(timeIntervalSince1970: seconds)
     }
 
-    static func isoDay(_ createdAt: Int64) -> String {
+    private static let isoLock = NSLock()
+    private static let isoFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date(createdAt))
+        return formatter
+    }()
+
+    static func isoDay(_ createdAt: Int64) -> String {
+        let day = date(createdAt)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        return isoFormatter.string(from: day)
     }
 
     static func year(_ createdAt: Int64) -> String {
@@ -733,6 +863,47 @@ enum MacDeskLibrary {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maxNewBookmarkLength else { return nil }
         return trimmed
+    }
+
+    /// First http(s) URL in `text`. Same rule as the repository uses to fill `Bookmark.url`.
+    static func firstURL(in text: String) -> String? {
+        CapturedLink.first(in: text)
+    }
+
+    /// The canonical "is this link already saved?" check, shared by the desk's add field and the
+    /// menu-bar save: the first http(s) URL in `text`, compared by `DuplicateDetector.normalizedURL`
+    /// against each bookmark's stored link. A bookmark without a link never matches.
+    static func existingBookmark(forText text: String, in bookmarks: [Bookmark]) -> Bookmark? {
+        guard let link = firstURL(in: text), let key = DuplicateDetector.normalizedURL(link) else { return nil }
+        return bookmarks.first { DuplicateDetector.normalizedURL($0.url) == key }
+    }
+
+    /// What the menu-bar "Save Clipboard Link" should do with the pasteboard text. It goes through
+    /// `normalizedNewBookmark`, the same gate as the desk's add field.
+    enum ClipboardDecision: Equatable {
+        case save(String)
+        case alreadySaved(id: String)
+        case empty
+        case tooLong
+    }
+
+    static func clipboardDecision(_ raw: String?, recent: [Bookmark]) -> ClipboardDecision {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        guard let text = normalizedNewBookmark(trimmed) else { return .tooLong }
+        if let match = existingBookmark(forText: text, in: recent) {
+            return .alreadySaved(id: match.id)
+        }
+        return .save(text)
+    }
+
+    /// `body` with a fetched page title on top. The title is clipped, skipped when the body already
+    /// has it, and dropped when it would push the bookmark past the length cap.
+    static func bodyWithTitle(_ body: String, title: String) -> String {
+        let clipped = String(title.prefix(PageTitleFetcher.maxTitleLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clipped.isEmpty, !body.localizedCaseInsensitiveContains(clipped) else { return body }
+        let combined = clipped + "\n" + body
+        return combined.count <= maxNewBookmarkLength ? combined : body
     }
 
     /// True when saving `draft` would change the stored note (whitespace-only edits do not count).

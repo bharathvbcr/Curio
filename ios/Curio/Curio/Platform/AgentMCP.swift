@@ -560,25 +560,60 @@ enum MacAgentPreferences {
         defaults.object(forKey: liveKey) as? Bool ?? false
     }
 
+    static let agentTokenAccount = "mac_agent_token"
+
     static func token(_ defaults: UserDefaults = .standard) -> String {
-        defaults.string(forKey: tokenKey) ?? ""
+        #if os(macOS)
+        if let stored = TokenStore.readAccount(agentTokenAccount), !stored.isEmpty {
+            clearLegacyToken(defaults)
+            return stored
+        }
+        if let legacy = defaults.string(forKey: tokenKey), !legacy.isEmpty {
+            if (try? TokenStore.writeAccount(agentTokenAccount, legacy)) != nil {
+                clearLegacyToken(defaults)
+            }
+            return legacy
+        }
+        return ""
+        #else
+        return defaults.string(forKey: tokenKey) ?? ""
+        #endif
     }
 
-    static func enableAccess(_ defaults: UserDefaults = .standard) -> String {
+    static func enableAccess(_ defaults: UserDefaults = .standard) throws -> String {
         defaults.set(true, forKey: accessKey)
-        if token(defaults).isEmpty {
-            defaults.set(mintToken(), forKey: tokenKey)
-        }
-        return token(defaults)
+        let existing = token(defaults)
+        let value = existing.isEmpty ? mintToken() : existing
+        try storeToken(value, defaults: defaults)
+        return value
     }
 
     /// Replaces the token. Every configured agent stops working until it gets the new one.
     @discardableResult
-    static func regenerateToken(_ defaults: UserDefaults = .standard) -> String {
+    static func regenerateToken(_ defaults: UserDefaults = .standard) throws -> String {
         let fresh = mintToken()
-        defaults.set(fresh, forKey: tokenKey)
+        try storeToken(fresh, defaults: defaults)
         return fresh
     }
+
+    private static func storeToken(_ value: String, defaults: UserDefaults) throws {
+        #if os(macOS)
+        try TokenStore.writeAccount(agentTokenAccount, value)
+        clearLegacyToken(defaults)
+        #else
+        defaults.set(value, forKey: tokenKey)
+        #endif
+    }
+
+    /// Drops a token left in UserDefaults once the Keychain holds it.
+    /// During tests the host app calls this with the real `UserDefaults.standard`, whose
+    /// copy must stay put: the process keychain is temporary and must not become the only copy.
+    #if os(macOS)
+    private static func clearLegacyToken(_ defaults: UserDefaults) {
+        if KeychainProcess.isTesting, defaults === UserDefaults.standard { return }
+        defaults.removeObject(forKey: tokenKey)
+    }
+    #endif
 
     /// 256 random bits, hex. Longer than a UUID and with no fixed version nibbles.
     static func mintToken() -> String {

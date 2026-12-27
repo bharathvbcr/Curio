@@ -405,7 +405,7 @@ struct MacDeskStressTests {
         let store = BookmarkStore(modelContainer: container)
 
         let iterations = 30
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             for i in 0..<iterations {
                 group.addTask {
                     let bm = Bookmark(
@@ -414,10 +414,10 @@ struct MacDeskStressTests {
                         createdAt: Int64(i * 10),
                         userId: "stress-user"
                     )
-                    await store.insertBookmarks([bm])
-                    await store.updateFavorite(id: "async_\(i)", isFavorite: (i % 2 == 0))
-                    await store.updateSavedForLater(id: "async_\(i)", isSavedForLater: (i % 3 == 0))
-                    await store.updateNotes(id: "async_\(i)", notes: "Note \(i)")
+                    try await store.insertBookmarks([bm])
+                    try await store.updateFavorite(id: "async_\(i)", isFavorite: (i % 2 == 0))
+                    try await store.updateSavedForLater(id: "async_\(i)", isSavedForLater: (i % 3 == 0))
+                    try await store.updateNotes(id: "async_\(i)", notes: "Note \(i)")
                     _ = await store.getBookmarkById(id: "async_\(i)")
                 }
             }
@@ -458,9 +458,9 @@ struct MacDeskStressTests {
         let baselineStart = ContinuousClock.now
         var baselineChecksum = 0
         for _ in 0..<50 {
-            let v1 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
-            let v2 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
-            let v3 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .newest)
+            let v1 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .added)
+            let v2 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .added)
+            let v3 = MacDeskLibrary.visible(items, scope: .library, query: "systems", sort: .added)
             baselineChecksum += v1.count + v2.count + v3.count
             for scope in DeskScope.sidebar {
                 baselineChecksum += MacDeskLibrary.count(items, scope: scope)
@@ -478,7 +478,7 @@ struct MacDeskStressTests {
 
         // Post-fix: cached MacDeskStore read pattern across 50 render passes.
         let derived = MacDeskStore()
-        derived.update(bookmarks: items, spaces: spaces, scope: .library, query: "systems", sort: .newest)
+        derived.update(bookmarks: items, spaces: spaces, scope: .library, query: "systems", sort: .added)
         await derived.waitForPendingDerivations()
         let visBefore = derived.visibleRecomputeCount
         let spBefore = derived.spacesRecomputeCount

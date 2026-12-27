@@ -31,7 +31,7 @@ import java.nio.ByteOrder
  * 3. Writing embeddings via `updateEmbeddings` / `updateEmbedding` / `clearAllEmbeddings` emits
  *    zero new values on an active `getBookmarks` Flow.
  * 4. Embedding query methods (`getIdsAndEmbeddings`, `getSpaceEmbeddings`, `getUnembedded`,
- *    `getAllUnembedded`, `updateEmbeddings`, `clearAllEmbeddings`) and `getBookmarkUrlsForSweep`
+ *    `getAllUnembedded`, `updateEmbeddings`, `clearAllEmbeddings`) and `getSweepableBookmarks`
  *    behave as specified.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -212,9 +212,9 @@ class BookmarkEmbeddingTableTest {
     }
 
     @Test
-    fun `getBookmarkUrlsForSweep returns at most limit non-blank URLs`() = runBlocking {
+    fun `getSweepableBookmarks returns at most limit non-blank URLs of one user in id order`() = runBlocking {
         val rows = buildList {
-            for (i in 1..60) {
+            for (i in 1..120) {
                 add(bookmark("valid_$i", userId = if (i % 2 == 0) "u1" else "u2", url = "https://example.com/$i"))
             }
             for (i in 1..5) add(bookmark("null_$i", url = null))
@@ -224,8 +224,24 @@ class BookmarkEmbeddingTableTest {
         }
         dao.insertBookmarks(rows)
 
-        val sweep = dao.getBookmarkUrlsForSweep(50)
-        assertEquals(50, sweep.size)
-        assertTrue(sweep.all { it.id.startsWith("valid_") && it.url.isNotBlank() })
+        val first = dao.getSweepableBookmarks("u1", limit = 50)
+        assertEquals(50, first.size)
+        assertTrue(first.all { it.id.startsWith("valid_") && it.url.isNotBlank() })
+
+        val rest = dao.getSweepableBookmarks("u1", afterId = first.last().id, limit = 50)
+        val expected = (2..120 step 2).map { "valid_$it" }.sorted()
+        assertEquals(expected, (first + rest).map { it.id })
+        assertEquals(expected, dao.getSweepableBookmarks("u1").map { it.id })
+    }
+
+    @Test
+    fun `deleteIfStillSweepable drops the embedding with the row and only then`() = runBlocking {
+        dao.insertBookmarks(listOf(bookmark("dead", url = "https://example.com/dead"), bookmark("live", url = "https://example.com/live")))
+        dao.updateEmbeddings(listOf("dead" to byteArrayOf(1, 2, 3, 4), "live" to byteArrayOf(5, 6, 7, 8)))
+
+        assertEquals(0, dao.deleteIfStillSweepable("live", "https://example.com/changed", "u1"))
+        assertEquals(1, dao.deleteIfStillSweepable("dead", "https://example.com/dead", "u1"))
+
+        assertEquals(listOf("live"), dao.getIdsAndEmbeddings("u1").map { it.id })
     }
 }

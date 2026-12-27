@@ -24,8 +24,7 @@ class SourceResolver(
     private val huggingFaceApi: HuggingFaceApi,
     private val crossrefClient: CrossrefClient,
     /** Ceiling for server-supplied Retry-After delays; a hostile header used to park the caller for hours. */
-    private val retryAfterCeilingMs: Long = 30_000L,
-    private val retryDelayBaseMs: Long = 1_000L
+    private val retryAfterCeilingMs: Long = 30_000L
 ) {
 
     private suspend fun <T> withRetry(maxAttempts: Int = 3, delayMs: Long = 1000, block: suspend () -> T?): T? {

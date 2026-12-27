@@ -74,8 +74,17 @@ final class AppEnvironment {
     // Secure store + auth
     // ========================================================================
 
+    static var isRunningUnderTesting: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+        ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil ||
+        ProcessInfo.processInfo.arguments.contains("-XCTest") ||
+        NSClassFromString("XCTestCase") != nil
+    }
+
     /// Keychain-backed secure store. Port of `AppContainer.tokenStore`.
-    @ObservationIgnored lazy var tokenStore: TokenStore = TokenStore()
+    @ObservationIgnored lazy var tokenStore: TokenStore = TokenStore(
+        service: Self.isRunningUnderTesting ? "com.curio.app.tokens.test" : TokenStore.defaultService
+    )
 
     /// X OAuth token exchange / refresh / `users/me` client. Was `retrofit.create(XAuthApi)` against
     /// base `https://api.twitter.com/` in `AppContainer`; here the actor wraps the shared `HTTPClient`
@@ -85,20 +94,30 @@ final class AppEnvironment {
     /// Auth lifecycle (PKCE flow, session stream, boot restore). Port of `AppContainer.authRepository`
     /// (`AuthRepositoryImpl(xAuthApi, tokenStore)`). Stored behind the `AuthRepository` protocol
     /// (Koin `single<AuthRepository>`).
-    @ObservationIgnored lazy var authRepository: AuthRepository =
+    ///
+    /// Built in a method, not inline: Swift infers one isolation for a stored-property initializer
+    /// *including the closures inside it*, so a cleanup closure that awaits actor methods conflicts
+    /// with this class's main-actor isolation ("default argument cannot be both main actor-isolated
+    /// and actor-isolated").
+    @ObservationIgnored lazy var authRepository: AuthRepository = makeAuthRepository()
+
+    private func makeAuthRepository() -> AuthRepository {
         AuthRepositoryImpl(
             api: xAuthApi,
             tokenStore: tokenStore,
             onLogoutCleanup: { [weak self] userId in
-                guard let self else { return }
-                let (repo, cacheStore, cards) = await MainActor.run {
-                    (self.bookmarkRepository, self.semanticCacheStore, self.researchCardStore)
-                }
-                await repo.clearUserData(userId: userId)
-                await cacheStore.clearForUser(userId: userId)
-                await cards.deleteAll(forUser: userId)
+                await self?.wipeLocalData(forUser: userId)
             }
         )
+    }
+
+    /// Removes everything the outgoing account left on this device. The graph nodes are resolved
+    /// here, at logout time, so building `authRepository` never forces the repository to exist.
+    private func wipeLocalData(forUser userId: String) async {
+        await bookmarkRepository.clearUserData(userId: userId)
+        await semanticCacheStore.clearForUser(userId: userId)
+        await researchCardStore.deleteAll(forUser: userId)
+    }
 
     /// Stateless login pass-through. Port of `AppContainer.loginUseCase`.
     @ObservationIgnored lazy var loginUseCase: LoginUseCase =
@@ -313,9 +332,8 @@ final class AppEnvironment {
             vectorIndex: vectorIndex
         )
 
-    /// The one in-memory semantic index over `bookmarkStore`. Shared by the repository and by
-    /// writers that bypass it (the background `LinkSweeper`), so every local delete evicts the
-    /// matching vectors instead of leaving stale entries until memory-pressure eviction.
+    /// The one in-memory semantic index over `bookmarkStore`. Every local delete goes through the
+    /// repository (the background `LinkSweeper` included), which evicts the matching vectors.
     @ObservationIgnored lazy var vectorIndex: VectorIndex = VectorIndex(store: bookmarkStore)
 
     /// File-backed store for saved agent research cards, shared between `makeLibraryAgentAPI()` and
@@ -340,11 +358,12 @@ final class AppEnvironment {
             #endif
         }
         let keys = xaiKeyStore
+        let availability = embeddingAvailability
         let library = RepositoryAgentLibrary(
             repository: bookmarkRepository,
             spaceStore: spaceStore,
             embedder: onDeviceEmbeddingProvider,
-            embeddingModelInstalled: embeddingAvailability.isEmbeddingGemmaAvailable(),
+            embeddingModelInstalled: { availability.isEmbeddingGemmaAvailable() },
             tokenStore: store,
             keyConfigured: { keys.isConfigured() },
             writes: writes,

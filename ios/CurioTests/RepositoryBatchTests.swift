@@ -69,7 +69,7 @@ struct RepositoryBatchTests {
     }
 
     @Test("deleteBookmarks invokes cloud mirror once with all resolved IDs")
-    func deleteBookmarksBatchesCloudDeleteIntoSingleCall() async {
+    func deleteBookmarksBatchesCloudDeleteIntoSingleCall() async throws {
         let bookmarks = (0..<1_000).map { i in
             Bookmark(
                 id: "del-\(i)",
@@ -78,7 +78,7 @@ struct RepositoryBatchTests {
                 userId: uid
             )
         }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         let existingIds = bookmarks.map(\.id)
         let requestedIds = existingIds + ["nonexistent-1", "nonexistent-2"]
@@ -99,7 +99,7 @@ struct RepositoryBatchTests {
     }
 
     @Test("applyRulesToLibrary files bookmarks into highest-scoring Smart Spaces and returns exact count")
-    func applyRulesToLibraryGroupsByTargetSpaceAndPreservesScoring() async {
+    func applyRulesToLibraryGroupsByTargetSpaceAndPreservesScoring() async throws {
         // 5 active auto-file Smart Spaces, including an overlapping more-specific rule to verify
         // matchScore precedence, plus 1 inactive/non-autoFile Space that must be ignored.
         let spaces: [Space] = [
@@ -216,7 +216,7 @@ struct RepositoryBatchTests {
                 }
             }
         }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         let filed = await repo.applyRulesToLibrary(userId: uid)
         await repo.close()

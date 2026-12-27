@@ -190,13 +190,13 @@ class PkcePersistenceTest {
     }
 
     @Test
-    fun `handleRedirect clears pending PKCE on state mismatch and cancellation`() = runBlocking {
+    fun `handleRedirect keeps pending PKCE on a forged redirect and clears it on cancellation`() = runBlocking {
         val now = 1_700_000_000_000L
         val api = FakeXAuthApi()
         val repo = AuthRepositoryImpl(api, tokenStore, clock = { now })
         val vm = AuthViewModel(LoginUseCase(repo), repo)
 
-        // 1. State mismatch clears pending PKCE.
+        // 1. A redirect with the wrong state is rejected but cannot cancel the real sign-in.
         val launch1 = CompletableDeferred<String>()
         vm.onLoginClick { launch1.complete(it) }
         withTimeout(5_000) { launch1.await() }
@@ -207,16 +207,16 @@ class PkcePersistenceTest {
             mismatchDeferred.complete(it)
         }
         assertTrue(withTimeout(5_000) { mismatchDeferred.await() }.isFailure)
-        assertNull(tokenStore.getPendingPkce(nowMillis = now))
+        assertNotNull(tokenStore.getPendingPkce(nowMillis = now))
 
-        // 2. User cancellation (no code) clears pending PKCE.
+        // 2. User cancellation (no code, this flow's state) clears pending PKCE.
         val launch2 = CompletableDeferred<String>()
         vm.onLoginClick { launch2.complete(it) }
-        withTimeout(5_000) { launch2.await() }
+        val state2 = Uri.parse(withTimeout(5_000) { launch2.await() }).getQueryParameter("state")
         assertNotNull(tokenStore.getPendingPkce(nowMillis = now))
 
         val cancelDeferred = CompletableDeferred<Result<Unit>>()
-        vm.handleRedirect(Uri.parse("curio-oauth://callback?error=access_denied")) {
+        vm.handleRedirect(Uri.parse("curio-oauth://callback?error=access_denied&state=$state2")) {
             cancelDeferred.complete(it)
         }
         assertTrue(withTimeout(5_000) { cancelDeferred.await() }.isFailure)

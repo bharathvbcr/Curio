@@ -750,9 +750,9 @@ class VectorComputeOffloadTest {
         override suspend fun restoreBookmarks(bookmarks: List<Bookmark>) = Unit
         override suspend fun updateCategoryForIds(ids: List<String>, category: String) = Unit
         override suspend fun updateCreatedAt(id: String, createdAt: Long) = Unit
-        override suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) = Unit
+        override suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) = Unit
         override suspend fun updateSourceInfo(id: String, sourceType: SourceType?, sourceId: String?, sourceTitle: String?, sourceAuthors: String?, sourceAbstract: String?, sourceExtra: String?, referenceCount: Int) = Unit
-        override suspend fun incrementReferenceCount(sourceId: String, userId: String) = Unit
+        override suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark? = null
         override suspend fun deduplicateBySource(userId: String): Int = 0
         override suspend fun updateEmbedding(id: String, embedding: ByteArray) = Unit
         override suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) = Unit

@@ -11,7 +11,6 @@ import com.example.data.embedding.VectorSearch.toByteArray
 import com.example.data.embedding.VectorSearch.toFloatArray
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
-import com.example.data.remote.FirebaseSyncManager
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAiApi
 import com.example.data.remote.XAiApiKeyInfo
@@ -110,7 +109,7 @@ class SemanticRetrievalEngineTest {
             dao = db.bookmarkDao(),
             spaceDao = db.spaceDao(),
             tokenStore = tokenStore,
-            firebaseSyncManager = FirebaseSyncManager(context),
+            firebaseSyncManager = OfflineCloudMirror(),
             authApi = retrofit.create(XAuthApi::class.java)
         )
     }
@@ -647,9 +646,9 @@ class SemanticRetrievalEngineTest {
         override suspend fun restoreBookmarks(bookmarks: List<Bookmark>) {}
         override suspend fun updateCategoryForIds(ids: List<String>, category: String) {}
         override suspend fun updateCreatedAt(id: String, createdAt: Long) {}
-        override suspend fun swapCreatedAt(id1: String, ts1: Long, id2: String, ts2: Long) {}
+        override suspend fun swapAddedAt(id1: String, ts1: Long, id2: String, ts2: Long) {}
         override suspend fun updateSourceInfo(id: String, sourceType: SourceType?, sourceId: String?, sourceTitle: String?, sourceAuthors: String?, sourceAbstract: String?, sourceExtra: String?, referenceCount: Int) {}
-        override suspend fun incrementReferenceCount(sourceId: String, userId: String) {}
+        override suspend fun mergeDuplicates(keeperId: String, duplicateIds: List<String>): Bookmark? = null
         override suspend fun deduplicateBySource(userId: String): Int = 0
         override suspend fun updateEmbedding(id: String, embedding: ByteArray) { listeners.forEach { it() } }
         override suspend fun updateEmbeddings(updates: List<Pair<String, ByteArray>>) { listeners.forEach { it() } }

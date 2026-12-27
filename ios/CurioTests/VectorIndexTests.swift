@@ -77,14 +77,14 @@ struct VectorIndexTests {
     private func seedBookmarks(
         _ items: [(bookmark: Bookmark, embedding: [Float]?)],
         into store: BookmarkStore
-    ) async {
-        await store.insertBookmarks(items.map(\.bookmark))
+    ) async throws {
+        try await store.insertBookmarks(items.map(\.bookmark))
         let updates: [(String, Data)] = items.compactMap { item in
             guard let emb = item.embedding else { return nil }
             return (item.bookmark.id, VectorSearch.floatArrayToData(emb))
         }
         if !updates.isEmpty {
-            await store.updateEmbeddings(updates: updates)
+            try await store.updateEmbeddings(updates: updates)
         }
     }
 
@@ -130,7 +130,7 @@ struct VectorIndexTests {
     @Test("Consecutive searches hydrate once per user and reuse pre-decoded vectors")
     func consecutiveSearchesReusePreDecodedVectors() async throws {
         let (store, repo, loadCounts) = try makeStack()
-        await seedBookmarks([
+        try await seedBookmarks([
             (makeBookmark(id: "b1", userId: "u1"), [1, 0, 0]),
             (makeBookmark(id: "b2", userId: "u1"), [0.8, 0.6, 0]),
             (makeBookmark(id: "b3", userId: "u1"), [0, 1, 0])
@@ -161,7 +161,7 @@ struct VectorIndexTests {
     @Test("VectorIndex matches VectorSearch scores, minSimilarity=0.30, and top-K ordering")
     func exactParityWithVectorSearch() async throws {
         let (store, repo, _) = try makeStack()
-        await seedBookmarks([
+        try await seedBookmarks([
             (makeBookmark(id: "exact", userId: "u1"), [1, 0, 0, 0]),
             (makeBookmark(id: "high", userId: "u1"), [0.9, 0.43589, 0, 0]),
             (makeBookmark(id: "mid", userId: "u1"), [0.5, 0.86603, 0, 0]),
@@ -189,7 +189,7 @@ struct VectorIndexTests {
     @Test("updateEmbedding, updateEmbeddings, deleteBookmarks, deduplicateBySource, clearAll, clearAllEmbeddings stay coherent with BookmarkStore")
     func mutationPathsMaintainIndexCoherence() async throws {
         let (store, repo, loadCounts) = try makeStack()
-        await seedBookmarks([
+        try await seedBookmarks([
             (makeBookmark(id: "b1", userId: "u1", createdAt: 100, sourceId: "arxiv:1234"), [1, 0]),
             (makeBookmark(id: "b2", userId: "u1", createdAt: 200, sourceId: "arxiv:1234"), [0.95, 0.31]),
             (makeBookmark(id: "b3", userId: "u1", createdAt: 300), nil),
@@ -262,7 +262,7 @@ struct VectorIndexTests {
     @Test("Strict per-user isolation across queries and user-scoped clears")
     func multiUserIsolation() async throws {
         let (store, repo, _) = try makeStack()
-        await seedBookmarks([
+        try await seedBookmarks([
             (makeBookmark(id: "a1", userId: "userA"), [1, 0]),
             (makeBookmark(id: "b1", userId: "userB"), [1, 0])
         ], into: store)
@@ -286,7 +286,7 @@ struct VectorIndexTests {
     @Test("Memory pressure eviction and close() clear memory and transparently reload lazily")
     func memoryPressureEvictionAndClose() async throws {
         let (store, repo, loadCounts) = try makeStack()
-        await seedBookmarks([
+        try await seedBookmarks([
             (makeBookmark(id: "m1", userId: "u1"), [1, 0])
         ], into: store)
 

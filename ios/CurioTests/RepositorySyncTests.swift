@@ -167,7 +167,7 @@ struct RepositorySyncTests {
         } catch {
             thrown = error
         }
-        await tokenStore.clear()
+        try await tokenStore.clear()
         await repo.close()
         SyncMockURLProtocol.reset()
         if let thrown { throw thrown }
@@ -354,14 +354,14 @@ struct RepositoryBatchAndNotificationTests {
     }
 
     @Test("deleteBookmarks issues 1 cloud delete batch with all resolved IDs and notifies affected users")
-    func deleteBookmarksIssuesSingleCloudBatch() async {
+    func deleteBookmarksIssuesSingleCloudBatch() async throws {
         let bookmarks = [
             Bookmark(id: "b1", text: "alpha", createdAt: 1, userId: "u1", ocrText: "ocr alpha"),
             Bookmark(id: "b2", text: "beta", createdAt: 2, userId: "u1", ocrText: "ocr beta"),
             Bookmark(id: "b3", text: "gamma", createdAt: 3, userId: "u2", ocrText: "ocr gamma"),
             Bookmark(id: "b4", text: "keep", createdAt: 4, userId: "u1")
         ]
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         let u1Emissions = LockedEmissions<[Bookmark]>()
         let u2Emissions = LockedEmissions<[Bookmark]>()
@@ -406,8 +406,8 @@ struct RepositoryBatchAndNotificationTests {
     }
 
     @Test("notifyChange(forBookmarkIds:) notifies every affected user stream")
-    func notifyChangeForBookmarkIdsNotifiesAllAffectedUsers() async {
-        await store.insertBookmarks([
+    func notifyChangeForBookmarkIdsNotifiesAllAffectedUsers() async throws {
+        try await store.insertBookmarks([
             Bookmark(id: "n1", text: "one", createdAt: 1, userId: "u1", category: "old"),
             Bookmark(id: "n2", text: "two", createdAt: 2, userId: "u2", category: "old"),
             Bookmark(id: "n3", text: "three", createdAt: 3, userId: "u3", category: "old")
@@ -449,7 +449,7 @@ struct RepositoryBatchAndNotificationTests {
     }
 
     @Test("applyRulesToLibrary and deleteBookmarks handle 1,000 bookmarks across 20 Smart Spaces in batched calls")
-    func batchRuleFilingAndDeleteAtScale() async {
+    func batchRuleFilingAndDeleteAtScale() async throws {
         let userId = "scale_user"
         let spaceCount = 20
         let bookmarkCount = 1_000
@@ -481,7 +481,7 @@ struct RepositoryBatchAndNotificationTests {
                 ocrText: "OCR payload for item \(i) topic_\(bucket)_token"
             )
         }
-        await store.insertBookmarks(bookmarks)
+        try await store.insertBookmarks(bookmarks)
 
         let filed = await repo.applyRulesToLibrary(userId: userId)
         #expect(filed == bookmarkCount)

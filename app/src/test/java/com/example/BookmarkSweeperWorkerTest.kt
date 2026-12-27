@@ -10,11 +10,14 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.impl.utils.SerialExecutorImpl
 import androidx.work.impl.utils.taskexecutor.TaskExecutor
+import com.example.background.BookmarkLinkSweeper
 import com.example.background.BookmarkSweeperWorker
+import com.example.background.SweepCursor
 import com.example.data.local.BookmarkEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -71,6 +74,19 @@ class BookmarkSweeperWorkerTest {
         override fun lookup(hostname: String): List<InetAddress> = block(hostname)
     }
 
+    /** The sweeper as [BookmarkSweeperWorker.doWork] wires it, over [dns] instead of the public resolver. */
+    private fun productionSweeper(app: CurioApplication, dns: Dns) = BookmarkLinkSweeper(
+        dao = app.appContainer.database.bookmarkDao(),
+        userId = "u1",
+        client = BookmarkSweeperWorker.createSweeperClient(dns = dns),
+        cursor = object : SweepCursor {
+            override fun get(userId: String): String? = null
+            override fun set(userId: String, id: String) = Unit
+        },
+        deleteFromCloud = {},
+        isPublicUrl = BookmarkSweeperWorker::isAllowedSweeperUrl
+    )
+
     @Test
     fun `doWork blocks direct loopback private IPs and non-HTTP schemes without hitting server`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<CurioApplication>()
@@ -97,8 +113,11 @@ class BookmarkSweeperWorkerTest {
                 BookmarkEntity(id = "b_ftp", text = "ftp", createdAt = 9L, userId = "u1", url = "ftp://example.com/resource")
             )
 
+            // The sweep only runs for the signed-in user, whose rows these are.
+            app.appContainer.tokenStore.saveTokens(accessToken = "acc", refreshToken = "ref", userId = "u1")
             val dao = app.appContainer.database.bookmarkDao()
             dao.insertBookmarks(bookmarks)
+            assertEquals("every row must be a sweep candidate", bookmarks.size, dao.getSweepableBookmarks("u1").size)
 
             val worker = BookmarkSweeperWorker(app, createWorkerParameters())
             val result = worker.doWork()
@@ -138,10 +157,9 @@ class BookmarkSweeperWorkerTest {
                     throw UnknownHostException(hostname)
                 }
             }
-            val client = BookmarkSweeperWorker.createSweeperClient(dns = simulatedPublicDns)
-            val worker = BookmarkSweeperWorker(app, createWorkerParameters())
+            val sweeper = productionSweeper(app, simulatedPublicDns)
 
-            val broken = worker.checkUrlIsBroken(client, "http://public.example:${server.port}/start-redirect")
+            val broken = sweeper.checkUrlIsBroken("http://public.example:${server.port}/start-redirect".toHttpUrl())
 
             assertFalse("302 redirect must be treated as intact (not deleted)", broken)
             val firstReq = server.takeRequest(100, TimeUnit.MILLISECONDS)
@@ -164,15 +182,15 @@ class BookmarkSweeperWorkerTest {
         val server = MockWebServer()
         server.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
-            server.enqueue(MockResponse().setResponseCode(404))
-            server.enqueue(MockResponse().setResponseCode(410))
+            // A HEAD and a confirming GET per URL.
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(404)) }
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(410)) }
 
             val simulatedPublicDns = dnsOf { listOf(InetAddress.getByName("127.0.0.1")) }
-            val client = BookmarkSweeperWorker.createSweeperClient(dns = simulatedPublicDns)
-            val worker = BookmarkSweeperWorker(app, createWorkerParameters())
+            val sweeper = productionSweeper(app, simulatedPublicDns)
 
-            assertTrue(worker.checkUrlIsBroken(client, "http://public.example:${server.port}/missing"))
-            assertTrue(worker.checkUrlIsBroken(client, "http://public.example:${server.port}/gone"))
+            assertTrue(sweeper.checkUrlIsBroken("http://public.example:${server.port}/missing".toHttpUrl()))
+            assertTrue(sweeper.checkUrlIsBroken("http://public.example:${server.port}/gone".toHttpUrl()))
         } finally {
             server.shutdown()
         }
@@ -197,6 +215,13 @@ class BookmarkSweeperWorkerTest {
             "http://[fd12:3456::1]/ula",
             "http://[fe80::1]/link-local",
             "http://2130706433/decimal-loopback",
+            // Ranges only one of the two merged policies knew.
+            "http://192.0.0.1/ietf",
+            "http://198.18.0.1/benchmark",
+            "http://[64:ff9b::7f00:1]/nat64-loopback",
+            "http://[2002:7f00:1::]/6to4-loopback",
+            "http://printer.local/mdns",
+            "http://router.lan/lan",
             "file:///etc/passwd",
             "ftp://example.com/file",
             "javascript:alert(1)",
@@ -221,7 +246,7 @@ class BookmarkSweeperWorkerTest {
         val privateIps = listOf(
             "127.0.0.1", "10.0.0.1", "172.16.5.1", "192.168.1.1",
             "169.254.169.254", "100.64.0.1", "100.127.255.254",
-            "0.0.0.0", "224.0.0.1", "::1", "::", "fc00::1", "fd00::1", "fe80::1", "ff02::1"
+            "0.0.0.0", "224.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "::1", "::", "fc00::1", "fd00::1", "fe80::1", "ff02::1"
         )
         for (ip in privateIps) {
             val dns = BookmarkSweeperWorker.SafePublicDns(dnsOf { listOf(InetAddress.getByName(ip)) })

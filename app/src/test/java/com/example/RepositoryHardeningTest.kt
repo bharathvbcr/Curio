@@ -5,7 +5,6 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.BookmarkEntity
-import com.example.data.remote.FirebaseSyncManager
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
@@ -62,7 +61,7 @@ class RepositoryHardeningTest {
         repo = BookmarkRepositoryImpl(
             retrofit.create(XBookmarksApi::class.java),
             db.bookmarkDao(), db.spaceDao(), tokenStore,
-            FirebaseSyncManager(context), retrofit.create(XAuthApi::class.java)
+            OfflineCloudMirror(), retrofit.create(XAuthApi::class.java)
         )
     }
 
@@ -240,6 +239,39 @@ class RepositoryHardeningTest {
 
         server.enqueue(
             MockResponse().setBody(
+                """{"data":[{"id":"emb-x-1","text":"original tweet body","created_at":"2024-02-01T00:00:00.000Z"}],"meta":{}}"""
+            )
+        )
+
+        assertTrue(repo.syncBookmarks(uid, fetchNextPage = false).isSuccess)
+
+        val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-x-1")).single()
+        assertEquals("original tweet body", stored.text)
+        assertTrue("the row really was rewritten by the pull", stored.createdAt != 1_700_000_000_000L)
+        assertEquals("local summary", stored.summary)
+        val storedEmbedding = db.bookmarkDao().getIdsAndEmbeddings(uid).single { it.id == "emb-x-1" }.embedding
+        assertTrue("existing embedding must survive X pull REPLACE upsert", originalEmbedding.contentEquals(storedEmbedding))
+    }
+
+    @Test
+    fun `syncBookmarks X pull merge drops the analysis and embedding of a replaced body but keeps curation`() = runBlocking {
+        val originalEmbedding = ByteArray(768 * 4) { ((it * 31) % 127).toByte() }
+        db.bookmarkDao().insertBookmarks(
+            listOf(
+                BookmarkEntity(
+                    id = "emb-x-1",
+                    text = "original tweet body",
+                    createdAt = 1_700_000_000_000L,
+                    userId = uid,
+                    summary = "local summary",
+                    isFavorite = true
+                )
+            )
+        )
+        db.bookmarkDao().updateEmbedding("emb-x-1", originalEmbedding)
+
+        server.enqueue(
+            MockResponse().setBody(
                 """{"data":[{"id":"emb-x-1","text":"updated tweet body from X","created_at":"2024-02-01T00:00:00.000Z"}],"meta":{}}"""
             )
         )
@@ -248,9 +280,12 @@ class RepositoryHardeningTest {
 
         val stored = db.bookmarkDao().getBookmarksByIds(listOf("emb-x-1")).single()
         assertEquals("updated tweet body from X", stored.text)
-        assertEquals("local summary", stored.summary)
-        val storedEmbedding = db.bookmarkDao().getIdsAndEmbeddings(uid).single { it.id == "emb-x-1" }.embedding
-        assertTrue("existing embedding must survive X pull REPLACE upsert", originalEmbedding.contentEquals(storedEmbedding))
+        assertEquals(null, stored.summary)
+        assertTrue(stored.isFavorite)
+        assertTrue(
+            "a vector of the old body must not describe the new one",
+            db.bookmarkDao().getIdsAndEmbeddings(uid).none { it.id == "emb-x-1" }
+        )
     }
 
     @Test

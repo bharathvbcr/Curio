@@ -19,6 +19,11 @@ struct CurioMacApp: App {
             MacDeskMenuCommands()
         }
 
+        MenuBarExtra("Curio", systemImage: "bookmark") {
+            MacMenuBarCapture()
+                .environment(environment)
+        }
+
         Settings {
             MacSettingsView()
                 .environment(environment)

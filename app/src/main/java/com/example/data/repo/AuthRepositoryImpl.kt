@@ -3,6 +3,7 @@ package com.example.data.repo
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.remote.SessionStatus
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.domain.model.AuthChallenge
@@ -37,6 +38,10 @@ class AuthRepositoryImpl(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bootJob: kotlinx.coroutines.Job
 
+    /** While true, [logout] owns the transition: signed out is announced after its data wipe, not before. */
+    @Volatile
+    private var loggingOut = false
+
     companion object {
         private const val TAG = "AuthRepo"
     }
@@ -45,9 +50,16 @@ class AuthRepositoryImpl(
         // Automatically check token status during boot and map authState
         bootJob = scope.launch {
             try {
-                val hasToken = tokenStore.hasTokens()
+                // Tri-state: a transient Keystore failure is not "signed out". The session is still
+                // stored and will decrypt again, so the user stays signed in instead of being shown
+                // the login screen over credentials nothing has dropped. Only an absent or
+                // undecryptable session (already dropped by the probe) signs out.
+                val status = tokenStore.sessionStatus()
                 val userId = tokenStore.userIdFlow.firstOrNull()
-                if (hasToken && userId != null) {
+                if (status != SessionStatus.Absent && userId != null) {
+                    if (status == SessionStatus.Unavailable) {
+                        Log.w(TAG, "Keystore unavailable at boot; keeping the stored session signed in")
+                    }
                     _authState.value = AuthState.SignedIn(
                         userId = userId,
                         username = tokenStore.usernameFlow.firstOrNull(),
@@ -59,6 +71,20 @@ class AuthRepositoryImpl(
             } catch (e: Exception) {
                 Log.e(TAG, "Boot token retrieval failed", e)
                 _authState.value = AuthState.SignedOut
+            }
+        }
+        // Signed-in follows the stored session: when it disappears (sign-out elsewhere, or the
+        // credentials were found undecryptable and dropped) the user is signed out here too,
+        // instead of staying "signed in" on tokens that no longer exist. Only a session that was
+        // seen and then lost counts, so the initial "nothing stored" emission cannot race a login.
+        scope.launch {
+            var hadSession = false
+            tokenStore.userIdFlow.collect { userId ->
+                val hasSession = !userId.isNullOrBlank()
+                if (hadSession && !hasSession && !loggingOut && _authState.value is AuthState.SignedIn) {
+                    _authState.value = AuthState.SignedOut
+                }
+                hadSession = hasSession
             }
         }
     }
@@ -160,19 +186,28 @@ class AuthRepositoryImpl(
         return tokenStore.userIdFlow.map { it }.firstOrNull()
     }
 
-    override suspend fun logout() {
+    /**
+     * Clears the session, wipes the outgoing user's local data, then announces signed out. Runs to
+     * completion even if the caller is cancelled (the settings screen closing mid-way): stopping
+     * between the two would leave a signed-out device still holding the library.
+     */
+    override suspend fun logout() = withContext(NonCancellable) {
         bootJob.cancel()
-        val outgoingUserId = tokenStore.userIdFlow.firstOrNull()
-        tokenStore.clear()
-        if (outgoingUserId != null) {
-            try {
-                onLogoutCleanup?.invoke(outgoingUserId)
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.e(TAG, "Local user data cleanup failed during logout", e)
+        loggingOut = true
+        try {
+            val outgoingUserId = tokenStore.userIdFlow.firstOrNull()
+            tokenStore.clear()
+            if (outgoingUserId != null) {
+                try {
+                    onLogoutCleanup?.invoke(outgoingUserId)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local user data cleanup failed during logout", e)
+                }
             }
+            _authState.value = AuthState.SignedOut
+        } finally {
+            loggingOut = false
         }
-        _authState.value = AuthState.SignedOut
     }
 
     override suspend fun refreshProfile() {

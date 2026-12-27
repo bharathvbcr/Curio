@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
-import com.example.data.remote.FirebaseSyncManager
 import com.example.data.remote.TokenStore
 import com.example.data.remote.XAuthApi
 import com.example.data.remote.XBookmarksApi
@@ -61,7 +60,7 @@ class RepositoryPagingTest {
         tokenStore.saveTokens(accessToken = "acc", refreshToken = "ref", userId = uid)
 
         repo = BookmarkRepositoryImpl(
-            api, db.bookmarkDao(), db.spaceDao(), tokenStore, FirebaseSyncManager(context), authApi
+            api, db.bookmarkDao(), db.spaceDao(), tokenStore, OfflineCloudMirror(), authApi
         )
     }
 

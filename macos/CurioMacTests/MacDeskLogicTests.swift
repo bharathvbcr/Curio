@@ -27,8 +27,8 @@ struct MacDeskLogicTests {
                 #expect(again == reference, "\(sort) is not stable")
             }
         }
-        let oldest = MacDeskLibrary.visible(items, scope: .library, query: "", sort: .oldest)
-        #expect(oldest.first?.createdAt == 0)
+        let oldest = MacDeskLibrary.visible(items, scope: .library, query: "", sort: .added, direction: .ascending)
+        #expect(oldest.first?.addedAt == 0)
         let byAuthor = MacDeskLibrary.sorted(items, by: .author)
         // Bookmarks with no author sink to the end.
         let firstBlank = byAuthor.firstIndex { MacDeskLibrary.byline($0) == nil } ?? byAuthor.count

@@ -245,13 +245,12 @@ actor LibraryDerivationWorker {
         )
     }
 
-    /// Selects a rotating batch of older, unstarred bookmarks with a URL, sorted oldest-first.
-    nonisolated static func deriveRediscoverPicks(
-        rawBookmarks: [Bookmark],
-        offset: Int,
+    /// The saves worth resurfacing: not starred, with a source link, saved at least `minAgeMs` ago,
+    /// oldest first. "Saved" is `addedAt` (the date the card shows), not the post's `createdAt`.
+    nonisolated static func rediscoverCandidates(
+        _ rawBookmarks: [Bookmark],
         nowMillis: Int64,
         minAgeMs: Int64,
-        batchSize: Int,
         checkCancellation: Bool = false
     ) -> [Bookmark]? {
         let cutoff = nowMillis - minAgeMs
@@ -260,12 +259,27 @@ actor LibraryDerivationWorker {
             if checkCancellation && (index & 255) == 0 && Task.isCancelled {
                 return nil
             }
-            if !item.isFavorite && !(item.url?.isBlank ?? true) && item.createdAt <= cutoff {
+            if !item.isFavorite && !(item.url?.isBlank ?? true) && item.addedAt <= cutoff {
                 candidates.append(item)
             }
         }
         if checkCancellation && Task.isCancelled { return nil }
-        candidates.sort { $0.createdAt < $1.createdAt }
+        candidates.sort { $0.addedAt < $1.addedAt }
+        return candidates
+    }
+
+    /// Selects a rotating batch of `rediscoverCandidates`.
+    nonisolated static func deriveRediscoverPicks(
+        rawBookmarks: [Bookmark],
+        offset: Int,
+        nowMillis: Int64,
+        minAgeMs: Int64,
+        batchSize: Int,
+        checkCancellation: Bool = false
+    ) -> [Bookmark]? {
+        guard let candidates = rediscoverCandidates(
+            rawBookmarks, nowMillis: nowMillis, minAgeMs: minAgeMs, checkCancellation: checkCancellation
+        ) else { return nil }
         if candidates.isEmpty || batchSize <= 0 { return [] }
         let start = ((offset % candidates.count) + candidates.count) % candidates.count
         return (0..<min(batchSize, candidates.count)).map {

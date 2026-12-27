@@ -2,30 +2,43 @@ import Darwin
 import Foundation
 import os
 
-/// Background stale-link cleanup. Direct port of `background/BookmarkSweeperWorker.kt` (scheduled by
+/// Background stale-link cleanup. Port of `background/BookmarkLinkSweeper.kt` (scheduled by
 /// `BookmarkSweeperScheduler` — Android replaced its old foreground `Service` loop with a periodic
-/// WorkManager job, explicitly mirroring this iOS BGTask design).
+/// WorkManager job, explicitly mirroring this iOS BGTask design). The rules below are identical on
+/// both platforms.
 ///
 /// This `actor` performs **exactly one bounded cycle** per invocation and `BackgroundTaskCoordinator`
 /// re-arms the next cycle via a self-resubmitted BGTask (+6h) — the same "periodicity owned by the
 /// scheduler, not an in-process loop" shape as the Android worker's 6h `PeriodicWorkRequest`.
 ///
-/// What a cycle does (preserved verbatim):
-/// - reads **all** bookmarks on the device, across users (a deliberately device-wide sweep — the
-///   Android service used `getAllBookmarksDirect()`, CONVENTIONS §6 "device-wide sweeps");
-/// - keeps only rows with a non-blank URL, capped at `MAX_CHECKS_PER_CYCLE = 50`, paced by
-///   `INTER_REQUEST_DELAY_MS = 250` between requests so a large library can't fire a burst of HEADs;
-/// - validates that the URL uses `http`/`https`, has a non-empty non-`localhost` host, and resolves
-///   exclusively to public IP addresses (blocking loopback, link-local, RFC 1918, CGNAT, multicast,
-///   unspecified, and IPv6 ULA targets) before issuing `HEAD` or confirming `GET`;
-/// - disables automatic HTTP redirect following via `URLSessionTaskDelegate` so a `3xx` response
-///   cannot pivot background requests into private-network endpoints;
-/// - issues a quick HEAD request per URL with a 5s connect/read timeout;
-/// - **deletes a bookmark ONLY on a DEFINITIVE dead link (HTTP 404 or 410)**. Any thrown error /
-///   connection failure / blocked private URL / other status leaves the bookmark intact — a
-///   transient offline blip or local bookmark must never silently delete the user's data
-///   (CONVENTIONS §9 "Definitive-vs-transient deletion");
-/// - mirrors each deletion to Firestore (best-effort; a Firestore failure is logged, not fatal).
+/// What a cycle does:
+/// - reads the signed-in user's id once, at the start, and selects only that user's bookmarks
+///   (`getBookmarksByUserDirect`). Signed out (nil, empty, or whitespace-only, including NBSP-only)
+///   returns immediately: no bookmark read and no cursor read or write. The id is not cached at
+///   init and is not read again mid-cycle, so a cycle that started as account A finishes A's batch
+///   even if the user signs out, and never starts deleting as B;
+/// - considers only rows it may ever delete: a URL on a public http(s) host (`PublicHostPolicy`),
+///   not manually added (`manual_` id) and not curated (notes, favourite, saved-for-later or a
+///   Space). Rows it may not delete are never probed either;
+/// - checks at most `maxChecksPerCycle` (50) of them, in id order starting after the cursor
+///   persisted in `UserDefaults`, wrapping around — so a large library is covered over successive
+///   cycles instead of re-checking the same first rows forever. Requests are paced by
+///   `interRequestDelayMs` (250) so a large library can't fire a burst;
+/// - **deletes a bookmark ONLY on a DEFINITIVE dead link: HTTP 404/410 on BOTH a HEAD and a
+///   confirming GET**. Any thrown error / connection failure / other status leaves the bookmark
+///   intact — a transient offline blip must never silently delete the user's data (CONVENTIONS §9
+///   "Definitive-vs-transient deletion");
+/// - before the HEAD and again before the confirming GET, resolves the host and requires every
+///   address to be public (`isSafePublicURL`), so a public-looking name that points at loopback,
+///   LAN, link-local, CGNAT or ULA addresses is never requested;
+/// - never follows a redirect: the `3xx` itself is the final answer, which is not 404/410, so a
+///   redirect can neither pivot a request into the private network nor condemn a link;
+/// - deletes ONLY a row that, at delete time, still has the probed URL and is still sweepable
+///   (`SweepableRow`, decided in the same store turn as the delete) — it skips one that became curated or re-pointed
+///   while the cycle was running;
+/// - deletes through the injected `Deleter` — in production the repository, so the local delete,
+///   the `VectorIndex` eviction, the best-effort cloud delete and the change notification all
+///   happen in one place.
 ///
 /// PRIVACY RULE (CONVENTIONS §9): NO AI enrichment (summarize / classify / tag) runs here — that calls
 /// the xAI Grok cloud API and may only run in the foreground with the user present. This actor performs
@@ -34,10 +47,13 @@ import os
 /// `actor` per CONVENTIONS §5; never logs secrets / bodies (§3).
 actor LinkSweeper {
 
-    /// Cloud-delete seam so the sweeper can be exercised in tests with an in-memory store and no
-    /// Firestore handle. `FirebaseSyncManager` conforms for production.
-    protocol CloudMirror: Sendable {
-        func deleteBookmarks(ids: [String]) async
+    /// Delete seam. Production passes the repository (`RepositoryDeleter`) so removal also mirrors
+    /// to the cloud and notifies observers; tests pass a recording double.
+    protocol Deleter: Sendable {
+        /// Removes the row only if it still has `url`, is still sweepable (`SweepableRow`), and its
+        /// stored userId equals the trimmed `userId`, decided atomically at delete time.
+        /// Cloud-deletes and notifies only a row it removed. Returns whether one was removed.
+        func deleteIfStillSweepable(id: String, url: String, userId: String) async -> Bool
     }
 
     /// Blocks all automatic HTTP redirects so a `3xx` response from a public host cannot pivot
@@ -55,10 +71,13 @@ actor LinkSweeper {
     }
 
     private let store: BookmarkStore
-    private let cloudMirror: CloudMirror
-    /// The app's shared semantic index. The sweeper deletes straight from `store`, bypassing
-    /// `BookmarkRepositoryImpl.deleteBookmarks`, so it must evict dead bookmarks' vectors itself.
-    private let vectorIndex: VectorIndex?
+    private let deleter: Deleter
+    /// Read once per cycle. Production hops to `TokenStore.getUserId` (the store is an actor, so a
+    /// synchronous `@Sendable` closure cannot call it). Not cached at init.
+    private let currentUserId: @Sendable () async -> String?
+    private let defaults: UserDefaults
+    private let maxChecksPerCycle: Int
+    private let interRequestDelayMs: UInt64
     private let session: URLSession
     private let hostResolver: @Sendable (String) async -> [String]
 
@@ -67,28 +86,52 @@ actor LinkSweeper {
 
     // MARK: - Constants (companion object)
 
-    /// Bound the work per cycle so a large library can't fire a burst of HEADs.
-    private static let maxChecksPerCycle = 50
-    /// Pace requests between HEAD checks. Mirrors `INTER_REQUEST_DELAY_MS = 250L`.
-    private static let interRequestDelayMs: UInt64 = 250
-    /// Quick HEAD-check connect/read timeout. Mirrors OkHttp `connectTimeout(5s)` / `readTimeout(5s)`.
+    /// Bound the work per cycle so a large library can't fire a burst of requests.
+    static let defaultMaxChecksPerCycle = 50
+    /// Pace requests between checks. Mirrors `INTER_REQUEST_DELAY_MS = 250L`.
+    static let defaultInterRequestDelayMs: UInt64 = 250
+    /// Quick-check connect/read timeout. Mirrors OkHttp `connectTimeout(5s)` / `readTimeout(5s)`.
     private static let requestTimeout: TimeInterval = 5
+    /// Per-user cursor. The legacy device-wide key `curio.sweeper.cursor` is never read or written.
+    private static func cursorKey(for userId: String) -> String {
+        "curio.sweeper.cursor.v2.\(userId)"
+    }
 
-    /// Test seam: inject the cloud mirror, vector index, session, and/or DNS resolver directly.
+    /// Nil, empty, and whitespace-only (including NBSP) are signed out. The stored row's userId is
+    /// not trimmed; only this returned id is.
+    private static func signedInUserId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Test seam: inject the deleter, the signed-in user, the cursor suite, the session and the DNS
+    /// resolver.
+    ///
+    /// - Parameter currentUserId: signed-in id for this cycle. No default — a forgotten provider
+    ///   must not sweep every user, and a nil default must not look like "sweep whoever".
+    /// - Parameter defaultsSuite: `UserDefaults` suite holding the rotation cursor (`nil` = standard).
+    ///   A suite NAME rather than an instance, because `UserDefaults` is not `Sendable`.
     init(
         store: BookmarkStore,
-        cloudMirror: CloudMirror,
-        vectorIndex: VectorIndex? = nil,
+        deleter: Deleter,
+        currentUserId: @escaping @Sendable () async -> String?,
+        defaultsSuite: String? = nil,
         session: URLSession? = nil,
+        maxChecksPerCycle: Int = LinkSweeper.defaultMaxChecksPerCycle,
+        interRequestDelayMs: UInt64 = LinkSweeper.defaultInterRequestDelayMs,
         hostResolver: (@Sendable (String) async -> [String])? = nil
     ) {
         self.store = store
-        self.cloudMirror = cloudMirror
-        self.vectorIndex = vectorIndex
+        self.deleter = deleter
+        self.currentUserId = currentUserId
+        self.defaults = defaultsSuite.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        self.maxChecksPerCycle = maxChecksPerCycle
+        self.interRequestDelayMs = interRequestDelayMs
         self.hostResolver = hostResolver ?? Self.resolveHostIPs
 
         // A dedicated session mirroring the sweeper's own short-timeout OkHttpClient (independent of
-        // the app's primary/metadata sessions). HEAD checks are cheap; 5s connect + 5s overall.
+        // the app's primary/metadata sessions). Checks are cheap; 5s connect + 5s overall.
         if let session {
             self.session = session
         } else {
@@ -104,44 +147,41 @@ actor LinkSweeper {
         }
     }
 
-    /// Performs one bounded sweep cycle. Port of the body of `startSweeperLoop`'s `while` block (a
-    /// single iteration). The 6h cadence is handled by the BGTask scheduler, not here.
+    /// Performs one bounded sweep cycle. The 6h cadence is handled by the BGTask scheduler, not here.
     ///
-    /// - Parameter isStopped: cancellation probe (the Android service's `isRunning` flag); checked at
-    ///   the head of each iteration so the cycle stops promptly when the BGTask expires.
+    /// - Parameter isStopped: cancellation probe; checked at the head of each iteration so the cycle
+    ///   stops promptly when the BGTask expires.
     func runOneCycle(
         isStopped: @Sendable () -> Bool = { false },
         onProgress: @Sendable (Int, Int) -> Void = { _, _ in }
     ) async {
         Self.logger.debug("Background bookmarks sweeping and link validation cycle started…")
 
-        // Bound the work: only rows with a URL, capped per cycle, paced between requests. Device-wide
-        // (all users) exactly like the Android `getAllBookmarksDirect()` sweep.
-        let toCheck = Array(await store.getAllBookmarksDirect()
-            .filter { bookmark in
-                // Mirrors Kotlin `!it.url.isNullOrBlank()` — nil OR blank (whitespace-only) is skipped.
-                guard let u = bookmark.url else { return false }
-                return !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            .prefix(Self.maxChecksPerCycle))
+        // One read for the whole cycle. A later sign-in must not retarget deletes already in flight.
+        guard let userId = Self.signedInUserId(await currentUserId()) else {
+            Self.logger.debug("No signed-in user — skipping link sweep")
+            return
+        }
 
+        let toCheck = await nextBatch(userId: userId)
         let total = toCheck.count
-        for (index, entity) in toCheck.enumerated() {
+        var lastChecked: String?
+        defer { if let lastChecked { defaults.set(lastChecked, forKey: Self.cursorKey(for: userId)) } }
+
+        for (index, entry) in toCheck.enumerated() {
             if isStopped() { break }
             onProgress(index, total)
-            guard let urlString = entity.url else { continue }
+            lastChecked = entry.bookmark.id
 
-            // Only delete on a DEFINITIVE dead link (404/410). A connection failure is usually
-            // transient (device offline / DNS hiccup) and must NOT delete the user's bookmark — doing
-            // so was silent data loss whenever the device was offline.
-            if await checkUrlIsBroken(urlString) {
-                Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removing.")
-                await store.deleteBookmarks(ids: [entity.id])
-                // Keep the shared in-memory index coherent so semantic search / RAG never return the
-                // deleted bookmark's vector (mirrors BookmarkRepositoryImpl.deleteBookmarks).
-                await vectorIndex?.remove(userId: entity.userId, ids: [entity.id])
-                // Best-effort cloud mirror of the deletion; a Firestore failure is logged, not fatal.
-                await cloudMirror.deleteBookmarks(ids: [entity.id])
+            if await checkUrlIsBroken(entry.url), let probedURL = entry.bookmark.url {
+                // The batch was chosen minutes ago; the deleter re-checks curation, the URL and the
+                // user at delete time in the same store turn as the delete, so a row edited meanwhile
+                // survives (and is not mirrored). The repository owns the local delete, the cloud
+                // delete and the change notification; a failed local delete is logged there and the
+                // cloud delete is skipped, so nothing is removed remotely that is still local.
+                if await deleter.deleteIfStillSweepable(id: entry.bookmark.id, url: probedURL, userId: userId) {
+                    Self.logger.warning("Dead bookmark link (404/410 on HEAD and GET). Removed.")
+                }
 
                 // NOTE: AI enrichment (summarize / classify / tag) is intentionally NOT run here. It
                 // calls the xAI Grok cloud API, so per Curio's privacy model it must only run on a
@@ -149,21 +189,44 @@ actor LinkSweeper {
                 // triggered from the foreground. This sweep performs offline maintenance only.
             }
 
-            // Pace between requests so a large library can't fire a burst of HEADs.
-            try? await Task.sleep(nanoseconds: Self.interRequestDelayMs * 1_000_000)
+            // Pace between requests so a large library can't fire a burst of requests.
+            try? await Task.sleep(nanoseconds: interRequestDelayMs * 1_000_000)
         }
     }
 
+    /// The next window of this user's sweepable rows (with their parsed URLs), in id order starting
+    /// after that user's cursor and wrapping around. A cursor id absent from this batch starts at 0.
+    private func nextBatch(userId: String) async -> [(bookmark: Bookmark, url: URL)] {
+        let sweepable = await store.getBookmarksByUserDirect(userId: userId)
+            .compactMap { bookmark in Self.sweepableURL(bookmark).map { (bookmark: bookmark, url: $0) } }
+            .sorted { $0.bookmark.id < $1.bookmark.id }
+        guard !sweepable.isEmpty else { return [] }
+
+        let start = defaults.string(forKey: Self.cursorKey(for: userId))
+            .flatMap { cursor in sweepable.firstIndex { $0.bookmark.id > cursor } } ?? 0
+        return (0..<min(maxChecksPerCycle, sweepable.count)).map { sweepable[(start + $0) % sweepable.count] }
+    }
+
+    /// The row's URL when the sweeper may check (and so possibly delete) it, else nil. The rule for
+    /// which rows are sweepable is `SweepableRow`, the same one `BookmarkStore.deleteIfStillSweepable`
+    /// re-applies at delete time; this adds only the URL policy (public http(s) host).
+    private static func sweepableURL(_ bookmark: Bookmark) -> URL? {
+        guard SweepableRow.isSweepable(bookmark) else { return nil }
+        guard let text = bookmark.url?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              let url = URL(string: text), PublicHostPolicy.isPublicHTTPURL(url) else { return nil }
+        return url
+    }
+
     /// Returns `true` ONLY for a link confirmed dead by BOTH a HEAD and a confirming GET on
-    /// HTTP 404/410. Non-HTTP(S) schemes, private/loopback hosts, and transport errors are treated
-    /// as intact (`false`) so local bookmarks or transient network blips never delete user data.
+    /// HTTP 404/410. A host that does not resolve to public addresses only and any transport error
+    /// (connection refused / unresolved host / offline) are treated as intact (`false`), so a local
+    /// address or a temporary network blip never deletes the user's bookmark.
     ///
     /// The GET confirmation exists because some servers/CDNs answer 404 to HEAD while serving
     /// GET normally — deletion is irreversible, so a single ambiguous verdict must not decide it.
     ///
     /// Resilient: never throws — logs + returns `false` on any failure (CONVENTIONS §3).
-    private func checkUrlIsBroken(_ urlString: String) async -> Bool {
-        guard let url = URL(string: urlString) else { return false }
+    private func checkUrlIsBroken(_ url: URL) async -> Bool {
         guard await isSafePublicURL(url) else { return false }
         guard await headVerdict(url) == true else { return false }
 
@@ -180,11 +243,8 @@ actor LinkSweeper {
             // even when an injected URLSession is used.
             let (bytes, response) = try await session.bytes(for: get, delegate: Self.redirectDelegate)
             guard let http = response as? HTTPURLResponse else { return false }
-            if (200..<300).contains(http.statusCode) || http.statusCode == 206 { return false }
-            let confirmed = http.statusCode == 404 || http.statusCode == 410
-            if !confirmed { return false }
             _ = bytes // stream abandoned; connection closes when the sequence deallocates
-            return true
+            return http.statusCode == 404 || http.statusCode == 410
         } catch {
             // A failing GET after a dead HEAD is ambiguous — keep the bookmark.
             Self.logger.debug("GET confirmation failed for dead-link check; keeping bookmark.")
@@ -212,17 +272,24 @@ actor LinkSweeper {
 
     // MARK: - URL & IP Safety Validation
 
-    /// Validates that `url` uses `http`/`https`, has a non-empty non-localhost host, and resolves
-    /// exclusively to public IP addresses.
+    /// Validates that `url` passes `PublicHostPolicy` (which never resolves names) and that its host
+    /// resolves exclusively to public IP addresses.
     private func isSafePublicURL(_ url: URL) async -> Bool {
-        guard let host = Self.normalizedAllowedHost(for: url) else { return false }
+        guard PublicHostPolicy.isPublicHTTPURL(url),
+              let host = Self.normalizedAllowedHost(for: url) else { return false }
 
         if Self.isIPLiteral(host) {
-            return Self.isPublicIPAddress(host)
+            return Self.isPublicResolvedAddress(host)
         }
 
         let resolvedIPs = await hostResolver(host)
-        return !resolvedIPs.isEmpty && resolvedIPs.allSatisfy { Self.isPublicIPAddress($0) }
+        return !resolvedIPs.isEmpty && resolvedIPs.allSatisfy { Self.isPublicResolvedAddress($0) }
+    }
+
+    /// Both range lists must agree: `PublicHostPolicy` also decodes NAT64 / 6to4 / IPv4-compatible
+    /// forms, `isPublicIPAddress` also rejects 192.0.0.0/24 and 198.18.0.0/15.
+    private static func isPublicResolvedAddress(_ ip: String) -> Bool {
+        PublicHostPolicy.isPublicHost(ip) && isPublicIPAddress(ip)
     }
 
     /// Returns a normalized host if `url` has an `http`/`https` scheme and a non-empty,
@@ -364,10 +431,15 @@ actor LinkSweeper {
     }
 }
 
-/// Adapts the bookmark cloud mirror to the sweeper's delete-only seam.
-struct FirestoreDeleteMirror: LinkSweeper.CloudMirror {
-    let mirror: any BookmarkCloudMirror
-    func deleteBookmarks(ids: [String]) async {
-        await mirror.deleteBookmarks(ids: ids)
+/// Adapts the bookmark repository to the sweeper's delete-only seam.
+///
+/// The cloud delete is AWAITED (bounded by the repository's Firebase timeout): the sweep runs inside
+/// a BGTask that calls `setTaskCompleted` as soon as `runOneCycle` returns, and a fire-and-forget
+/// delete still in flight would be suspended with the process, leaving the document for the next
+/// pull to resurrect.
+struct RepositoryDeleter: LinkSweeper.Deleter {
+    let repository: any BookmarkRepository
+    func deleteIfStillSweepable(id: String, url: String, userId: String) async -> Bool {
+        await repository.deleteIfStillSweepable(id: id, url: url, userId: userId, awaitingCloud: true)
     }
 }

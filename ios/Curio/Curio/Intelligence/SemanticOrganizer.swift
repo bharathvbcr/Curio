@@ -94,38 +94,19 @@ enum SemanticOrganizer {
         if n < minClusterSize || n > maxClusterBucketSize { return [] }
 
         let normalized = leftovers.map { VectorSearch.normalizeL2($0.1) }
-        var parent = Array(0..<n)
-        func find(_ x: Int) -> Int {
-            var r = x
-            while parent[r] != r {
-                parent[r] = parent[parent[r]]
-                r = parent[r]
-            }
-            return r
-        }
-        func union(_ a: Int, _ b: Int) {
-            let ra = find(a)
-            let rb = find(b)
-            if ra != rb { parent[rb] = ra }
-        }
-
+        var sets = UnionFind(count: n)
         for i in 0..<n {
             guard let ni = normalized[i] else { continue }
             for j in (i + 1)..<n {
                 guard let nj = normalized[j] else { continue }
                 if VectorSearch.dotProduct(ni, nj) >= clusterThreshold {
-                    union(i, j)
+                    sets.union(i, j)
                 }
             }
         }
+        let groups = sets.groups(minimumSize: minClusterSize)
 
-        var groups: [Int: [Int]] = [:]
-        for i in 0..<n {
-            groups[find(i), default: []].append(i)
-        }
-
-        return groups.values
-            .filter { $0.count >= minClusterSize }
+        return groups
             .compactMap { indices -> Cluster? in
                 let members = indices.map { leftovers[$0] }
                 guard let centroid = meanVector(members.map { $0.1 }) else { return nil }

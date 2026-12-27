@@ -61,6 +61,15 @@ struct VectorSearchActorTests {
         #expect(actual.map(\.id) == expected.map(\.id))
     }
 
+    @Test("topKScoredCancellable drops corrupt vectors and refuses a non-finite threshold")
+    func topKScoredCancellableIgnoresNonFinite() throws {
+        let candidates: [(String, [Float])] = [("poison", [.nan, 0]), ("good", [1, 0]), ("inf", [.infinity, 0])]
+        let ranked = try VectorSearch.topKScoredCancellable(query: [1, 0], candidates: candidates, k: 3, minSimilarity: 0.3)
+        #expect(ranked.map(\.0) == ["good"])
+        let refused = try VectorSearch.topKScoredCancellable(query: [1, 0], candidates: candidates, k: 3, minSimilarity: .nan)
+        #expect(refused.isEmpty)
+    }
+
     @Test("topKScoredCancellable matches synchronous topKScored exactly")
     func topKScoredCancellableMatchesSync() throws {
         let query: [Float] = [1, 0, 0]

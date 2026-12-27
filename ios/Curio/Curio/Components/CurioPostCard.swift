@@ -142,7 +142,7 @@ struct CurioPostCard: View {
             tint: cardTint,
             borderColor: isSelected ? colors.primary : nil
         )
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contextMenuPreviewShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .contextMenu {
             Button {
                 showOptions = true
@@ -454,7 +454,7 @@ struct CurioPostCard: View {
         } else if let category = bookmark.category, !category.isBlank {
             result = "@\(category.lowercased().replacingOccurrences(of: " ", with: "_"))"
         } else {
-            result = "saved · \(CurioFormat.formatEpoch(bookmark.createdAt))"
+            result = CurioFormat.savedHandleFallback(bookmark)
         }
         if let reading = CurioFormat.readingTime(bookmark.text) {
             result += "  ·  \(reading)"
@@ -1209,7 +1209,7 @@ private struct SheetHeader: View {
                 .frame(width: 10, height: 10)
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(CurioFormat.sourceDisplayName(bookmark)) · \(CurioFormat.relativeTime(bookmark.createdAt))")
+                Text(CurioFormat.sourceSavedLine(bookmark, savedLabel: false))
                     .curioText(CurioFont.captionBold.with(tracking: 0.6))
                     .foregroundStyle(colors.primary)
                 Text((bookmark.title?.nonBlank) ?? CurioFormat.cleanSnippet(bookmark.text))

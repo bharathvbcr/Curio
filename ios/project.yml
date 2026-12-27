@@ -161,6 +161,8 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: CurioShareExtension
+      # The queue's cap/ordering rules are shared with the main app so writer and reader can't drift.
+      - path: Curio/Curio/Platform/PendingShareQueue.swift
     info:
       path: CurioShareExtension/Info.plist
       properties:
@@ -173,7 +175,10 @@ targets:
               SUBQUERY (
                 extensionItems, $item,
                 SUBQUERY ($item.attachments, $a,
-                  ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+                  (
+                    ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+                    AND NOT (ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
+                  )
                   OR ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
                 ).@count > 0
               ).@count > 0
@@ -189,7 +194,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.curio.app.ShareExtension
         PRODUCT_NAME: CurioShareExtension
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
-        # App Intents (6 intents + 2 AppEntities) ship inside the Curio app target,
+        # App Intents (9 intents + 2 AppEntities) ship inside the Curio app target,
         # registered via AppDependencyManager in CurioApp.init — no separate extension.
 
   # ───────────────────────────── Unit tests ─────────────────────────────────
