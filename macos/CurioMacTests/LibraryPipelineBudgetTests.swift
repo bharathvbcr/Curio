@@ -438,8 +438,10 @@ import Testing
         #expect(afterResolve.cancelled == false)
         #expect(resolveRepo.stages.withLock { $0 } == ["rules", "organize", "dedupe"])
 
-        // Two resolve sleeps park until the lookup returns. The next sleep is the embed budget and fires.
-        let cutClock = CutAfterClock(parkFirst: 2)
+        // Two resolve sleeps park until the lookup returns. The next sleep is the embed budget. It fires
+        // once the embed is running, so the budget always cuts off an embed that has started.
+        let embedStarted = Flag()
+        let cutClock = CutAfterClock(parkFirst: 2, fireAfter: embedStarted)
         let cutRepo = PipelineStageRepository(pending: linkedBookmarks(3))
         let cutEmbeds = Mutex(0)
         let cut = await LibraryPipeline.run(
@@ -453,6 +455,7 @@ import Testing
             },
             embed: { _ in
                 cutEmbeds.withLock { $0 += 1 }
+                embedStarted.set()
                 try await Task.sleep(for: .seconds(30))
                 return [1]
             },
@@ -961,13 +964,17 @@ private struct PipelineEmbedRejected: Error {}
 private struct PipelineEmbedUnavailable: Error {}
 
 /// The first `parkFirst` sleeps block until cancelled (a resolve finished). Later sleeps expire
-/// immediately, which is the embed budget winning.
+/// as soon as `fireAfter` is set, which is the budget winning over an embed that is already running.
 private final class CutAfterClock: @unchecked Sendable {
     private let time = Mutex(Duration.zero)
     private let sleeps = Mutex(0)
     private let parkFirst: Int
+    private let fireAfter: Flag
 
-    init(parkFirst: Int) { self.parkFirst = parkFirst }
+    init(parkFirst: Int, fireAfter: Flag) {
+        self.parkFirst = parkFirst
+        self.fireAfter = fireAfter
+    }
 
     func advance(_ amount: Duration) { time.withLock { $0 += amount } }
 
@@ -977,6 +984,7 @@ private final class CutAfterClock: @unchecked Sendable {
             sleep: { duration in
                 let n = self.sleeps.withLock { $0 += 1; return $0 }
                 if n > self.parkFirst {
+                    while !self.fireAfter.load() { try await Task.sleep(for: .milliseconds(1)) }
                     self.advance(duration)
                     return
                 }

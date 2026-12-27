@@ -83,7 +83,16 @@ jobs:
             -project ios/Curio.xcodeproj \
             -scheme Curio \
             -destination "platform=iOS Simulator,name=${DEVICE_NAME:-iPhone 16}" \
+            -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
             -quiet
+
+      - name: Show iOS test failures
+        if: failure()
+        run: |
+          # -quiet hides why a test failed; the result bundle has the message.
+          if [ -d "$RUNNER_TEMP/ios-tests.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ios-tests.xcresult"
+          fi
 
       - name: Build iOS Release Scheme
         run: |

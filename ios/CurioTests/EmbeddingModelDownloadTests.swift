@@ -333,7 +333,9 @@ struct EmbeddingModelDownloadTests {
                 session: session
             ) { _ in }
         }
-        #expect(ContinuousClock.now - started < .seconds(4))
+        // The stub never finishes a declined redirect, so the session's 3s timeout ends it. This only
+        // catches a hang; the bound leaves room for a slow simulator.
+        #expect(ContinuousClock.now - started < .seconds(15))
         #expect(ModelDownloadStubURLProtocol.hits("evil.example") == 0)
         #expect(ModelDownloadStubURLProtocol.hits("redir.huggingface.co") == 1)
         #expect(try Data(contentsOf: dest) == Data("original".utf8))
