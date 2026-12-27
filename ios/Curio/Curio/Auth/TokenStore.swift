@@ -672,6 +672,8 @@ private final class TemporaryKeychain: @unchecked Sendable {
     }
 
     static func open() throws -> TemporaryKeychain {
+        // Test process only: an item that would need a prompt fails with a status instead of hanging.
+        SecKeychainSetUserInteractionAllowed(false)
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("curio-keychain-test-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -684,9 +686,20 @@ private final class TemporaryKeychain: @unchecked Sendable {
         guard status == errSecSuccess, let ref else {
             throw TokenStoreError.keychain(status == errSecSuccess ? errSecNotAvailable : status)
         }
-        password.withCString { ptr in
+        let unlocked = password.withCString { ptr in
             SecKeychainUnlock(ref, UInt32(strlen(ptr)), ptr, true)
         }
+        guard unlocked == errSecSuccess else { throw TokenStoreError.keychain(unlocked) }
+        // A new keychain locks itself after five idle minutes, and the next read would then wait on
+        // a password prompt nobody can answer. A test run can outlast that, so never auto-lock.
+        var settings = SecKeychainSettings(
+            version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+            lockOnSleep: false,
+            useLockInterval: false,
+            lockInterval: UInt32(Int32.max)
+        )
+        let configured = SecKeychainSetSettings(ref, &settings)
+        guard configured == errSecSuccess else { throw TokenStoreError.keychain(configured) }
         return TemporaryKeychain(ref: ref, password: password)
     }
 }
