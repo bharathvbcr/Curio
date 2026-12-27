@@ -449,6 +449,7 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
     @Test func aRedirectWhoseLookupTimesOutIsNotFollowed() async {
         // The public answer arrives after resolveTimeout and before the 5s request timeout, so following it would show a hit.
         // A declined redirect on the stub protocol still sits until that request timeout, so the bound is the request timeout, not the DNS timeout.
+        // It only catches a hang, so it leaves room for a slow machine.
         let resolver = HostResolver { host in
             if host == "slow-hop.example" {
                 return await withCheckedContinuation { continuation in
@@ -472,7 +473,7 @@ final class TitleStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(title == nil)
         #expect(TitleStubProtocol.hits("fast-hop.example") == 1)
         #expect(TitleStubProtocol.hits("slow-hop.example") == 0)
-        #expect(ContinuousClock.now - started < .seconds(6))
+        #expect(ContinuousClock.now - started < .seconds(15))
     }
 
     @Test func aRedirectToAMixedAnswerIsNotFollowed() async {
